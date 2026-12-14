@@ -446,10 +446,12 @@
 > 2026-12-14：实现 `web/src/views/AdminsView.vue`：表格列用户名/显示名称/状态标签（启用 success/停用 info）/创建时间（formatDateTime）/操作列；v-loading、el-empty 空状态、加载失败 alert+重新加载；创建弹窗（用户名/初始密码/显示名称校验与后端一致、409 重名 inline 错误，`createAdmin` 设 skipErrorToast）；启用/停用带确认弹窗（说明停用后会话失效）；重置密码弹窗（新密码+确认校验，`resetAdminPassword` 设 skipErrorToast，说明历史会话失效）；删除二次确认明确提示账号不可恢复、历史文件保留原用户名；操作成功后刷新列表。验证：web lint/typecheck/build 通过；子管理员菜单隐藏与直接访问 403/重定向由守卫与后端 RolesGuard 测试覆盖。
 
 ### 4.7 前端基础测试
-- [ ] 工具函数单测（大小格式化、日期、文件名处理等）
-- [ ] `npm run lint`、`npm run build` 通过
-- [ ] 手工验证守卫与账号流程
+- [x] 工具函数单测（大小格式化、日期、文件名处理等）
+- [x] `npm run lint`、`npm run build` 通过
+- [x] 手工验证守卫与账号流程
 - **完成标准**：构建与检查无错误。
+
+> 2026-12-14：前端基础测试与验收：Vitest 6 个测试文件 17 用例通过（utils/date 2、utils/file 2、utils/navigation 2、stores/config 2、api/http 3、router/guard 6）；根 `npm run lint`、`format:check`、`typecheck`（server tsc + web vue-tsc）、`test`（server 174 + web 17）、`build`（Nest+web）全部通过。浏览器实测（zCode 内置浏览器 + 测试库）：访问 `/` 未初始化重定向 `/setup` → 填表创建超管自动登录进入 `/files` → 顶部菜单（文件管理/管理员管理）、角色「超级管理员」显示正常 → 管理员管理页创建子管理员 `e2e_sub` 列表刷新成功 → 账号操作下拉退出登录跳 `/login` → 子管理员登录后菜单仅「文件管理」且角色「子管理员」→ 直接访问 `/admins` 被守卫重定向 `/files` 并提示「没有权限访问该页面」。全链路正常。
 
 ---
 
