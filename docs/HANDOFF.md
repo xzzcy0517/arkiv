@@ -1,17 +1,18 @@
 # arkiv 开发交接文档
 
 > 本文件是跨会话交接的唯一入口，用于避免长上下文幻觉。**每完成一个功能点（TODO 编号项）必须更新本文件**，并保证与代码、TODO 一致。
-> 最后更新：2026-12-14 ｜ 最近完成：1.1 ｜ 下一待办：1.2
+> 最后更新：2026-12-14 ｜ 最近完成：1.2 ｜ 下一待办：1.3
 
 ## 1. 当前进度
 
 - 当前阶段：阶段 0（工程初始化与基础设施）
-- 下一待办：**1.2 首次初始化接口**
+- 下一待办：**1.3 登录会话与鉴权守卫**
 - 已完成功能点与提交记录（最新在上）：
 
 | 任务 | 提交 | 验证方式 |
 | --- | --- | --- |
-| 1.1 密码哈希与输入规则 | 见本提交 | 55 测试（argon2id/密码与用户名规则/DTO 中文提示） |
+| 1.2 首次初始化接口 | 见本提交 | 60 测试（含 5 并发初始化、Cookie/会话、测试库集成）+ build |
+| 1.1 密码哈希与输入规则 | `30c5e55` | 55 测试（argon2id/密码与用户名规则/DTO 中文提示） |
 | 0.7 启动自检与公共配置接口 | `6642ef9` | 46 测试 + 实测 4 种启动失败场景与 `/api/config/public` |
 | 0.6 存储层抽象与本地磁盘实现 | `47a5ba8` | 41 测试（路径穿越/原子写/Range/清理）+ lint/typecheck/build/启动健康检查 |
 | 0.5 通用后端基础设施 | `e0e9257` | 28 测试（异常过滤器/健康检查/ValidationPipe/HTTP 集成）+ 实测日志与 SIGTERM |
@@ -37,7 +38,8 @@
 - 本机 MySQL 8.0.46 已启动（Homebrew `/opt/homebrew/opt/mysql@8.0`，端口 3306，root 免密本地登录）。
   - 数据库：`arkiv`（utf8mb4 / utf8mb4_0900_ai_ci / InnoDB）
   - 应用账号：`arkiv` / `arkiv_dev_password`（仅本地开发）
-  - 初始化脚本：`scripts/init-mysql.sql`；连通性检查：`bash scripts/check-mysql.sh`
+  - 初始化脚本：`scripts/init-mysql.sql`（创建 `arkiv` 与测试库 `arkiv_test`，并授予本地 `arkiv` 账号全部权限以支持 Prisma shadow DB；生产应使用最小权限账号，见 7.x）；连通性检查：`bash scripts/check-mysql.sh`
+  - 测试库：`arkiv_test`；Jest 配置 `setupFiles: src/test-setup.ts`（强制 `DATABASE_URL` 指向测试库）与 `globalSetup: server/test/global-setup.js`（自动 `prisma migrate deploy`）；集成测试在 `beforeEach` 调用 `resetTestDatabase(prisma)`；Jest `maxWorkers: 1` 串行避免 DB 测试交叉污染。
   - 根目录 `.env` 已配置（被 git 忽略），示例见 `.env.example`。
 - 后端依赖（NestJS 11.2.12、@nestjs/config 4.0.4、nestjs-pino 5.3.2 + pino 10、class-validator 0.15.1、class-transformer 0.5.1、cookie-parser 1.4.7、Prisma 6.19.3）；根 package.json 固定 devDependencies `typescript ~5.9.3`/`jest ^29.7.0`/`eslint ^9.39.5`，否则 npm 自动安装更新的 peer 版本会把 @nestjs/platform-express 嵌套到 server/node_modules，导致 `@nestjs/core` 的 loadPackage 找不到适配器。**不要删除这三个根 devDependencies；若依赖树异常，删除 node_modules + package-lock.json 后根目录 `npm install` 重建。**
 - ORM 采用 Prisma；密码哈希采用 argon2id；认证用不透明令牌 + httpOnly Cookie `arkiv_session`，数据库只存 SHA-256。
@@ -152,12 +154,23 @@
 - `server/src/auth/validators.ts`：自定义 class-validator 装饰器 `@IsValidPassword()` / `@IsValidUsername()` / `@IsValidDisplayName()` + class-transformer 装饰器 `@Trim()` / `@TrimToNull()`；后续 DTO 直接用它们获得中文错误。
 - 测试：password.spec.ts（argon2id、盐随机、不裁剪空白、规则边界、占位哈希）+ user-rules.spec.ts（规则、DTO 转换与中文 VALIDATION_ERROR details）。
 
-## 5. 下一步任务（1.2）要点
+### 1.2 首次初始化接口
 
-- `GET /api/setup/status`（公开）返回 `{ initialized: boolean }`（以是否存在 SUPER_ADMIN 判断）。
-- `POST /api/setup/init`（公开，仅首次有效）：body `{ username, password, displayName? }`（使用 1.1 的 DTO 装饰器）；事务 + 数据库锁/原子确保并发只创建一个 SUPER_ADMIN，其余返回 409 `SETUP_ALREADY_DONE`；创建 SUPER_ADMIN + ACTIVE；可与前端约定同时创建登录会话并设置 Cookie 实现自动登录（1.3 实现会话后接入，或 1.2 先只返回用户、1.4 登录；推荐 1.2 直接调用 1.3 会话服务实现自动登录，需协调任务顺序）。无重置后门。
-- 完成标准：空库首次调用成功并可拿到登录态；再次调用（含并发）返回 409；接口测试覆盖。
-- 注意：需要先搭好 auth 模块轮廓、DTO；数据库锁可用事务内 SELECT ... FOR UPDATE 或依靠「仅允许一个 SUPER_ADMIN」的应用事务检查（需并发测试）。`GET /api/setup/status`、`POST /api/setup/init` 在 1.3 全局守卫后需加 `@Public()`。
+- 迁移 `20261214135155_add_setup_state/migration.sql`：新增 `setup_state(id INT PRIMARY KEY)` 单行表并插入 id=1（utf8mb4_0900_ai_ci）。并发锁：
+  - `SetupService.init` 先 `INSERT IGNORE INTO setup_state (id) VALUES (1)`（单条自动提交语句），事务外先查是否已有超管，事务外计算 argon2 哈希；
+  - `prisma.$transaction`（timeout 10s）内先 `SELECT id FROM setup_state WHERE id = 1 FOR UPDATE`，再 count SUPER_ADMIN；>0 抛 409 `SETUP_ALREADY_DONE`，否则创建 SUPER_ADMIN+ACTIVE。
+  - **坑：不要把 INSERT IGNORE 放进事务与 FOR UPDATE 同事务，否则 5 并发会死锁（MySQL 1213 / Prisma P2010）；已修复并测试。**
+- `AuthSessionService`（`server/src/auth/auth-session.service.ts`）：`createSession(userId)` 生成 32 字节 base64url 令牌、SHA-256 hex 存 `auth_sessions.token_hash`、`expiresAt = now + AUTH_SESSION_TTL_DAYS`；`setSessionCookie` 设置 `arkiv_session`（httpOnly、sameSite=lax、secure 按配置、path=/、maxAge 同步）；`clearSessionCookie`。`hashSessionToken` 导出供 1.3/1.4 使用。
+- `AuthModule`（`server/src/auth/auth.module.ts`）已导入 AppModule；`SetupController`：`GET /api/setup/status` → `{ initialized }`（以是否存在 SUPER_ADMIN 判断）；`POST /api/setup/init`（201）→ 返回 `{ id, username, displayName, role }` 并 Set-Cookie；初始化后入口由 super admin 存在性永久关闭，无后门。
+- `SetupInitDto`：`@Trim() @IsValidUsername() username`、`@IsValidPassword() password`、`@IsOptional() @TrimToNull() @IsValidDisplayName() displayName`。
+- 测试基础设施：`server/src/test-utils/app.ts`（createTestApp，使用真实 AppModule + 测试库）、`test-utils/database.ts`（resetTestDatabase 清空业务表并重置 setup_state 行）；`setup.spec.ts` 集成测试覆盖 status、成功初始化/Cookie/SHA-256 存储、密码不 trim、重复 409、5 并发仅一个成功、非法参数中文校验与未知字段拒绝。注意 main 启动自检不受影响：setup_state 行由迁移种子 + 每次 init 的 INSERT IGNORE 保证，不在 OnModuleInit 中访问 DB。
+## 5. 下一步任务（1.3）要点
+
+- 会话鉴权：全局 `SessionAuthGuard`（`APP_GUARD`）读取 Cookie `arkiv_session` → 用 `hashSessionToken` 查 `auth_sessions` 并关联 user；校验未过期（过期返回 401 并可删除）、用户存在且 ACTIVE；成功挂 `req.user: AuthenticatedUser`（id 字符串、username、displayName、role、sessionId 字符串）；失败统一 401 `UNAUTHENTICATED`。
+- `@Public()` 装饰器 + reflector（全局守卫默认全部需登录，需给已有的 `GET /api/health`、`GET /api/config/public`、`GET /api/setup/status`、`POST /api/setup/init` 以及后续 1.4 login 加上 `@Public()`）。
+- `@Roles('SUPER_ADMIN')` 装饰器 + `RolesGuard`（`APP_GUARD` 在 SessionAuthGuard 之后），无权限 403 `FORBIDDEN`。
+- 会话即时失效辅助方法：按 token/用户删除会话（1.4 logout、1.5 停用/重置/删除使用）；可在登录时顺手清理过期会话。
+- 测试：未登录访问受保护接口返回统一 401；停用/删除用户后旧 Cookie 立即失效；子管理员/超管角色校验；public 接口可匿名访问。测试可用一个仅测试用的受保护调试 controller 或等待 1.4 接口；优先给已有 public 接口标 @Public 并测试 401/403 行为。
 
 ## 6. 交接模板（新建会话时把下一待办编号与验收要求写清楚）
 

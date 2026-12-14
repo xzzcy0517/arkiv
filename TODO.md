@@ -140,13 +140,15 @@
 > 2026-12-14：新增 `server/src/auth/password.ts`（`@node-rs/argon2@2.2.2`，argon2id m=19456/t=2/p=1、32 字节输出；`hashPassword`/`verifyPassword`/`validatePasswordRules`/`getDummyPasswordHash`/`verifyPasswordOrDummy`）；`user-rules.ts`（用户名 trim、3-32 位 `[A-Za-z0-9_-]`、大小写不敏感唯一由 utf8mb4_0900_ai_ci 保证并在注释说明；显示名称去空白可选 ≤50）；`validators.ts`（`@IsValidPassword`/`@IsValidUsername`/`@IsValidDisplayName`/`@Trim`/`@TrimToNull`）。验证：13 套件 55 用例通过（含 argon2id 哈希校验、不裁剪密码空白、占位哈希、DTO 中文校验错误）；未在任何日志/响应输出密码或哈希。
 
 ### 1.2 首次初始化接口
-- [ ] `GET /api/setup/status`（公开）：返回 `{ initialized: boolean }`（以是否存在超级管理员判断）
-- [ ] `POST /api/setup/init`（公开，仅首次有效）：body 含用户名、密码（可选显示名称）
-  - [ ] 并发安全：使用事务 + 数据库锁/原子检查，保证并发请求只成功创建一个超级管理员，其余返回 `409 SETUP_ALREADY_DONE`
-  - [ ] 创建 `SUPER_ADMIN` + `ACTIVE` 用户；可选择同时创建登录会话并设置 Cookie 实现自动登录（与前端约定一致）
-  - [ ] 初始化完成后入口永久关闭
-- [ ] 无任何重置/重复初始化后门
+- [x] `GET /api/setup/status`（公开）：返回 `{ initialized: boolean }`（以是否存在超级管理员判断）
+- [x] `POST /api/setup/init`（公开，仅首次有效）：body 含用户名、密码（可选显示名称）
+  - [x] 并发安全：使用事务 + 数据库锁/原子检查，保证并发请求只成功创建一个超级管理员，其余返回 `409 SETUP_ALREADY_DONE`
+  - [x] 创建 `SUPER_ADMIN` + `ACTIVE` 用户；可选择同时创建登录会话并设置 Cookie 实现自动登录（与前端约定一致）
+  - [x] 初始化完成后入口永久关闭
+- [x] 无任何重置/重复初始化后门
 - **完成标准**：空库首次调用成功并可拿到登录态；再次调用（含并发）返回 409；接口测试覆盖。
+
+> 2026-12-14：新增 `SetupController/SetupService`（`GET /api/setup/status`、`POST /api/setup/init`，成功 201 返回 `PublicUser` 并设置 `arkiv_session` Cookie 自动登录）；`SetupInitDto` 使用 1.1 校验装饰器；新增 `AuthSessionService` 生成 32 字节 base64url 令牌、DB 存 SHA-256、设置 httpOnly Cookie；迁移 `20261214135155_add_setup_state` 增加单行锁表 `setup_state`，初始化事务内 `SELECT ... FOR UPDATE` 串行化并发请求（实测 5 并发仅 1 个 201，其余 409）；新增独立测试库 `arkiv_test` + Jest globalSetup 自动迁移 + `resetTestDatabase`，后续集成测试统一使用测试库。验证：14 套件 60 用例通过（含 HTTP 集成：状态/成功/重复 409/并发/非法参数中文校验），lint/format/typecheck/build 通过。
 
 ### 1.3 登录会话与鉴权守卫
 - [ ] 生成 32 字节安全随机会话令牌（base64url），数据库只存 SHA-256 哈希；Cookie 名 `arkiv_session`，`httpOnly`、`sameSite=lax`、`secure` 由配置控制、`path=/`、`maxAge = AUTH_SESSION_TTL_DAYS`，过期时间同步写 `auth_sessions.expires_at`
