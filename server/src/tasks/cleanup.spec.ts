@@ -230,6 +230,43 @@ describe('过期清理与服务重启恢复', () => {
     expect(remaining).toContain(path.basename(freshTemp.storageKey));
   });
 
+  it('清理磁盘孤儿最终文件：超过阈值且无数据库记录的文件被删除', async () => {
+    const user = await createTestUser(ctx.prisma, { username: 'orphan_file_user' });
+    // 正常记录与文件（保留）
+    const content = Buffer.from('valid-file');
+    const temp = await storage.writeTempMerge(randomUUID(), Readable.from([content]));
+    const key = await storage.commitTempToFinal(temp.storageKey, 'txt');
+    await ctx.prisma.file.create({
+      data: {
+        originalName: 'valid.txt',
+        storageKey: key,
+        extension: 'txt',
+        category: 'OTHER',
+        mimeType: 'text/plain',
+        size: BigInt(content.length),
+        uploaderId: user.id,
+        uploaderUsername: 'orphan_file_user',
+      },
+    });
+    // 无 DB 记录的孤儿文件（旧 → 应删除；新 → 保留）
+    const oldTemp = await storage.writeTempMerge(randomUUID(), Readable.from([Buffer.from('old')]));
+    const oldKey = await storage.commitTempToFinal(oldTemp.storageKey, 'txt');
+    const freshTemp = await storage.writeTempMerge(
+      randomUUID(),
+      Readable.from([Buffer.from('fresh')]),
+    );
+    const freshKey = await storage.commitTempToFinal(freshTemp.storageKey, 'txt');
+    const oldDate = new Date(Date.now() - 60 * 60 * 1000);
+    const { utimes } = await import('node:fs/promises');
+    await utimes(path.join(getTestDataDir(), ...oldKey.split('/')), oldDate, oldDate);
+
+    const stats = await cleanupService.runCleanup('manual');
+    expect(stats?.orphanFiles).toBeGreaterThanOrEqual(1);
+    expect(await storage.statFile(oldKey)).toBeNull();
+    expect(await storage.statFile(freshKey)).not.toBeNull();
+    expect(await storage.statFile(key)).not.toBeNull();
+  });
+
   it('清理任务单飞：并发触发时第二次直接跳过；单项失败不中断其他步骤', async () => {
     const user = await createTestUser(ctx.prisma, { username: 'singleflight_user' });
     const expiredAuth = await ctx.prisma.authSession.create({

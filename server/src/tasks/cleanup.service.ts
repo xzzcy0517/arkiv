@@ -15,6 +15,7 @@ export interface CleanupStats {
   recoveredMerging: number;
   deletedEndedSessions: number;
   orphanChunkDirs: number;
+  orphanFiles: number;
   staleTempFiles: number;
   expiredAuthSessions: number;
   failedSteps: number;
@@ -171,6 +172,35 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
     }
   }
 
+  private async cleanupOrphanFiles(stats: CleanupStats): Promise<void> {
+    const files = await this.storage.listStoredFiles(5000);
+    if (files.length === 0) {
+      return;
+    }
+    const keys = files.map((file) => file.storageKey);
+    const rows = await this.prisma.file.findMany({
+      where: { storageKey: { in: keys } },
+      select: { storageKey: true },
+    });
+    const existing = new Set(rows.map((row) => row.storageKey));
+    const cutoffMs = Date.now() - this.config.mergeStaleMinutes * 60 * 1000;
+    for (const file of files) {
+      if (existing.has(file.storageKey)) {
+        continue;
+      }
+      if (file.mtimeMs > cutoffMs) {
+        continue;
+      }
+      try {
+        await this.storage.deleteFile(file.storageKey);
+        stats.orphanFiles += 1;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.logger.warn({ key: file.storageKey, err: message }, '清理孤儿最终文件失败');
+      }
+    }
+  }
+
   private async cleanupStaleTempFiles(stats: CleanupStats): Promise<void> {
     const cutoff = new Date(Date.now() - this.config.mergeStaleMinutes * 60 * 1000);
     const activeSessionIds = this.uploadsService.getActiveMergeSessionIds();
@@ -204,6 +234,7 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
       recoveredMerging: 0,
       deletedEndedSessions: 0,
       orphanChunkDirs: 0,
+      orphanFiles: 0,
       staleTempFiles: 0,
       expiredAuthSessions: 0,
       failedSteps: 0,
@@ -215,6 +246,7 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
       });
       await this.runStep(stats, 'cleanupEndedSessions', () => this.cleanupEndedSessions(stats));
       await this.runStep(stats, 'cleanupOrphanChunkDirs', () => this.cleanupOrphanChunkDirs(stats));
+      await this.runStep(stats, 'cleanupOrphanFiles', () => this.cleanupOrphanFiles(stats));
       await this.runStep(stats, 'cleanupStaleTempFiles', () => this.cleanupStaleTempFiles(stats));
       await this.runStep(stats, 'cleanupExpiredAuthSessions', () =>
         this.cleanupExpiredAuthSessions(stats),

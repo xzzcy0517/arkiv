@@ -2,8 +2,10 @@ import { Injectable } from '@nestjs/common';
 import { File, FileCategory, Prisma } from '@prisma/client';
 import { parseBigIntId } from '../common/bigint';
 import { notFound, validationError } from '../common/errors/app.exception';
+import { PinoLogger } from 'nestjs-pino';
 import { AppConfigService } from '../config/app-config.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { StorageService } from '../storage/storage.types';
 import { decodeFileCursor, encodeFileCursor } from './file-cursor';
 import { escapeLikePattern } from './file-utils';
 import { FileItem, toFileItem } from './file.types';
@@ -33,7 +35,11 @@ export class FilesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: AppConfigService,
-  ) {}
+    private readonly storage: StorageService,
+    private readonly logger: PinoLogger,
+  ) {
+    this.logger.setContext(FilesService.name);
+  }
 
   async list(query: ListFilesQueryDto): Promise<FileListResult> {
     const pageSize = query.pageSize ?? this.config.pageSize;
@@ -113,5 +119,42 @@ export class FilesService {
 
   async getById(rawId: string): Promise<FileItem> {
     return toFileItem(await this.getFileRecord(rawId));
+  }
+
+  /**
+   * 删除文件：先原子删除数据库记录（deleteMany），提交后尽力删除磁盘文件；
+   * 磁盘删除失败仅记录日志（由清理任务兜底），数据库记录删除后所有访问立即失效。
+   */
+  async remove(rawId: string): Promise<void> {
+    const id = parseBigIntId(rawId);
+    if (!id) {
+      throw notFound('文件不存在');
+    }
+    const file = await this.prisma.file.findUnique({
+      where: { id },
+      select: { id: true, storageKey: true },
+    });
+    if (!file) {
+      throw notFound('文件不存在');
+    }
+    const deleted = await this.prisma.file.deleteMany({ where: { id: file.id } });
+    if (deleted.count === 0) {
+      throw notFound('文件不存在');
+    }
+    try {
+      const removed = await this.storage.deleteFile(file.storageKey);
+      if (!removed) {
+        this.logger.warn(
+          { fileId: file.id.toString(), storageKey: file.storageKey },
+          '删除文件记录成功但磁盘文件已不存在',
+        );
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(
+        { fileId: file.id.toString(), storageKey: file.storageKey, err: message },
+        '删除磁盘文件失败，已删除数据库记录，将由清理任务兜底',
+      );
+    }
   }
 }

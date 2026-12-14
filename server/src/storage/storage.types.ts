@@ -117,4 +117,7 @@ export abstract class StorageService {
 
   /** 删除最终文件；返回是否实际删除（不存在返回 false，幂等）。 */
   abstract deleteFile(storageKey: string): Promise<boolean>;
+
+  /** 扫描最终文件目录，返回最多 limit 个文件 key 与 mtimeMs（供清理孤儿文件使用）。 */
+  abstract listStoredFiles(limit?: number): Promise<Array<{ storageKey: string; mtimeMs: number }>>;
 }

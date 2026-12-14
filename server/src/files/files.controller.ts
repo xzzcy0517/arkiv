@@ -1,4 +1,14 @@
-import { Controller, Get, Param, Query, Req, Res } from '@nestjs/common';
+import {
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Query,
+  Req,
+  Res,
+} from '@nestjs/common';
 import { FileCategory } from '@prisma/client';
 import { Request, Response } from 'express';
 import { FileStreamService } from './file-stream.service';
@@ -46,6 +56,12 @@ export class FilesController {
       disposition: 'attachment',
       contentType: DEFAULT_MIME_TYPE,
     });
+  }
+
+  @Delete(':id')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async remove(@Param('id') id: string): Promise<void> {
+    await this.filesService.remove(id);
   }
 
   /** 附件下载：保留原始中文文件名，支持 Range/HEAD。 */

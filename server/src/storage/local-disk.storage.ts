@@ -425,6 +425,59 @@ export class LocalDiskStorage extends StorageService implements OnModuleInit {
     return this.createRangeStream(absolutePath, range);
   }
 
+  async listStoredFiles(limit = 5000): Promise<Array<{ storageKey: string; mtimeMs: number }>> {
+    const filesDir = this.dir(FILES_DIR);
+    let prefixes: Dirent[];
+    try {
+      prefixes = await readdir(filesDir, { withFileTypes: true });
+    } catch (error) {
+      if (isNotFound(error)) {
+        return [];
+      }
+      throw new StorageError('IO_ERROR', '读取文件存储目录失败', { cause: error });
+    }
+
+    const result: Array<{ storageKey: string; mtimeMs: number }> = [];
+    for (const prefix of prefixes) {
+      if (result.length >= limit) {
+        break;
+      }
+      if (!prefix.isDirectory()) {
+        continue;
+      }
+      let entries: Dirent[];
+      try {
+        entries = await readdir(path.join(filesDir, prefix.name), { withFileTypes: true });
+      } catch (error) {
+        if (isNotFound(error)) {
+          continue;
+        }
+        throw new StorageError('IO_ERROR', '读取文件存储目录失败', { cause: error });
+      }
+      for (const entry of entries) {
+        if (result.length >= limit) {
+          break;
+        }
+        if (!entry.isFile()) {
+          continue;
+        }
+        const storageKey = `${FILES_DIR}/${prefix.name}/${entry.name}`;
+        try {
+          const info = await stat(path.join(filesDir, prefix.name, entry.name));
+          if (!info.isFile()) {
+            continue;
+          }
+          result.push({ storageKey, mtimeMs: info.mtimeMs });
+        } catch (error) {
+          if (!isNotFound(error)) {
+            throw new StorageError('IO_ERROR', '读取文件信息失败', { cause: error });
+          }
+        }
+      }
+    }
+    return result;
+  }
+
   async deleteFile(storageKey: string): Promise<boolean> {
     const safeKey = assertFinalStorageKey(storageKey);
     const absolutePath = resolveWithinRoot(this.rootDir, safeKey);

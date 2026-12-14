@@ -363,13 +363,15 @@
 > 2026-12-14：`FilesController` 增加 `GET /api/files/:id/content` 与 `GET /api/files/:id/download`（复用 `FileStreamService`）：`/content` 仅 PDF/IMAGE/VIDEO/AUDIO（含 SVG，CSP sandbox 防护）内联 `inline` + 原 MIME，其余类别强制 `attachment` + `application/octet-stream`；`/download` 始终 `attachment` + 原 MIME，`Content-Disposition` 使用 `buildContentDisposition("attachment", originalName)`（ASCII 回退 + RFC 5987 UTF-8 编码中文/特殊字符，去控制字符防注入）；均支持 Range/HEAD/ETag；`FilesService.getFileRecord` 供详情/内容/下载复用。验证：35 套件 168 用例通过（PDF/图片/SVG/视频/音频 inline 与安全头、视频 Range 206/416、非预览类型强制附件 octet-stream、下载内容/大小/SHA-256 一致、中文文件名编码、Range/HEAD 下载、未登录 401/非法与不存在 404/磁盘缺失 404），lint/format/typecheck/build 通过。
 
 ### 3.4 文件删除接口
-- [ ] `DELETE /api/files/:id`（登录，超管/子管理员均可删任意文件）：
+- [x] `DELETE /api/files/:id`（登录，超管/子管理员均可删任意文件）：
   - 查找文件记录，删除数据库记录（事务/原子操作，避免并发重复删除出错）
   - 提交后删除磁盘原始文件；磁盘删除失败记录日志并由清理策略兜底（数据库记录已删，列表/预览/下载立即不可访问）
   - 返回成功（204 或统一成功体）；不存在返回 404
-- [ ] 删除后原 `/content`、`/download`、详情接口立即 404
-- [ ] 集成测试：删除后列表/搜索消失、磁盘文件被清理、访问地址失效
+- [x] 删除后原 `/content`、`/download`、详情接口立即 404
+- [x] 集成测试：删除后列表/搜索消失、磁盘文件被清理、访问地址失效
 - **完成标准**：删除行为符合 3.7 需求。
+
+> 2026-12-14：新增 `DELETE /api/files/:id`（需登录，超管/子管理员均可删除任意文件，204）：`FilesService.remove` 先查记录（不合法/不存在 404），`deleteMany({ id })` 原子删除（并发重复删除仅一个 204 其余 404），DB 删除成功后调用 `storage.deleteFile` 清理磁盘；磁盘已缺失记 warn、删除磁盘失败记 warn 日志不阻断（DB 已删访问立即 404）；同步在清理任务增加 `cleanupOrphanFiles` 步骤与 `StorageService.listStoredFiles(limit)`：扫描 `files/` 下文件，删除无 DB 记录且 mtime 超过 `MERGE_STALE_MINUTES` 的孤儿最终文件（单次最多 5000，记入 `CleanupStats.orphanFiles`）。验证：37 套件 176 用例通过（删除 204/DB+磁盘清理/详情内容下载列表搜索全部 404/重复 404/非法 ID 404/匿名 401/子管理员删他人文件/超管删除/磁盘缺失仍可删/并发删除 204+404/孤儿最终文件清理仅删旧文件），lint/format/typecheck/build 通过。
 
 ### 3.5 后端文件模块测试
 - [ ] 覆盖所有文件接口的未登录 401、角色权限、404、参数校验
