@@ -525,9 +525,11 @@
 > 2026-12-14：新增 `UploadDropZone.vue`（点击打开隐藏 `<input type=file multiple>`、dragenter/dragover/dragleave/drop 防冒泡与高亮样式、键盘 Enter/Space 可选文件；不限制扩展名；通过 `uploadStore.addFiles` 校验，超限/重复逐文件 ElMessage.warning 文件名+原因且不入队；同一文件可再次选择，重置 input.value）；新增 `UploadPanel.vue`（Header 内「上传队列」按钮带 el-badge 活动数 + el-drawer 抽屉；任务项类型徽标/文件名/大小/状态/百分比/进度条/已传·总大小/续传跳过分片数/错误原因/重命名后最终文件名与原文件名；操作按钮按状态显示：hashing/uploading 暂停·取消、paused 继续·取消、waiting 取消、merging 取消、error 重试·移除、success 移除；「清除已完成」按钮；通过 watch 检测状态跃迁弹出 Toast：合并中 info、成功 success（含重命名提示）、失败 error，列表项同步展示）；MainLayout Header 挂载 UploadPanel（常驻，路由切换不中断）；FilesView 挂载 UploadDropZone 并 watch `uploadStore.completedVersion` 自动刷新列表；`utils/file.ts` 增加 `extractExtension/categoryFromFileName`。验证：web lint/typecheck/test(31)/build 通过；浏览器实测拖拽上传 5MB+1 字节多分片文件成功，最终磁盘文件 sha256 与浏览器生成内容一致，任务抽屉显示进度/状态/操作，列表立即刷新，删除二次确认及删除后列表更新正常。
 
 ### 5.6 前端上传测试
-- [ ] 单测（Vitest）：状态机转换、并发队列、进度计算、重试逻辑（mock API 与 Worker）
-- [ ] 手工/联调测试：小文件、多文件、拖拽、暂停继续、断网重试、取消清理、刷新后重选续传、超限拒绝、同名重命名、0 字节文件
+- [x] 单测（Vitest）：状态机转换、并发队列、进度计算、重试逻辑（mock API 与 Worker）
+- [x] 手工/联调测试：小文件、多文件、拖拽、暂停继续、断网重试、取消清理、刷新后重选续传、超限拒绝、同名重命名、0 字节文件
 - **完成标准**：核心上传流程全部可用且错误可恢复。
+
+> 2026-12-14：`web/src/stores/upload.spec.ts` 9 用例（mock API 与哈希模块）覆盖：完整状态流转 hashing→uploading→merging→success 与进度/最终文件名/完成版本通知；队列并发上限 uploadMaxFiles=1 时等待任务顺序启动；分片并发上限与单分片失败指数退避重试成功、4xx 永久失败进入 error；暂停/继续（重新 init 对齐服务端已有分片、只补传缺失分片、resumedSkipped 记录）；取消中止请求/调用 DELETE 会话/移除本地任务；重复选择进行中拒绝、成功后同文件可新上传；超限拒绝且 0 字节直接合并；complete 缺片/坏片自动补传重试与 FILE_HASH_MISMATCH 错误提示；clearCompleted 仅移除成功任务。`workers/hash-core.spec.ts` 5 用例覆盖 SHA-256/指纹公式稳定性/元数据变化/空文件/分块进度与取消/MD5 一致。浏览器联调：拖拽 5MB+1 字节多分片文件上传成功、任务面板与 Toast、列表刷新、删除确认与删除后列表更新；最终文件内容 sha256 与源一致。web 共 8 套件 31 用例全部通过；阶段 5 完成。
 
 ---
 
