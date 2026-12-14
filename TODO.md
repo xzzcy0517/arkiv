@@ -89,14 +89,16 @@
 > 2026-12-14：已接入 Prisma 6.19.3（MySQL），初始迁移 `server/prisma/migrations/20261214134220_init`，包含 5 张表（BIGINT UNSIGNED、InnoDB、utf8mb4_0900_ai_ci）、唯一约束、外键与索引；根脚本 `db:migrate`（deploy）/`db:migrate:dev`/`db:generate`/`db:status` 通过 `dotenv-cli` 加载根 `.env`；`PrismaService` 按 `DB_POOL_SIZE` 注入 `connection_limit` 并纳入 AppModule；BigInt 序列化约定见 `server/src/common/bigint.ts`；MySQL 全局时区已 `SET PERSIST time_zone='+00:00'`（写入 `scripts/init-mysql.sql`），Prisma 写入/读取均为 UTC。验证：空库 `npm run db:migrate` 连续执行两次成功、`npm run db:status` 显示 up to date、表排序规则 `utf8mb4_0900_ai_ci`、lint/format/typecheck/test(16)/build 通过、服务启动连接 DB 正常。
 
 ### 0.5 通用后端基础设施
-- [ ] 统一错误码常量与业务异常类（如 `UNAUTHENTICATED`、`FORBIDDEN`、`NOT_FOUND`、`VALIDATION_ERROR`、`SETUP_ALREADY_DONE`、`INVALID_CREDENTIALS`、`FILE_TOO_LARGE`、`SESSION_EXPIRED`、`CHUNK_CHECKSUM_MISMATCH`、`UPLOAD_INCOMPLETE`、`CHUNK_CORRUPTED`、`FILE_HASH_MISMATCH`、`CONFLICT`、`INTERNAL_ERROR` 等）
-- [ ] 全局异常过滤器：统一输出 `{ code, message, details? }`；校验错误/payload 超限/404/未预期异常分别映射；未预期异常返回通用文案并记录完整堆栈和服务端请求 ID
-- [ ] 全局 `ValidationPipe`：`whitelist`、`forbidNonWhitelisted`、类型转换；DTO 校验错误信息中文友好
-- [ ] 结构化日志（pino / nestjs-pino）：请求 ID（`x-request-id` 或生成）、method/path/status/耗时/userId；错误日志带 stack；强制脱敏 `cookie`、`authorization`、`password`、`oldPassword`、`newPassword`、`initialPassword` 等，不记录分片请求体
-- [ ] 响应头：API 默认 `Cache-Control: no-store`；安全头基础配置
-- [ ] 健康检查 `GET /api/health`：检查 `SELECT 1` 与数据目录可写，正常 200 / 异常 503（公开接口，不输出敏感信息）
-- [ ] 优雅退出：收到 SIGTERM/SIGINT 时停止接收新连接、关闭定时任务、断开 Prisma、结束进程（超时兜底）
+- [x] 统一错误码常量与业务异常类（如 `UNAUTHENTICATED`、`FORBIDDEN`、`NOT_FOUND`、`VALIDATION_ERROR`、`SETUP_ALREADY_DONE`、`INVALID_CREDENTIALS`、`FILE_TOO_LARGE`、`SESSION_EXPIRED`、`CHUNK_CHECKSUM_MISMATCH`、`UPLOAD_INCOMPLETE`、`CHUNK_CORRUPTED`、`FILE_HASH_MISMATCH`、`CONFLICT`、`INTERNAL_ERROR` 等）
+- [x] 全局异常过滤器：统一输出 `{ code, message, details? }`；校验错误/payload 超限/404/未预期异常分别映射；未预期异常返回通用文案并记录完整堆栈和服务端请求 ID
+- [x] 全局 `ValidationPipe`：`whitelist`、`forbidNonWhitelisted`、类型转换；DTO 校验错误信息中文友好
+- [x] 结构化日志（pino / nestjs-pino）：请求 ID（`x-request-id` 或生成）、method/path/status/耗时/userId；错误日志带 stack；强制脱敏 `cookie`、`authorization`、`password`、`oldPassword`、`newPassword`、`initialPassword` 等，不记录分片请求体
+- [x] 响应头：API 默认 `Cache-Control: no-store`；安全头基础配置
+- [x] 健康检查 `GET /api/health`：检查 `SELECT 1` 与数据目录可写，正常 200 / 异常 503（公开接口，不输出敏感信息）
+- [x] 优雅退出：收到 SIGTERM/SIGINT 时停止接收新连接、关闭定时任务、断开 Prisma、结束进程（超时兜底）
 - **完成标准**：任意业务异常返回统一 JSON；日志能看到请求 ID 与耗时且无明文密码；健康检查能反映 DB/存储异常；`kill -TERM` 能优雅退出。
+
+> 2026-12-14：新增 `common/errors`（错误码常量与 `AppException`）、`AllExceptionsFilter`（统一 `{ code, message, details? }`、未知异常脱敏记录堆栈与 requestId）、全局 `ValidationPipe`（白名单/拒绝未知字段/中文错误）、`nestjs-pino` 结构化请求日志（x-request-id、method/url/status/responseTime/userId、脱敏规则）、安全响应头与 no-store、`GET /api/health`（DB `SELECT 1` + DATA_DIR 可写探测，200/503）、shutdown 日志与 10s 超时兜底。验证：lint/format/typecheck/test（8 套件 28 用例）/build 通过；实测健康检查 200、404 统一 JSON、日志 JSON 含 requestId 与耗时、SIGTERM 后输出退出日志并断开 Prisma。另修复 npm workspace 依赖提升：根 package.json 固定 eslint/jest/typescript devDependencies，确保 @nestjs/* 提升到根 node_modules。
 
 ### 0.6 存储层抽象与本地磁盘实现
 - [ ] 定义 `StorageService` 接口/抽象类（便于后续替换对象存储）：

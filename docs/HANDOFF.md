@@ -1,17 +1,18 @@
 # arkiv 开发交接文档
 
 > 本文件是跨会话交接的唯一入口，用于避免长上下文幻觉。**每完成一个功能点（TODO 编号项）必须更新本文件**，并保证与代码、TODO 一致。
-> 最后更新：2026-12-14 ｜ 最近完成：0.4 ｜ 下一待办：0.5
+> 最后更新：2026-12-14 ｜ 最近完成：0.5 ｜ 下一待办：0.6
 
 ## 1. 当前进度
 
 - 当前阶段：阶段 0（工程初始化与基础设施）
-- 下一待办：**0.5 通用后端基础设施**
+- 下一待办：**0.6 存储层抽象与本地磁盘实现**
 - 已完成功能点与提交记录（最新在上）：
 
 | 任务 | 提交 | 验证方式 |
 | --- | --- | --- |
-| 0.4 Prisma 接入与表结构迁移 | 见本提交 | 空库 `db:migrate`×2、`db:status`、排序规则/UTC 核验、lint/typecheck/test(16)/build |
+| 0.5 通用后端基础设施 | 见本提交 | 28 测试（异常过滤器/健康检查/ValidationPipe/HTTP 集成）+ 实测日志与 SIGTERM |
+| 0.4 Prisma 接入与表结构迁移 | `8c6af01` | 空库 `db:migrate`×2、`db:status`、排序规则/UTC 核验、lint/typecheck/test(16)/build |
 | 0.3 后端 NestJS 脚手架与配置模块 | `908da60` | lint / format:check / typecheck / test（11 用例）/ build / 启动与异常配置实测 |
 | 0.2 本地 MySQL 8 环境 | 见对应提交 | `bash scripts/check-mysql.sh` 输出 OK |
 
@@ -35,7 +36,7 @@
   - 应用账号：`arkiv` / `arkiv_dev_password`（仅本地开发）
   - 初始化脚本：`scripts/init-mysql.sql`；连通性检查：`bash scripts/check-mysql.sh`
   - 根目录 `.env` 已配置（被 git 忽略），示例见 `.env.example`。
-- 后端依赖（锁定在 Nest 11 系列，见根 `package-lock.json`）：NestJS 11.2.12（Express 适配器）、`@nestjs/config` 4.0.4、TypeScript 5.9.3（strict）、ESLint 9.39.5（flat config）、Prettier 3.10.3、Jest 29.7 + ts-jest 29.4、`cookie-parser` 1.4.7。生产依赖 `npm audit --omit=dev` 为 0 漏洞；dev 依赖存在 moderate 项，7.1 再统一评估。
+- 后端依赖（NestJS 11.2.12、@nestjs/config 4.0.4、nestjs-pino 5.3.2 + pino 10、class-validator 0.15.1、class-transformer 0.5.1、cookie-parser 1.4.7、Prisma 6.19.3）；根 package.json 固定 devDependencies `typescript ~5.9.3`/`jest ^29.7.0`/`eslint ^9.39.5`，否则 npm 自动安装更新的 peer 版本会把 @nestjs/platform-express 嵌套到 server/node_modules，导致 `@nestjs/core` 的 loadPackage 找不到适配器。**不要删除这三个根 devDependencies；若依赖树异常，删除 node_modules + package-lock.json 后根目录 `npm install` 重建。**
 - ORM 采用 Prisma；密码哈希采用 argon2id；认证用不透明令牌 + httpOnly Cookie `arkiv_session`，数据库只存 SHA-256。
 - 所有上传走分片流程；文件与分片存放在 `DATA_DIR`（默认根目录 `./data`），不通过静态服务暴露。
 - 时间存 UTC，接口输出 ISO 8601；ID 在 JSON 中输出字符串，文件大小输出 number。
@@ -112,10 +113,22 @@
 - 代码：`server/src/prisma/prisma.service.ts`（按 `DB_POOL_SIZE` 拼 `connection_limit`/`pool_timeout`）、`prisma.module.ts`（@Global，已导入 AppModule）、`database-url.ts`；`server/src/common/bigint.ts` 提供 `bigIntToId`/`bigIntToNumber`/`parseBigIntId`（ID→字符串、size→安全整数）。
 - 坑：`dotenv-cli` 直接 `./node_modules/.bin/dotenv` 调用时 PATH 不含 node_modules/.bin，需通过 `npm run` 调用；`parseBigIntId` 需允许 20 位无符号最大 ID。
 
-## 5. 下一步任务（0.5）要点
+### 0.5 通用后端基础设施
 
-- 通用错误码与业务异常、全局异常过滤器（统一 `{ code, message, details? }`）、ValidationPipe、结构化日志与脱敏、响应头 no-store/安全头、健康检查 `GET /api/health`、优雅退出（超时兜底）。
-- 详见 `TODO.md` 0.5 与 `需求文档.md` 4.4/4.5。
+- 错误码：`server/src/common/errors/error-codes.ts`（包含 TODO 要求的全部 code，另含 BAD_REQUEST / PAYLOAD_TOO_LARGE / METHOD_NOT_ALLOWED / UPLOAD_IN_PROGRESS / SERVICE_UNAVAILABLE）；`app.exception.ts` 提供 `AppException` 与 `unauthenticated/forbidden/notFound/badRequest/validationError/conflict` 工厂。
+- 全局异常过滤器 `common/filters/all-exceptions.filter.ts`（APP_FILTER）：`AppException` 原样输出，HttpException 按状态映射中文，未知异常返回 500 通用文案并记录脱敏堆栈/requestId；`headersSent` 时 `res.destroy()`。
+- 全局 ValidationPipe `common/pipes/validation.pipe.ts`（APP_PIPE）：whitelist + forbidNonWhitelisted + transform；`extractValidationIssues` 输出 `{ field, message }[]` 中文错误，写入 `VALIDATION_ERROR.details`。后续 DTO 建议显式写中文 message。
+- 日志：`common/logging/logging.module.ts` 用 `nestjs-pino`（测试环境 silent）；请求日志含 requestId/method/url/status/responseTime/userId（认证后 req.user 自动带上），自定义 req/res serializer 不记录 body，redact 覆盖 cookie/authorization/password/oldPassword/newPassword/initialPassword/token/tokenHash。`main.ts` 使用 `bufferLogs: true` + `app.useLogger(app.get(Logger))`。
+- 请求 ID / 响应头：`common/middleware/request-id.middleware.ts` 接受合法 `x-request-id`（`[A-Za-z0-9._-]{1,128}`）否则生成 UUID，并回写响应头；`security-headers.middleware.ts` 设置 nosniff / X-Frame-Options DENY / Referrer-Policy no-referrer / Cache-Control no-store。均在 `app.setup.ts` 中先于 cookieParser/body parser 注册。
+- 健康检查：`GET /api/health`（`common/health/*`）并行检查 Prisma `SELECT 1` 与 DATA_DIR 临时文件写入，返回 `{ status, checks: { database, storage }, timestamp }`，失败 503，不输出错误细节。
+- 优雅退出：保留 `app.enableShutdownHooks()`，`common/shutdown/shutdown.ts` 注册 SIGTERM/SIGINT 日志与 10s 超时强制退出；`PrismaService.onModuleDestroy` 断开并记录日志。实测 SIGTERM 输出日志并退出。
+- 验证：`npm run lint / format:check / typecheck / test`（8 套件 28 用例）/ `build` 全部通过；手动 curl `/api/health` 200、404 统一 JSON、日志为单行 JSON 且含 requestId 与 responseTime。
+
+## 5. 下一步任务（0.6）要点
+
+- 定义 `StorageService` 抽象与 `LocalDiskStorage` 本地磁盘实现：分片流式写入/读取/stat/删除会话分片目录；tmp 合并文件写入/删除；最终文件移动/读取(Range)/stat/删除；目录初始化与可写性检查。
+- 路径规则：`data/chunks/<sessionId>/<index>.part`、`data/tmp/merge-<sessionId>-<random>.part`、`data/files/<2位hash前缀>/<uuid><.ext>`；禁止用户文件名拼路径，规范化并校验位于根目录内；临时文件+原子 rename；`pipeline` 流式背压；错误分类；启动创建三个目录；data 不暴露静态服务。
+- 完成标准：单元测试覆盖 key 生成、路径穿越防护、原子写入与 Range 流式读取边界（见 `TODO.md` 0.6）。
 
 ## 6. 交接模板（新建会话时把下一待办编号与验收要求写清楚）
 

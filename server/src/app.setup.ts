@@ -1,6 +1,8 @@
 import { NestExpressApplication } from '@nestjs/platform-express';
 import cookieParser from 'cookie-parser';
 import { json, urlencoded } from 'express';
+import { requestIdMiddleware } from './common/middleware/request-id.middleware';
+import { securityHeadersMiddleware } from './common/middleware/security-headers.middleware';
 
 /**
  * JSON / urlencoded 请求体上限。
@@ -17,6 +19,8 @@ export function configureApplication(app: NestExpressApplication): void {
   app.disable('x-powered-by');
   app.setGlobalPrefix('api');
 
+  app.use(requestIdMiddleware);
+  app.use(securityHeadersMiddleware);
   app.use(cookieParser());
   app.use(json({ limit: STRUCTURED_BODY_LIMIT }));
   app.use(urlencoded({ extended: true, limit: STRUCTURED_BODY_LIMIT }));

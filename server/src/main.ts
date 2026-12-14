@@ -1,43 +1,44 @@
 import 'reflect-metadata';
-import { Logger } from '@nestjs/common';
+import { Logger as NestLogger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { NestExpressApplication } from '@nestjs/platform-express';
+import { Logger } from 'nestjs-pino';
 import { AppModule } from './app.module';
 import { configureApplication } from './app.setup';
+import { redactSensitiveText } from './common/logging/redact';
+import { installShutdownGuard } from './common/shutdown/shutdown';
 import { AppConfigService } from './config/app-config.service';
 import { EnvironmentValidationError } from './config/env.validation';
 
-/** 对错误文本中的 MySQL 连接串凭证做脱敏，避免写入日志。 */
-function redactSensitive(text: string): string {
-  return text.replace(/mysql:\/\/[^\s"'`]+/gi, 'mysql://***');
-}
-
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+    bufferLogs: true,
     bodyParser: false,
     // 初始化失败时不调用 process.abort()，交由下方统一捕获并输出可读错误
     abortOnError: false,
   });
 
+  app.useLogger(app.get(Logger));
   const config = app.get(AppConfigService);
 
   configureApplication(app);
   app.enableShutdownHooks();
+  installShutdownGuard();
 
   await app.listen(config.port);
-  Logger.log(`arkiv 后端已启动：http://localhost:${config.port}/api`, 'Bootstrap');
+  NestLogger.log(`arkiv 后端已启动：http://localhost:${config.port}/api`, 'Bootstrap');
 }
 
 void bootstrap().catch((error: unknown) => {
-  const logger = new Logger('Bootstrap');
+  const logger = new NestLogger('Bootstrap');
 
   if (error instanceof EnvironmentValidationError) {
     logger.error(error.message);
   } else {
-    const message = error instanceof Error ? redactSensitive(error.message) : '未知错误';
+    const message = error instanceof Error ? redactSensitiveText(error.message) : '未知错误';
     logger.error(`服务启动失败：${message}`);
     if (error instanceof Error && error.stack) {
-      logger.error(redactSensitive(error.stack));
+      logger.error(redactSensitiveText(error.stack));
     }
   }
 
