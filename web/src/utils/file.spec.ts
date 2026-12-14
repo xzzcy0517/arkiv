@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { FILE_CATEGORY_OPTIONS, formatFileSize, getCategoryLabel } from './file';
+import {
+  FILE_CATEGORY_OPTIONS,
+  categoryFromFileName,
+  extractExtension,
+  formatFileSize,
+  getCategoryLabel,
+} from './file';
 
 describe('文件大小与类型工具', () => {
   it('格式化 B/KB/MB/GB 并去除多余小数', () => {
@@ -19,6 +25,12 @@ describe('文件大小与类型工具', () => {
     expect(getCategoryLabel('PDF')).toBe('PDF');
     expect(getCategoryLabel('VIDEO')).toBe('视频');
     expect(getCategoryLabel('OTHER')).toBe('其他');
+    expect(categoryFromFileName('报告.PDF')).toBe('PDF');
+    expect(categoryFromFileName('a.tar.gz')).toBe('OTHER');
+    expect(categoryFromFileName('movie.mp4')).toBe('VIDEO');
+    expect(categoryFromFileName('noext')).toBe('OTHER');
+    expect(extractExtension('.hidden')).toBe('');
+    expect(extractExtension('song.MP3')).toBe('mp3');
     expect(FILE_CATEGORY_OPTIONS.map((item) => item.value)).toEqual([
       'PDF',
       'WORD',

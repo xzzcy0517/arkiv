@@ -58,3 +58,51 @@ export function formatFileSize(bytes: number): string {
 export function getCategoryLabel(category: FileCategory): string {
   return FILE_CATEGORY_LABELS[category] ?? '其他';
 }
+
+const EXTENSION_CATEGORY_MAP: Record<string, FileCategory> = {
+  pdf: 'PDF',
+  doc: 'WORD',
+  docx: 'WORD',
+  xls: 'EXCEL',
+  xlsx: 'EXCEL',
+  ppt: 'PPT',
+  pptx: 'PPT',
+  jpg: 'IMAGE',
+  jpeg: 'IMAGE',
+  png: 'IMAGE',
+  gif: 'IMAGE',
+  webp: 'IMAGE',
+  bmp: 'IMAGE',
+  svg: 'IMAGE',
+  mp4: 'VIDEO',
+  webm: 'VIDEO',
+  mov: 'VIDEO',
+  m4v: 'VIDEO',
+  ogv: 'VIDEO',
+  avi: 'VIDEO',
+  mkv: 'VIDEO',
+  mp3: 'AUDIO',
+  wav: 'AUDIO',
+  m4a: 'AUDIO',
+  ogg: 'AUDIO',
+  flac: 'AUDIO',
+  aac: 'AUDIO',
+  opus: 'AUDIO',
+};
+
+/** 提取文件名扩展名（小写、无点；无扩展名返回空串）。 */
+export function extractExtension(fileName: string): string {
+  const lastDot = fileName.lastIndexOf('.');
+  if (lastDot <= 0 || lastDot === fileName.length - 1) {
+    return '';
+  }
+  return fileName
+    .slice(lastDot + 1)
+    .toLowerCase()
+    .slice(0, 32);
+}
+
+/** 根据文件名推断展示用文件分类（仅前端图标/标签使用）。 */
+export function categoryFromFileName(fileName: string): FileCategory {
+  return EXTENSION_CATEGORY_MAP[extractExtension(fileName)] ?? 'OTHER';
+}

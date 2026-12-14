@@ -3,6 +3,7 @@ import { computed, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import ChangePasswordDialog from '../components/ChangePasswordDialog.vue';
+import UploadPanel from '../components/UploadPanel.vue';
 import { useUserStore } from '../stores/user';
 
 const route = useRoute();
@@ -56,6 +57,7 @@ function handleCommand(command: string | number | object): void {
         </el-menu>
       </div>
       <div class="header-right">
+        <UploadPanel />
         <el-tag size="small" type="info" effect="plain">{{ roleLabel }}</el-tag>
         <span class="user-name">{{ displayName }}</span>
         <el-dropdown trigger="click" @command="handleCommand">

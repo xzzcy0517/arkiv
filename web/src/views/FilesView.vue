@@ -5,7 +5,9 @@ import { ElMessage } from 'element-plus';
 import { deleteFile, getFileDownloadUrl, listFiles } from '../api/files';
 import { getErrorMessage } from '../api/http';
 import { useConfigStore } from '../stores/config';
+import { useUploadStore } from '../stores/upload';
 import type { FileCategory, FileItem } from '../types';
+import UploadDropZone from '../components/UploadDropZone.vue';
 import { confirmDeleteFile } from '../utils/confirm';
 import { formatDateTime } from '../utils/date';
 import {
@@ -17,6 +19,7 @@ import {
 
 const router = useRouter();
 const configStore = useConfigStore();
+const uploadStore = useUploadStore();
 
 const items = ref<FileItem[]>([]);
 const loading = ref(false);
@@ -178,6 +181,13 @@ function parseStateFromRoute(): void {
   }
 }
 
+watch(
+  () => uploadStore.completedVersion,
+  () => {
+    void loadFiles();
+  },
+);
+
 watch(keywordInput, (value) => {
   if (debounceTimer !== undefined) {
     clearTimeout(debounceTimer);
@@ -217,6 +227,8 @@ onBeforeUnmount(() => {
         <p class="page-desc">集中查看、上传、预览、下载和删除文件资源。</p>
       </div>
     </div>
+
+    <UploadDropZone />
 
     <el-card shadow="never" class="list-card">
       <div class="filter-bar">

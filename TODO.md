@@ -514,13 +514,15 @@
 > 2026-12-14：`UploadStore` 完整执行流程：hashing（计算指纹+进度）→ initUpload 对齐服务端会话（每次启动/恢复/重试都调用 init，返回 uploadedChunks/missingChunks/status；续传记录 resumedSkipped 数量）→ uploading（分片并发 config.uploadChunkConcurrency 默认 3，仅上传 missingChunks；每片在 Worker 计算 MD5 后 PUT，进度按已成功分片字节数/总大小实时更新；单片失败自动重试 config.uploadChunkRetry 默认 3 次指数退避 500ms/1s/2s，4xx 不重试；单个分片永久失败时通过 batch abort 终止同批在途请求并进入 error）→ merging（complete；若返回 UPLOAD_INCOMPLETE/CHUNK_CORRUPTED 且 details.missingChunks 非空，最多 2 次移除对应已完成分片并补传后重试 complete；FILE_HASH_MISMATCH 等显示明确错误）→ success（finalName、progress=100、completedVersion 自增）。暂停中止在途请求/哈希并保留已传分片，继续时状态回 waiting 重新 init 对齐；取消 abort 请求、移除本地任务并调用 DELETE /uploads/:sessionId；取消/暂停竞态使用 running/task 状态保护（旧 runTask 不覆盖已继续的 waiting）；0 字节文件 totalChunks=0 跳过分片直接合并；`stores/upload.spec.ts` 9 用例覆盖完整状态流转/队列并发限制/分片并发与重试/暂停继续对齐缺失分片/取消/重复与超限拒绝/0字节/complete 缺片坏片补传与哈希不符/clearCompleted（5.6 测试汇总）。
 
 ### 5.5 上传界面交互
-- [ ] 上传区域：点击选择（支持 `multiple` 一次多选）、拖拽文件到区域上传（处理 dragenter/over/leave/drop 样式与防冒泡）；不限制扩展名
-- [ ] 选择前检查每个文件大小 ≤ 配置上限，超限给出明确文件名与提示且不加入队列
-- [ ] 全局上传面板/抽屉（可折叠）：展示每个任务的图标、名称、大小、状态、进度条、百分比、已传/总大小、错误原因
-- [ ] 每个任务操作按钮按状态显示：暂停/继续/取消/重试/移除；支持清理已完成任务
-- [ ] 合并中、成功、失败有明确状态反馈（Toast + 列表项）；成功后文件立即出现在列表
-- [ ] 布局层挂载上传管理器，切换页面任务不中断
+- [x] 上传区域：点击选择（支持 `multiple` 一次多选）、拖拽文件到区域上传（处理 dragenter/over/leave/drop 样式与防冒泡）；不限制扩展名
+- [x] 选择前检查每个文件大小 ≤ 配置上限，超限给出明确文件名与提示且不加入队列
+- [x] 全局上传面板/抽屉（可折叠）：展示每个任务的图标、名称、大小、状态、进度条、百分比、已传/总大小、错误原因
+- [x] 每个任务操作按钮按状态显示：暂停/继续/取消/重试/移除；支持清理已完成任务
+- [x] 合并中、成功、失败有明确状态反馈（Toast + 列表项）；成功后文件立即出现在列表
+- [x] 布局层挂载上传管理器，切换页面任务不中断
 - **完成标准**：单个、批量、拖拽上传体验完整，状态与操作与 3.3.1 一致。
+
+> 2026-12-14：新增 `UploadDropZone.vue`（点击打开隐藏 `<input type=file multiple>`、dragenter/dragover/dragleave/drop 防冒泡与高亮样式、键盘 Enter/Space 可选文件；不限制扩展名；通过 `uploadStore.addFiles` 校验，超限/重复逐文件 ElMessage.warning 文件名+原因且不入队；同一文件可再次选择，重置 input.value）；新增 `UploadPanel.vue`（Header 内「上传队列」按钮带 el-badge 活动数 + el-drawer 抽屉；任务项类型徽标/文件名/大小/状态/百分比/进度条/已传·总大小/续传跳过分片数/错误原因/重命名后最终文件名与原文件名；操作按钮按状态显示：hashing/uploading 暂停·取消、paused 继续·取消、waiting 取消、merging 取消、error 重试·移除、success 移除；「清除已完成」按钮；通过 watch 检测状态跃迁弹出 Toast：合并中 info、成功 success（含重命名提示）、失败 error，列表项同步展示）；MainLayout Header 挂载 UploadPanel（常驻，路由切换不中断）；FilesView 挂载 UploadDropZone 并 watch `uploadStore.completedVersion` 自动刷新列表；`utils/file.ts` 增加 `extractExtension/categoryFromFileName`。验证：web lint/typecheck/test(31)/build 通过；浏览器实测拖拽上传 5MB+1 字节多分片文件成功，最终磁盘文件 sha256 与浏览器生成内容一致，任务抽屉显示进度/状态/操作，列表立即刷新，删除二次确认及删除后列表更新正常。
 
 ### 5.6 前端上传测试
 - [ ] 单测（Vitest）：状态机转换、并发队列、进度计算、重试逻辑（mock API 与 Worker）
