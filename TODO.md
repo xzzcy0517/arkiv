@@ -595,15 +595,17 @@
 ## 阶段 7：安全/性能加固、验收与文档
 
 ### 7.1 安全自查清单
-- [ ] 所有业务与文件接口在服务端校验登录态与角色（未登录 401、越权 403）
-- [ ] 上传会话归属、状态、参数、校验值全部服务端校验；分片/文件磁盘路径均为服务端生成且校验根目录范围
-- [ ] 原始文件名不用于磁盘路径；下载响应头防注入；页面输出由 Vue 默认转义防 XSS；上传文件内容响应加 CSP sandbox 等隔离头
-- [ ] 密码哈希存储、日志与错误不泄露密码/令牌；Cookie httpOnly/SameSite；生产配置支持 Secure
-- [ ] 数据库访问全部参数化/ORM；搜索通配符转义
-- [ ] 初始化接口防并发重复；账号停用/删除/改密/重置后会话失效
-- [ ] 数据目录不被静态服务直接暴露；`.env` 不进版本库
-- [ ] 依赖审计（`npm audit`）与无高危问题/记录说明
+- [x] 所有业务与文件接口在服务端校验登录态与角色（未登录 401、越权 403）
+- [x] 上传会话归属、状态、参数、校验值全部服务端校验；分片/文件磁盘路径均为服务端生成且校验根目录范围
+- [x] 原始文件名不用于磁盘路径；下载响应头防注入；页面输出由 Vue 默认转义防 XSS；上传文件内容响应加 CSP sandbox 等隔离头
+- [x] 密码哈希存储、日志与错误不泄露密码/令牌；Cookie httpOnly/SameSite；生产配置支持 Secure
+- [x] 数据库访问全部参数化/ORM；搜索通配符转义
+- [x] 初始化接口防并发重复；账号停用/删除/改密/重置后会话失效
+- [x] 数据目录不被静态服务直接暴露；`.env` 不进版本库
+- [x] 依赖审计（`npm audit`）与无高危问题/记录说明
 - **完成标准**：逐项核对通过，形成自查结论。
+
+> 2026-12-14 安全自查结论：① 接口鉴权：路由审计确认仅 `/api`、`/api/health`、`/api/config/public`、`/api/setup/*`、`POST /api/auth/login`、`POST /api/auth/logout` 标 `@Public()`，其余全局 SessionAuthGuard + `/api/admins` 类级 `@Roles("SUPER_ADMIN")`；上传/文件接口归属校验非本人 404（测试覆盖）。② 上传会话状态/参数/Content-Length/索引/MD5/文件哈希全部服务端校验；存储 key 由 storage-path 严格校验 UUID/index/根目录内并拒绝跨越；用户文件名仅用于展示/下载头。③ 原始文件名校验禁止 `/ \`、控制字符与 `..`；Content-Disposition 使用 ASCII 回退 + RFC 5987 编码并剔除控制字符防 CRLF；前端全站无 `v-html`/`innerHTML`（ESLint 禁 `vue/no-v-html`，grep 无匹配），Vue 默认转义；文件响应统一 CSP `sandbox; default-src 'none'; style-src 'unsafe-inline'` + nosniff，非预览类型 /content 强制 attachment + octet-stream。④ argon2id 哈希；pino 自定义序列化不记录 body/Cookie/Authorization，redact 覆盖 password/oldPassword/newPassword/initialPassword/token/tokenHash/cookie 并有 logging.spec 捕获测试；错误响应不返回密码/哈希/令牌；Cookie 安全属性单测（httpOnly/SameSite=Lax/path、COOKIE_SECURE=true 带 Secure）。⑤ 数据库访问全部 Prisma 参数化/Prisma.sql，搜索 LIKE 使用 `ESCAPE '!'` 转义 `! % _ \` 并有测试；生产代码无 `$queryRawUnsafe`（仅测试工具常量）。⑥ 初始化通过 setup_state 行锁 + 5 并发测试；停用/删除/改密/重置后会话立即失效均有测试。⑦ 静态托管仅映射 `web/dist` 且排除 `/api`，`data/` 不在静态目录；git ls-files 确认 `.env`/`data/`/构建产物未跟踪（仅 `.env.example`）。⑧ `npm audit --omit=dev` 报告 4 个 high，均来自 Prisma 6.19.3 CLI 的 @prisma/config 传递依赖 deepmerge-ts@7.1.5 与 effect@3.21.0（devOptional，仅 migrate/generate CLI 使用；服务运行时的 @prisma/client 查询引擎不加载 @prisma/config）；修复需升级 Prisma 7 大版本，记录风险接受并在升级时跟进；`npm audit` 全量另含 dev 工具链 glob/minimatch 等 moderate 项（ESLint/Jest/测试工具，不进入运行时）。无其它高危问题。验证：server 175 用例 + web 40 用例通过。
 
 ### 7.2 性能与稳定性验证
 - [ ] 大文件上传（≥1GB，可加测 5GB）：分片并发上传/合并/下载过程中服务端内存平稳（不随文件大小线性增长）
