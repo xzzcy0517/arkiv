@@ -3,6 +3,9 @@
 --   mysql -uroot -p < scripts/init-mysql.sql
 -- 如修改应用账号密码，请同步修改根目录 .env 中的 DATABASE_URL。
 
+-- 统一使用 UTC，避免 MySQL 默认 CURRENT_TIMESTAMP 受本机时区影响
+SET PERSIST time_zone = '+00:00';
+
 CREATE DATABASE IF NOT EXISTS `arkiv`
   CHARACTER SET utf8mb4
   COLLATE utf8mb4_0900_ai_ci;
@@ -14,6 +17,9 @@ ALTER USER 'arkiv'@'localhost' IDENTIFIED BY 'arkiv_dev_password';
 ALTER USER 'arkiv'@'127.0.0.1' IDENTIFIED BY 'arkiv_dev_password';
 
 GRANT ALL PRIVILEGES ON `arkiv`.* TO 'arkiv'@'localhost';
+-- 仅本地开发需要：prisma migrate dev 创建临时 shadow database
+GRANT CREATE, DROP ON *.* TO 'arkiv'@'localhost';
 GRANT ALL PRIVILEGES ON `arkiv`.* TO 'arkiv'@'127.0.0.1';
+GRANT CREATE, DROP ON *.* TO 'arkiv'@'127.0.0.1';
 
 FLUSH PRIVILEGES;

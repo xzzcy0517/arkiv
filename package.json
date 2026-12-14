@@ -14,6 +14,10 @@
     "lint": "npm run lint -w server",
     "format:check": "npm run format:check -w server",
     "typecheck": "npm run typecheck -w server",
-    "test": "npm run test -w server"
+    "test": "npm run test -w server",
+    "db:migrate": "dotenv -e .env -- prisma migrate deploy --schema server/prisma/schema.prisma",
+    "db:migrate:dev": "dotenv -e .env -- prisma migrate dev --schema server/prisma/schema.prisma",
+    "db:generate": "dotenv -e .env -- prisma generate --schema server/prisma/schema.prisma",
+    "db:status": "dotenv -e .env -- prisma migrate status --schema server/prisma/schema.prisma"
   }
 }

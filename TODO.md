@@ -73,18 +73,20 @@
 > 2026-12-14：已完成。NestJS 11 + TypeScript 5.9 strict + ESLint 9/Prettier；`server/src/app.setup.ts` 统一配置 `/api` 前缀、关闭 `x-powered-by`、接入 `cookie-parser` 与 JSON/urlencoded 2MB 上限（`application/octet-stream` 不经过解析器，3MB 原始流实测不被拦截）；`server/src/config/` 完成根目录 `.env` 加载、全部变量类型/范围/必填校验与默认值填充（失败只输出变量名与规则、不回显配置值），`AppConfigService` 提供类型安全 getter；`main.ts` 启用 shutdown hooks，初始化失败时退出码 1 并脱敏输出。验证：`npm run lint`、`npm run format:check`、`npm run typecheck`、`npm run test`（2 个测试套件 11 个用例）、`npm run build` 均通过；`npm run start:dev -w server` 与构建产物启动成功，`GET /api` 返回 200、`/` 返回 404、响应无 `x-powered-by`；缺少/非法 `DATABASE_URL`、非法 `PORT` 启动即报错且日志不含敏感值；SIGTERM 可触发 shutdown hooks 退出；测试后已停止后台进程。
 
 ### 0.4 Prisma 接入与数据库表结构迁移
-- [ ] 初始化 Prisma，连接 MySQL；配置连接池大小（`DB_POOL_SIZE` / `connection_limit`）
-- [ ] 设计并创建初始迁移（`prisma migrate dev --name init`），表结构满足以下要求：
-  - [ ] `users`：`id`（BIGINT 无符号自增）、`username`（varchar(64) 唯一）、`display_name`（可空）、`password_hash`、`role`（`SUPER_ADMIN` / `SUB_ADMIN`）、`status`（`ACTIVE` / `DISABLED`）、`created_at`、`updated_at`
-  - [ ] `auth_sessions`：`id`、`user_id`（FK → users，级联删除）、`token_hash`（唯一，SHA-256 hex）、`expires_at`、`created_at`、`last_used_at`；索引 `(user_id, expires_at)`、`(expires_at)`、`token_hash` 唯一索引
-  - [ ] `files`：`id`、`original_name`（varchar(255)，唯一约束用于同名去重并发保护）、`storage_key`（唯一）、`extension`、`category`（`PDF/WORD/EXCEL/PPT/IMAGE/VIDEO/AUDIO/OTHER`）、`mime_type`、`size`（BIGINT 无符号）、`fingerprint`（可空）、`file_hash`（整文件 SHA-256，可空）、`uploader_id`（FK → users，`ON DELETE SET NULL`）、`uploader_username`（快照，删除账号后保留显示）、`uploaded_at`、`created_at`；索引 `(uploaded_at, id)`、`(category, uploaded_at, id)`、`(uploader_id)`
-  - [ ] `upload_sessions`：`id`（UUID/CHAR(36)）、`user_id`、`fingerprint`、`original_name`、`total_size`（BIGINT 无符号）、`chunk_size`、`total_chunks`、`file_hash`、`status`（`ACTIVE/MERGING/COMPLETED/CANCELED/EXPIRED/FAILED`）、`expires_at`、`completed_file_id`（可空 FK → files，SET NULL）、`created_at`、`updated_at`；索引 `(user_id, fingerprint, status, expires_at)`、`(status, expires_at)`
-  - [ ] `upload_chunks`：`id`、`session_id`（FK → upload_sessions，级联删除）、`chunk_index`、`chunk_size`、`checksum`（MD5 hex）、`storage_key`、`created_at`；唯一约束 `(session_id, chunk_index)`，索引 `session_id`
-- [ ] 约定并落实时间统一 UTC（MySQL 会话时区/JS Date 一致）、字符集 utf8mb4
-- [ ] 约定 BigInt/ID 的 JSON 序列化与反序列化方式（ID 转字符串，size 转 number）
-- [ ] 生成 `prisma migrate deploy` 迁移脚本命令与 root `db:migrate`
-- [ ] 种子/测试数据脚本（可选，用于列表性能验证；不要在生产默认执行）
+- [x] 初始化 Prisma，连接 MySQL；配置连接池大小（`DB_POOL_SIZE` / `connection_limit`）
+- [x] 设计并创建初始迁移（`prisma migrate dev --name init`），表结构满足以下要求：
+  - [x] `users`：`id`（BIGINT 无符号自增）、`username`（varchar(64) 唯一）、`display_name`（可空）、`password_hash`、`role`（`SUPER_ADMIN` / `SUB_ADMIN`）、`status`（`ACTIVE` / `DISABLED`）、`created_at`、`updated_at`
+  - [x] `auth_sessions`：`id`、`user_id`（FK → users，级联删除）、`token_hash`（唯一，SHA-256 hex）、`expires_at`、`created_at`、`last_used_at`；索引 `(user_id, expires_at)`、`(expires_at)`、`token_hash` 唯一索引
+  - [x] `files`：`id`、`original_name`（varchar(255)，唯一约束用于同名去重并发保护）、`storage_key`（唯一）、`extension`、`category`（`PDF/WORD/EXCEL/PPT/IMAGE/VIDEO/AUDIO/OTHER`）、`mime_type`、`size`（BIGINT 无符号）、`fingerprint`（可空）、`file_hash`（整文件 SHA-256，可空）、`uploader_id`（FK → users，`ON DELETE SET NULL`）、`uploader_username`（快照，删除账号后保留显示）、`uploaded_at`、`created_at`；索引 `(uploaded_at, id)`、`(category, uploaded_at, id)`、`(uploader_id)`
+  - [x] `upload_sessions`：`id`（UUID/CHAR(36)）、`user_id`、`fingerprint`、`original_name`、`total_size`（BIGINT 无符号）、`chunk_size`、`total_chunks`、`file_hash`、`status`（`ACTIVE/MERGING/COMPLETED/CANCELED/EXPIRED/FAILED`）、`expires_at`、`completed_file_id`（可空 FK → files，SET NULL）、`created_at`、`updated_at`；索引 `(user_id, fingerprint, status, expires_at)`、`(status, expires_at)`
+  - [x] `upload_chunks`：`id`、`session_id`（FK → upload_sessions，级联删除）、`chunk_index`、`chunk_size`、`checksum`（MD5 hex）、`storage_key`、`created_at`；唯一约束 `(session_id, chunk_index)`，索引 `session_id`
+- [x] 约定并落实时间统一 UTC（MySQL 会话时区/JS Date 一致）、字符集 utf8mb4
+- [x] 约定 BigInt/ID 的 JSON 序列化与反序列化方式（ID 转字符串，size 转 number）
+- [x] 生成 `prisma migrate deploy` 迁移脚本命令与 root `db:migrate`
+- [x] 种子/测试数据脚本（可选，用于列表性能验证；不要在生产默认执行）
 - **完成标准**：空库执行 `npm run db:migrate` 一条命令完成建表；重复执行不报错；`prisma migrate status` 正常。
+
+> 2026-12-14：已接入 Prisma 6.19.3（MySQL），初始迁移 `server/prisma/migrations/20261214134220_init`，包含 5 张表（BIGINT UNSIGNED、InnoDB、utf8mb4_0900_ai_ci）、唯一约束、外键与索引；根脚本 `db:migrate`（deploy）/`db:migrate:dev`/`db:generate`/`db:status` 通过 `dotenv-cli` 加载根 `.env`；`PrismaService` 按 `DB_POOL_SIZE` 注入 `connection_limit` 并纳入 AppModule；BigInt 序列化约定见 `server/src/common/bigint.ts`；MySQL 全局时区已 `SET PERSIST time_zone='+00:00'`（写入 `scripts/init-mysql.sql`），Prisma 写入/读取均为 UTC。验证：空库 `npm run db:migrate` 连续执行两次成功、`npm run db:status` 显示 up to date、表排序规则 `utf8mb4_0900_ai_ci`、lint/format/typecheck/test(16)/build 通过、服务启动连接 DB 正常。
 
 ### 0.5 通用后端基础设施
 - [ ] 统一错误码常量与业务异常类（如 `UNAUTHENTICATED`、`FORBIDDEN`、`NOT_FOUND`、`VALIDATION_ERROR`、`SETUP_ALREADY_DONE`、`INVALID_CREDENTIALS`、`FILE_TOO_LARGE`、`SESSION_EXPIRED`、`CHUNK_CHECKSUM_MISMATCH`、`UPLOAD_INCOMPLETE`、`CHUNK_CORRUPTED`、`FILE_HASH_MISMATCH`、`CONFLICT`、`INTERNAL_ERROR` 等）
