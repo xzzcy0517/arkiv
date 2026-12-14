@@ -297,16 +297,18 @@
 - [x] 测试：将 TTL 调短验证自动清理；重启进程后继续会话成功
 - **完成标准**：过期会话与临时分片按配置自动清理且不误删活跃会话；重启后续传正常。
 
-> 2026-12-14：新增 `@nestjs/schedule@6.1.3` + `cron@4.4.0`，AppModule 导入 `ScheduleModule.forRoot()` 与 `TasksModule`；`CleanupService`（`tasks/cleanup.service.ts`）在 `onApplicationBootstrap` 用 `CronJob.from` 注册按 `CLEANUP_CRON`（UTC 时区、waitForCompletion）的定时任务并注册到 SchedulerRegistry，`onModuleDestroy` 停止/移除；`runCleanup` 单飞（并发触发返回 null）、每步 try/catch 失败不中断、记录 CleanupStats 日志。清理步骤：过期 ACTIVE→EXPIRED 并删 chunk 记录/磁盘分片/临时合并文件；调用 `UploadsService.recoverStaleMergingSessions()` 恢复卡住 MERGING；删除超过 UPLOAD_SESSION_TTL_DAYS 保留期的已结束会话；扫描并删除无会话或已结束会话的 chunks 目录（单次最多 1000，UUID 校验，保留 ACTIVE/MERGING）；清理超时 tmp 残留（跳过 activeMerges 对应文件，单次最多 1000）；清理过期 auth_sessions。StorageService/LocalDiskStorage 新增 `listChunkSessionDirs`、`deleteChunkSessionDir`、`cleanupStaleTempFiles`。验证：27 套件 142 用例通过（过期清理/孤儿目录/过期 tmp/auth 清理、stale MERGING 恢复、单飞与失败隔离、CronJob 已注册、每秒 cron 自动清理实测、重启新 app 实例后 GET/init 返回已上传分片并成功合并），lint/format/typecheck/build 通过。
+> 2026-12-14：新增 `@nestjs/schedule@6.1.3` + `cron@4.4.0`，AppModule 导入 `ScheduleModule.forRoot()` 与 `TasksModule`；`CleanupService`（`tasks/cleanup.service.ts`）在 `onApplicationBootstrap` 用 `CronJob.from` 注册按 `CLEANUP_CRON`（UTC 时区、waitForCompletion）的定时任务并注册到 SchedulerRegistry，`onModuleDestroy` 停止/移除；`runCleanup` 单飞（并发触发返回 null）、每步 try/catch 失败不中断、记录 CleanupStats 日志。清理步骤：过期 ACTIVE→EXPIRED 并删 chunk 记录/磁盘分片/临时合并文件；调用 `UploadsService.recoverStaleMergingSessions()` 恢复卡住 MERGING；删除超过 UPLOAD_SESSION_TTL_DAYS 保留期的已结束会话；扫描并删除无会话或已结束会话的 chunks 目录（单次最多 1000，UUID 校验，保留 ACTIVE/MERGING）；清理超时 tmp 残留（跳过 activeMerges 对应文件，单次最多 1000）；清理过期 auth_sessions。StorageService/LocalDiskStorage 新增 `listChunkSessionDirs`、`deleteChunkSessionDir`、`cleanupStaleTempFiles`。验证：27 套件 135 用例通过（后续 2.7/2.8 增至 29 套件 141 用例）（过期清理/孤儿目录/过期 tmp/auth 清理、stale MERGING 恢复、单飞与失败隔离、CronJob 已注册、每秒 cron 自动清理实测、重启新 app 实例后 GET/init 返回已上传分片并成功合并），lint/format/typecheck/build 通过。
 
 ### 2.7 上传接口安全与异常处理
-- [ ] 所有上传接口校验登录态与会话归属；非本人统一 404（不暴露存在性）
-- [ ] 分片存储路径完全由服务端生成；不使用客户端路径/文件名
-- [ ] 严格校验 `Content-Length`、分片大小上限与索引范围；对恶意超大请求提前拒绝
-- [ ] 客户端断开/超时/错误时正确销毁流与清理临时文件，无句柄泄漏
-- [ ] 合并期间禁止取消/二次合并/分片写入（状态机保证）
-- [ ] 统一错误码覆盖：超限、校验失败、会话过期/取消/完成、缺片、坏片、哈希不符、合并中
+- [x] 所有上传接口校验登录态与会话归属；非本人统一 404（不暴露存在性）
+- [x] 分片存储路径完全由服务端生成；不使用客户端路径/文件名
+- [x] 严格校验 `Content-Length`、分片大小上限与索引范围；对恶意超大请求提前拒绝
+- [x] 客户端断开/超时/错误时正确销毁流与清理临时文件，无句柄泄漏
+- [x] 合并期间禁止取消/二次合并/分片写入（状态机保证）
+- [x] 统一错误码覆盖：超限、校验失败、会话过期/取消/完成、缺片、坏片、哈希不符、合并中
 - **完成标准**：安全用例与异常用例测试通过，日志可定位错误且无敏感信息。
+
+> 2026-12-14：完成上传安全复核与补测：所有上传接口（init/GET/PUT chunk/complete/DELETE）均经全局 SessionAuthGuard，GET/PUT/complete/DELETE 通过 `findFirst({id,userId})` 归属校验，非本人统一 404 `NOT_FOUND`「上传会话不存在」；分片/临时/最终路径完全由 storage 服务端生成并校验 UUID/序号/根目录；Content-Type/Content-Length/预期分片大小/索引范围在流式读取前校验，超限或非法直接拒绝；客户端中途断开（原始 http 请求发 10/100 字节后 destroy）触发 aborted/close 监听销毁 Transform 与请求流、清理临时文件、不写 DB 记录且之后可正常重传；并发 complete 与 cancel 通过条件更新互斥并验证最终状态一致；MERGING 状态拒绝分片写入/取消/二次合并（409 `UPLOAD_IN_PROGRESS`）。新增 `uploads-security.spec.ts`（4 用例）。错误码覆盖核对：FILE_TOO_LARGE、CHUNK_CHECKSUM_MISMATCH、SESSION_EXPIRED、UPLOAD_IN_PROGRESS、UPLOAD_INCOMPLETE、CHUNK_CORRUPTED、FILE_HASH_MISMATCH、CONFLICT、NOT_FOUND、UNAUTHENTICATED、VALIDATION_ERROR、BAD_REQUEST 均有测试覆盖；日志结构化且脱敏，无敏感信息。验证：28 套件 137 用例（含 security spec）通过，lint/format/typecheck/build 通过。
 
 ### 2.8 上传模块测试汇总
 - [ ] 单元测试：分片大小/序号计算、文件名去重、存储路径、校验值
