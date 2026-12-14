@@ -11,6 +11,17 @@ export const FILE_CATEGORY_LABELS: Record<FileCategory, string> = {
   OTHER: '其他',
 };
 
+export const FILE_CATEGORY_BADGES: Record<FileCategory, string> = {
+  PDF: 'PDF',
+  WORD: 'W',
+  EXCEL: 'X',
+  PPT: 'P',
+  IMAGE: '图',
+  VIDEO: '视',
+  AUDIO: '音',
+  OTHER: '文',
+};
+
 export const FILE_CATEGORY_OPTIONS: Array<{ label: string; value: FileCategory }> = [
   { label: 'PDF', value: 'PDF' },
   { label: 'Word', value: 'WORD' },
