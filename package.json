@@ -1,0 +1,10 @@
+{
+  "name": "arkiv",
+  "version": "0.1.0",
+  "private": true,
+  "description": "内部文档资源管理系统",
+  "workspaces": [
+    "server",
+    "web"
+  ]
+}

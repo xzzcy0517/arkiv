@@ -1,0 +1,6 @@
+{
+  "name": "@arkiv/web",
+  "version": "0.1.0",
+  "private": true,
+  "description": "arkiv 前端（Vue 3 + Vite）"
+}

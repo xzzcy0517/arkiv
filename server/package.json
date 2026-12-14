@@ -1,0 +1,6 @@
+{
+  "name": "@arkiv/server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "arkiv 后端服务（NestJS + MySQL）"
+}
