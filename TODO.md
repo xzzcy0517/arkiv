@@ -101,19 +101,21 @@
 > 2026-12-14：新增 `common/errors`（错误码常量与 `AppException`）、`AllExceptionsFilter`（统一 `{ code, message, details? }`、未知异常脱敏记录堆栈与 requestId）、全局 `ValidationPipe`（白名单/拒绝未知字段/中文错误）、`nestjs-pino` 结构化请求日志（x-request-id、method/url/status/responseTime/userId、脱敏规则）、安全响应头与 no-store、`GET /api/health`（DB `SELECT 1` + DATA_DIR 可写探测，200/503）、shutdown 日志与 10s 超时兜底。验证：lint/format/typecheck/test（8 套件 28 用例）/build 通过；实测健康检查 200、404 统一 JSON、日志 JSON 含 requestId 与耗时、SIGTERM 后输出退出日志并断开 Prisma。另修复 npm workspace 依赖提升：根 package.json 固定 eslint/jest/typescript devDependencies，确保 @nestjs/* 提升到根 node_modules。
 
 ### 0.6 存储层抽象与本地磁盘实现
-- [ ] 定义 `StorageService` 接口/抽象类（便于后续替换对象存储）：
+- [x] 定义 `StorageService` 接口/抽象类（便于后续替换对象存储）：
   - 分片写入（流式）、分片读取（流式）、分片 stat/存在性、删除会话分片目录
   - 临时合并文件写入/删除、最终文件移动/读取（支持 Range）/stat/删除
   - 目录初始化与磁盘空间/可写性检查
-- [ ] 实现 `LocalDiskStorage`：
-  - [ ] 路径规则：`data/chunks/<sessionId>/<index>.part`、`data/tmp/merge-<sessionId>-<random>.part`、`data/files/<2位hash前缀>/<uuid><.ext>`（扩展名白名单清洗，存储名随机生成）
-  - [ ] 禁止使用用户文件名拼接路径；所有最终路径规范化并校验必须位于存储根目录内（防路径穿越）
-  - [ ] 分片与合并文件先写临时文件再原子 `rename`；写流异常立即清理临时文件
-  - [ ] 流式读写与背压（`pipeline` / `createReadStream` + `start/end`），不整文件读入内存
-  - [ ] `stat`/删除等错误分类处理（文件不存在 vs IO 错误）
-- [ ] 启动时自动创建 `data/files`、`data/chunks`、`data/tmp` 并检查可写
-- [ ] `data/` 不通过任何静态文件服务暴露
+- [x] 实现 `LocalDiskStorage`：
+  - [x] 路径规则：`data/chunks/<sessionId>/<index>.part`、`data/tmp/merge-<sessionId>-<random>.part`、`data/files/<2位hash前缀>/<uuid><.ext>`（扩展名白名单清洗，存储名随机生成）
+  - [x] 禁止使用用户文件名拼接路径；所有最终路径规范化并校验必须位于存储根目录内（防路径穿越）
+  - [x] 分片与合并文件先写临时文件再原子 `rename`；写流异常立即清理临时文件
+  - [x] 流式读写与背压（`pipeline` / `createReadStream` + `start/end`），不整文件读入内存
+  - [x] `stat`/删除等错误分类处理（文件不存在 vs IO 错误）
+- [x] 启动时自动创建 `data/files`、`data/chunks`、`data/tmp` 并检查可写
+- [x] `data/` 不通过任何静态文件服务暴露
 - **完成标准**：单元测试覆盖 key 生成、路径穿越防护、原子写入与 Range 流式读取边界。
+
+> 2026-12-14：新增 `server/src/storage/`：`StorageService` 抽象、`LocalDiskStorage`、路径安全工具 `storage-path.ts`、全局 `StorageModule`；启动自动创建 `data/{files,chunks,tmp}` 并探测可写；分片路径 `chunks/<uuid>/<index>.part`、临时合并 `tmp/merge-<uuid>-<random>.part`、最终文件 `files/<sha256前缀2位>/<uuid>.<清洗扩展名>`；`pipeline` 流式读写 + 临时文件原子 rename + 失败清理；Range 闭区间读取；ENOENT 与 IO 错误分类；健康检查改为调用 `StorageService.checkWritable()`。验证：10 套件 41 用例通过，lint/format/typecheck/build 通过，启动后健康检查 200 且目录创建成功。
 
 ### 0.7 启动自检与公共配置接口
 - [ ] 启动时检查 DB 连通性与必要表存在（未迁移时提示执行 `npm run db:migrate`），检查数据目录可写；失败即快速退出并输出可读错误

@@ -1,17 +1,18 @@
 # arkiv 开发交接文档
 
 > 本文件是跨会话交接的唯一入口，用于避免长上下文幻觉。**每完成一个功能点（TODO 编号项）必须更新本文件**，并保证与代码、TODO 一致。
-> 最后更新：2026-12-14 ｜ 最近完成：0.5 ｜ 下一待办：0.6
+> 最后更新：2026-12-14 ｜ 最近完成：0.6 ｜ 下一待办：0.7
 
 ## 1. 当前进度
 
 - 当前阶段：阶段 0（工程初始化与基础设施）
-- 下一待办：**0.6 存储层抽象与本地磁盘实现**
+- 下一待办：**0.7 启动自检与公共配置接口**
 - 已完成功能点与提交记录（最新在上）：
 
 | 任务 | 提交 | 验证方式 |
 | --- | --- | --- |
-| 0.5 通用后端基础设施 | 见本提交 | 28 测试（异常过滤器/健康检查/ValidationPipe/HTTP 集成）+ 实测日志与 SIGTERM |
+| 0.6 存储层抽象与本地磁盘实现 | 见本提交 | 41 测试（路径穿越/原子写/Range/清理）+ lint/typecheck/build/启动健康检查 |
+| 0.5 通用后端基础设施 | `e0e9257` | 28 测试（异常过滤器/健康检查/ValidationPipe/HTTP 集成）+ 实测日志与 SIGTERM |
 | 0.4 Prisma 接入与表结构迁移 | `8c6af01` | 空库 `db:migrate`×2、`db:status`、排序规则/UTC 核验、lint/typecheck/test(16)/build |
 | 0.3 后端 NestJS 脚手架与配置模块 | `908da60` | lint / format:check / typecheck / test（11 用例）/ build / 启动与异常配置实测 |
 | 0.2 本地 MySQL 8 环境 | 见对应提交 | `bash scripts/check-mysql.sh` 输出 OK |
@@ -124,11 +125,21 @@
 - 优雅退出：保留 `app.enableShutdownHooks()`，`common/shutdown/shutdown.ts` 注册 SIGTERM/SIGINT 日志与 10s 超时强制退出；`PrismaService.onModuleDestroy` 断开并记录日志。实测 SIGTERM 输出日志并退出。
 - 验证：`npm run lint / format:check / typecheck / test`（8 套件 28 用例）/ `build` 全部通过；手动 curl `/api/health` 200、404 统一 JSON、日志为单行 JSON 且含 requestId 与 responseTime。
 
-## 5. 下一步任务（0.6）要点
+### 0.6 存储层抽象与本地磁盘实现
 
-- 定义 `StorageService` 抽象与 `LocalDiskStorage` 本地磁盘实现：分片流式写入/读取/stat/删除会话分片目录；tmp 合并文件写入/删除；最终文件移动/读取(Range)/stat/删除；目录初始化与可写性检查。
-- 路径规则：`data/chunks/<sessionId>/<index>.part`、`data/tmp/merge-<sessionId>-<random>.part`、`data/files/<2位hash前缀>/<uuid><.ext>`；禁止用户文件名拼路径，规范化并校验位于根目录内；临时文件+原子 rename；`pipeline` 流式背压；错误分类；启动创建三个目录；data 不暴露静态服务。
-- 完成标准：单元测试覆盖 key 生成、路径穿越防护、原子写入与 Range 流式读取边界（见 `TODO.md` 0.6）。
+- `server/src/storage/storage.types.ts`：`StorageService` 抽象类与 `StorageError`（INVALID_PATH/IO_ERROR/INSUFFICIENT_SPACE/WRITE_FAILED）、`StorageFileStat`、`StorageReadRange`（闭区间 start/end）、`StorageWriteResult`、`StorageDiskSpace`。
+- `server/src/storage/local-disk.storage.ts`：`LocalDiskStorage` implements OnModuleInit → `init()` 创建 `files/chunks/tmp` 并探测可写；方法：writeChunk/createChunkReadStream/statChunk/deleteChunk/deleteSessionChunks；writeTempMerge/commitTempToFinal/deleteTemp/deleteTempMergeFiles；statFile/createFileReadStream/deleteFile；checkWritable/getDiskSpace。分片与临时文件先写唯一临时文件再 `rename`，失败 `rm` 清理并保留源流业务异常；FS 错误映射 StorageError（ENOSPC → INSUFFICIENT_SPACE），stat/delete 对 ENOENT 返回 null/false，非普通文件/其他 IO 错误抛错。
+- `server/src/storage/storage-path.ts`：assertSessionId（UUID）、assertChunkIndex、sanitizeExtension（小写 alnum ≤16）、generateFinalStorageKey（`files/<uuid的sha256前2位>/<uuid>[.ext]`）、generateTempMergeKey/assertTempMergeKey、assertFinalStorageKey（必须 `files/<2>/<file>`）、resolveWithinRoot（拒绝绝对路径/反斜杠/./../空段/NUL 并校验前缀）。**后续任何存储 key 都必须经这些校验，禁止用户文件名拼路径。**
+- `StorageModule` 为 @Global，`AppModule` 已导入；`HealthService` 改为注入 `StorageService` 调 `checkWritable()`。
+- `data/` 无任何静态服务暴露；后续托管前端 `web/dist` 时注意排除 `data/`。
+- 测试：storage-path.spec.ts（key/扩展名/路径穿越）+ local-disk.storage.spec.ts（分片读写删、失败清理临时文件、临时合并→最终文件、Range 首/中/尾/越界、清理会话临时文件、非法 key、非普通文件 IO 错误）。
+
+## 5. 下一步任务（0.7）要点
+
+- 启动自检：DB 连通性 + 必要表存在（未迁移提示执行 `npm run db:migrate`）；数据目录可写（StorageService.init）；失败快速退出并输出可读错误。
+- 启动日志输出版本、监听地址、数据目录、关键限制（不输出敏感配置）。
+- `GET /api/config/public`（无需登录）返回 `maxFileSize`、`chunkSize`、`uploadMaxFiles`、`uploadChunkConcurrency`、`uploadChunkRetry`、`pageSize`。
+- 完成标准：DB 未启动/未迁移/目录不可写时启动有明确提示；公共配置接口返回正确值且无敏感字段。
 
 ## 6. 交接模板（新建会话时把下一待办编号与验收要求写清楚）
 
