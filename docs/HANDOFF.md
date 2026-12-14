@@ -1,17 +1,18 @@
 # arkiv 开发交接文档
 
 > 本文件是跨会话交接的唯一入口，用于避免长上下文幻觉。**每完成一个功能点（TODO 编号项）必须更新本文件**，并保证与代码、TODO 一致。
-> 最后更新：2026-12-14 ｜ 最近完成：0.7 ｜ 下一待办：1.1
+> 最后更新：2026-12-14 ｜ 最近完成：1.1 ｜ 下一待办：1.2
 
 ## 1. 当前进度
 
 - 当前阶段：阶段 0（工程初始化与基础设施）
-- 下一待办：**1.1 密码哈希与输入规则**（阶段 0 已完成）
+- 下一待办：**1.2 首次初始化接口**
 - 已完成功能点与提交记录（最新在上）：
 
 | 任务 | 提交 | 验证方式 |
 | --- | --- | --- |
-| 0.7 启动自检与公共配置接口 | 见本提交 | 46 测试 + 实测 4 种启动失败场景与 `/api/config/public` |
+| 1.1 密码哈希与输入规则 | 见本提交 | 55 测试（argon2id/密码与用户名规则/DTO 中文提示） |
+| 0.7 启动自检与公共配置接口 | `6642ef9` | 46 测试 + 实测 4 种启动失败场景与 `/api/config/public` |
 | 0.6 存储层抽象与本地磁盘实现 | `47a5ba8` | 41 测试（路径穿越/原子写/Range/清理）+ lint/typecheck/build/启动健康检查 |
 | 0.5 通用后端基础设施 | `e0e9257` | 28 测试（异常过滤器/健康检查/ValidationPipe/HTTP 集成）+ 实测日志与 SIGTERM |
 | 0.4 Prisma 接入与表结构迁移 | `8c6af01` | 空库 `db:migrate`×2、`db:status`、排序规则/UTC 核验、lint/typecheck/test(16)/build |
@@ -143,11 +144,20 @@
 - `server/src/config/public-config.controller.ts`：`GET /api/config/public` 返回仅 6 个字段：`maxFileSize/chunkSize/uploadMaxFiles/uploadChunkConcurrency/uploadChunkRetry/pageSize`（当前 1.3 尚未有全局守卫，公开访问；1.3 需标 `@Public()`）。
 - 验证：11 套件 46 用例；实测正常启动、DB 端口不可用、数据库未迁移、缺 DATABASE_URL、DATA_DIR=/dev/null/arkiv 均得到清晰中文报错并退出码 1；`GET /api/config/public` 返回正确 JSON 且无敏感字段。
 
-## 5. 下一步任务（1.1）要点
+### 1.1 密码哈希与输入规则
 
-- 阶段 1 开始。先读 `TODO.md` 1.1：密码哈希 `hashPassword`/`verifyPassword`（argon2id 推荐），密码 6-128 位不过度限制字符集、不 trim；用户名规则（去首尾空格、3-32 位字母/数字/下划线/连字符，注意 MySQL 默认不区分大小写唯一）；显示名称可选 ≤50 字符；登录时不存在用户名执行 dummy 哈希校验防时序枚举；DTO 中文校验；日志不泄露密码/哈希。
-- 建议依赖：`argon2`（需检查 native 安装；若编译困难可用 `@node-rs/argon2` 或 bcrypt cost≥12，但需在交接文档记录选型）。
-- 完成标准：哈希/校验单测、DTO 校验中文提示。
+- 依赖：`@node-rs/argon2@2.2.2`（预编译原生绑定，无需构建脚本）；argon2id 参数 m=19456 KiB、t=2、p=1、outputLen=32。
+- `server/src/auth/password.ts`：`validatePasswordRules`（6-128 个 Unicode 码点、禁止全空白、不 trim、不限字符集，返回中文错误或 null）；`hashPassword`；`verifyPassword`（非法哈希返回 false）；`getDummyPasswordHash`（懒生成并缓存）；`verifyPasswordOrDummy(password, hash|null)`（1.4 登录必须用它做占位校验防时序枚举）。
+- `server/src/auth/user-rules.ts`：`normalizeUsername`（trim）、`validateUsernameRules`（trim 后 3-32 位字母/数字/下划线/连字符）、`normalizeDisplayName`（trim 后空串转 null）、`validateDisplayNameRules`（可选，≤50 Unicode 字符）。**用户名大小写不敏感唯一**由 MySQL utf8mb4_0900_ai_ci 保证，保存时保留原始大小写、查询/唯一约束按不区分大小写匹配。
+- `server/src/auth/validators.ts`：自定义 class-validator 装饰器 `@IsValidPassword()` / `@IsValidUsername()` / `@IsValidDisplayName()` + class-transformer 装饰器 `@Trim()` / `@TrimToNull()`；后续 DTO 直接用它们获得中文错误。
+- 测试：password.spec.ts（argon2id、盐随机、不裁剪空白、规则边界、占位哈希）+ user-rules.spec.ts（规则、DTO 转换与中文 VALIDATION_ERROR details）。
+
+## 5. 下一步任务（1.2）要点
+
+- `GET /api/setup/status`（公开）返回 `{ initialized: boolean }`（以是否存在 SUPER_ADMIN 判断）。
+- `POST /api/setup/init`（公开，仅首次有效）：body `{ username, password, displayName? }`（使用 1.1 的 DTO 装饰器）；事务 + 数据库锁/原子确保并发只创建一个 SUPER_ADMIN，其余返回 409 `SETUP_ALREADY_DONE`；创建 SUPER_ADMIN + ACTIVE；可与前端约定同时创建登录会话并设置 Cookie 实现自动登录（1.3 实现会话后接入，或 1.2 先只返回用户、1.4 登录；推荐 1.2 直接调用 1.3 会话服务实现自动登录，需协调任务顺序）。无重置后门。
+- 完成标准：空库首次调用成功并可拿到登录态；再次调用（含并发）返回 409；接口测试覆盖。
+- 注意：需要先搭好 auth 模块轮廓、DTO；数据库锁可用事务内 SELECT ... FOR UPDATE 或依靠「仅允许一个 SUPER_ADMIN」的应用事务检查（需并发测试）。`GET /api/setup/status`、`POST /api/setup/init` 在 1.3 全局守卫后需加 `@Public()`。
 
 ## 6. 交接模板（新建会话时把下一待办编号与验收要求写清楚）
 

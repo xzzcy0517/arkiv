@@ -130,12 +130,14 @@
 ## 阶段 1：初始化、认证与管理员账号（后端）
 
 ### 1.1 密码哈希与输入规则
-- [ ] 实现 `hashPassword` / `verifyPassword`（argon2id 或 bcrypt）；密码长度 6-128，禁止空白全为空格以外的限制按需求执行（不过度限制字符集）；不 trim 密码
-- [ ] 用户名规则：去首尾空格，3-32 位字母/数字/下划线/连字符；明确 MySQL 默认不区分大小写下的用户名唯一语义
-- [ ] 显示名称可选，最大 50 字符
-- [ ] 登录时对不存在的用户名执行一次 dummy 哈希校验，缓解时序枚举
-- [ ] 确保所有日志/响应/错误信息不包含密码或哈希
+- [x] 实现 `hashPassword` / `verifyPassword`（argon2id 或 bcrypt）；密码长度 6-128，禁止空白全为空格以外的限制按需求执行（不过度限制字符集）；不 trim 密码
+- [x] 用户名规则：去首尾空格，3-32 位字母/数字/下划线/连字符；明确 MySQL 默认不区分大小写下的用户名唯一语义
+- [x] 显示名称可选，最大 50 字符
+- [x] 登录时对不存在的用户名执行一次 dummy 哈希校验，缓解时序枚举
+- [x] 确保所有日志/响应/错误信息不包含密码或哈希
 - **完成标准**：哈希与校验单测通过；DTO 校验给出中文错误提示。
+
+> 2026-12-14：新增 `server/src/auth/password.ts`（`@node-rs/argon2@2.2.2`，argon2id m=19456/t=2/p=1、32 字节输出；`hashPassword`/`verifyPassword`/`validatePasswordRules`/`getDummyPasswordHash`/`verifyPasswordOrDummy`）；`user-rules.ts`（用户名 trim、3-32 位 `[A-Za-z0-9_-]`、大小写不敏感唯一由 utf8mb4_0900_ai_ci 保证并在注释说明；显示名称去空白可选 ≤50）；`validators.ts`（`@IsValidPassword`/`@IsValidUsername`/`@IsValidDisplayName`/`@Trim`/`@TrimToNull`）。验证：13 套件 55 用例通过（含 argon2id 哈希校验、不裁剪密码空白、占位哈希、DTO 中文校验错误）；未在任何日志/响应输出密码或哈希。
 
 ### 1.2 首次初始化接口
 - [ ] `GET /api/setup/status`（公开）：返回 `{ initialized: boolean }`（以是否存在超级管理员判断）
