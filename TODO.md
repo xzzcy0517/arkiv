@@ -45,11 +45,13 @@
 ### 0.1 仓库结构与根脚本
 - [x] 创建 monorepo 目录：`server/`、`web/`、`data/`（运行时生成，加入 `.gitignore`）
 - [x] 根 `package.json` 配置 npm workspaces（`server`、`web`）
-- [ ] 根脚本：`dev`（并行启动后端 dev 与前端 Vite）、`build`、`start`、`db:migrate`、`db:generate`、`test`、`lint`（待 0.3 / 4.1 脚手架就绪后补充）
+- [x] 根脚本：`dev`（并行启动后端 dev 与前端 Vite）、`build`、`start`、`db:migrate`、`db:generate`、`test`、`lint`（0.3/0.4/4.1 已全部补齐）
 - [x] `.gitignore`：`node_modules/`、`dist/`、`.env`、`data/`、`logs/`、`.DS_Store`、coverage 等
 - [x] `.env.example`：列出全部环境变量与默认值/注释
 - **完成标准**：根目录安装依赖后，各子项目命令可被根脚本转发执行。
 
+> 2026-12-14（4.1 后补充）：根脚本已补齐 `dev`（concurrently 并行 server+web）、`build`（server+web）、`start`（server 生产）、`lint`/`format:check`/`typecheck`/`test`（双端）、`db:migrate`/`db:migrate:dev`/`db:generate`/`db:status`。
+>
 > 2026-12-14：已创建目录骨架（`server/src/*`、`web/src/*`、运行目录 `data/`）、根/子包 `package.json`、`.gitignore`、`.env.example`；尚未编写业务代码。
 > 2026-12-14（0.3 补充）：根脚本已补齐 server 侧转发：`dev`、`build`、`start`、`lint`、`test`、`typecheck`、`format:check`；`db:migrate`/`db:generate`（0.4）与前端并行 `dev`（4.1）待对应脚手架就绪后补充。
 
@@ -386,12 +388,14 @@
 ## 阶段 4：前端基础与账号界面
 
 ### 4.1 前端工程初始化
-- [ ] Vite + Vue 3 + TypeScript strict + Element Plus + Pinia + Vue Router + Axios；配置 ESLint/Prettier
-- [ ] Element Plus 中文 locale；基础全局样式、PC 端布局规范
-- [ ] Vite 开发代理：`/api` → 后端地址（支持环境变量覆盖），确保开发时 Cookie 同源
-- [ ] 引入 `pdfjs-dist`、`hash-wasm` 依赖；规划 Worker 构建方式
-- [ ] 生产构建约定：NestJS 托管 `web/dist`（`ServeStatic`/SPA fallback，排除 `/api`），或将前端作为静态文件由统一服务启动；与 README 启动方式一致
+- [x] Vite + Vue 3 + TypeScript strict + Element Plus + Pinia + Vue Router + Axios；配置 ESLint/Prettier
+- [x] Element Plus 中文 locale；基础全局样式、PC 端布局规范
+- [x] Vite 开发代理：`/api` → 后端地址（支持环境变量覆盖），确保开发时 Cookie 同源
+- [x] 引入 `pdfjs-dist`、`hash-wasm` 依赖；规划 Worker 构建方式
+- [x] 生产构建约定：NestJS 托管 `web/dist`（`ServeStatic`/SPA fallback，排除 `/api`），或将前端作为静态文件由统一服务启动；与 README 启动方式一致
 - **完成标准**：`npm run dev` 可打开前端页面并代理访问 `/api/health`；`npm run build` 成功。
+
+> 2026-12-14：初始化 `web/`：Vue 3.5.47 + Vite 7.3.8 + TypeScript 5.9 strict + Element Plus 2.14.9（`zh-cn` locale 全量引入）+ Pinia 3.0.4 + Vue Router 4.6.5 + Axios 1.22 + pdfjs-dist 6.5.438 + hash-wasm 4.13.0；ESLint 9 flat config（typescript-eslint + eslint-plugin-vue + prettier）、Prettier、Vitest 5.1.2 + @vue/test-utils + jsdom；`vite.config.ts` 开发服务器 127.0.0.1:5173、`/api` 代理到 `VITE_API_TARGET`（默认 http://127.0.0.1:3000）；全局样式与 Element Plus 中文 locale；根脚本已补 `dev`（concurrently 并行 server+web）、`build`、`start`、`lint`、`format:check`、`typecheck`、`test`；NestJS 通过 `@nestjs/serve-static@5.0.5` 在生产构建存在 `web/dist/index.html` 时托管前端（`ServeStaticModule` `exclude: ["/api", "/api/*path"]`，SPA fallback，不暴露 data/）。验证：`npm run lint/format:check/typecheck/test/build` 通过；实测 `npm run dev` 页面 200 且 `http://127.0.0.1:5173/api/health` 代理返回 200；生产构建后 Nest 服务 `/` 与 `/files/...` 返回 index.html、`/api/health` JSON、`/api/not-exists` 统一 404；`npm run build` 成功。
 
 ### 4.2 请求层与全局状态
 - [ ] Axios 实例：`baseURL: '/api'`、`withCredentials: true`、超时设置、统一错误处理（解析 `{ code, message }`、消息提示去重）

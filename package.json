@@ -8,19 +8,20 @@
     "web"
   ],
   "scripts": {
-    "dev": "npm run start:dev -w server",
-    "build": "npm run build -w server",
+    "dev": "concurrently -k -n server,web -c cyan,green \"npm run start:dev -w server\" \"npm run dev -w web\"",
+    "build": "npm run build -w server && npm run build -w web",
     "start": "npm run start:prod -w server",
-    "lint": "npm run lint -w server",
-    "format:check": "npm run format:check -w server",
-    "typecheck": "npm run typecheck -w server",
-    "test": "npm run test -w server",
+    "lint": "npm run lint -w server && npm run lint -w web",
+    "format:check": "npm run format:check -w server && npm run format:check -w web",
+    "typecheck": "npm run typecheck -w server && npm run typecheck -w web",
+    "test": "npm run test -w server && npm run test -w web",
     "db:migrate": "dotenv -e .env -- prisma migrate deploy --schema server/prisma/schema.prisma",
     "db:migrate:dev": "dotenv -e .env -- prisma migrate dev --schema server/prisma/schema.prisma",
     "db:generate": "dotenv -e .env -- prisma generate --schema server/prisma/schema.prisma",
     "db:status": "dotenv -e .env -- prisma migrate status --schema server/prisma/schema.prisma"
   },
   "devDependencies": {
+    "concurrently": "^10.1.0",
     "eslint": "^9.39.5",
     "jest": "^29.7.0",
     "typescript": "~5.9.3"
