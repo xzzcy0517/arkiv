@@ -168,6 +168,56 @@ describe('下载与内联内容接口', () => {
     expect(head.text ?? '').toBe('');
   });
 
+  it('较大文件（2MB）流式下载与 Range/HEAD 读取一致', async () => {
+    const size = 2 * 1024 * 1024;
+    const content = Buffer.alloc(size);
+    for (let index = 0; index < size; index += 1) {
+      content[index] = index % 251;
+    }
+    const file = await seedFile(
+      '大文件流式.bin',
+      content,
+      FileCategory.OTHER,
+      'bin',
+      'application/octet-stream',
+    );
+    const url = `/api/files/${file.id.toString()}/download`;
+    const server = ctx.app.getHttpServer();
+
+    const full = await request(server).get(url).set('Cookie', cookie);
+    expect(full.status).toBe(200);
+    expect(full.headers['content-length']).toBe(String(size));
+    expect(Buffer.from(full.body as Buffer).equals(content)).toBe(true);
+    expect(
+      createHash('sha256')
+        .update(full.body as Buffer)
+        .digest('hex'),
+    ).toBe(createHash('sha256').update(content).digest('hex'));
+
+    const tail = await request(server).get(url).set('Cookie', cookie).set('Range', 'bytes=-1024');
+    expect(tail.status).toBe(206);
+    expect(tail.headers['content-range']).toBe(`bytes ${size - 1024}-${size - 1}/${size}`);
+    expect(tail.headers['content-length']).toBe('1024');
+    expect(Buffer.from(tail.body as Buffer).equals(content.subarray(size - 1024))).toBe(true);
+
+    const middleStart = size - 2048;
+    const middleEnd = size - 1025;
+    const middle = await request(server)
+      .get(url)
+      .set('Cookie', cookie)
+      .set('Range', `bytes=${middleStart}-${middleEnd}`);
+    expect(middle.status).toBe(206);
+    expect(middle.headers['content-range']).toBe(`bytes ${middleStart}-${middleEnd}/${size}`);
+    expect(
+      Buffer.from(middle.body as Buffer).equals(content.subarray(middleStart, middleEnd + 1)),
+    ).toBe(true);
+
+    const head = await request(server).head(url).set('Cookie', cookie);
+    expect(head.status).toBe(200);
+    expect(head.headers['content-length']).toBe(String(size));
+    expect(head.text ?? '').toBe('');
+  });
+
   it('鉴权与错误：未登录 401、非法/不存在 ID 404、磁盘缺失 404', async () => {
     const content = Buffer.from('auth-test');
     const file = await seedFile('权限.pdf', content, FileCategory.PDF, 'pdf', 'application/pdf');

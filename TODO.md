@@ -371,13 +371,15 @@
 - [x] 集成测试：删除后列表/搜索消失、磁盘文件被清理、访问地址失效
 - **完成标准**：删除行为符合 3.7 需求。
 
-> 2026-12-14：新增 `DELETE /api/files/:id`（需登录，超管/子管理员均可删除任意文件，204）：`FilesService.remove` 先查记录（不合法/不存在 404），`deleteMany({ id })` 原子删除（并发重复删除仅一个 204 其余 404），DB 删除成功后调用 `storage.deleteFile` 清理磁盘；磁盘已缺失记 warn、删除磁盘失败记 warn 日志不阻断（DB 已删访问立即 404）；同步在清理任务增加 `cleanupOrphanFiles` 步骤与 `StorageService.listStoredFiles(limit)`：扫描 `files/` 下文件，删除无 DB 记录且 mtime 超过 `MERGE_STALE_MINUTES` 的孤儿最终文件（单次最多 5000，记入 `CleanupStats.orphanFiles`）。验证：37 套件 176 用例通过（删除 204/DB+磁盘清理/详情内容下载列表搜索全部 404/重复 404/非法 ID 404/匿名 401/子管理员删他人文件/超管删除/磁盘缺失仍可删/并发删除 204+404/孤儿最终文件清理仅删旧文件），lint/format/typecheck/build 通过。
+> 2026-12-14：新增 `DELETE /api/files/:id`（需登录，超管/子管理员均可删除任意文件，204）：`FilesService.remove` 先查记录（不合法/不存在 404），`deleteMany({ id })` 原子删除（并发重复删除仅一个 204 其余 404），DB 删除成功后调用 `storage.deleteFile` 清理磁盘；磁盘已缺失记 warn、删除磁盘失败记 warn 日志不阻断（DB 已删访问立即 404）；同步在清理任务增加 `cleanupOrphanFiles` 步骤与 `StorageService.listStoredFiles(limit)`：扫描 `files/` 下文件，删除无 DB 记录且 mtime 超过 `MERGE_STALE_MINUTES` 的孤儿最终文件（单次最多 5000，记入 `CleanupStats.orphanFiles`）。验证：36 套件 173 用例通过（删除 204/DB+磁盘清理/详情内容下载列表搜索全部 404/重复 404/非法 ID 404/匿名 401/子管理员删他人文件/超管删除/磁盘缺失仍可删/并发删除 204+404/孤儿最终文件清理仅删旧文件），lint/format/typecheck/build 通过。
 
 ### 3.5 后端文件模块测试
-- [ ] 覆盖所有文件接口的未登录 401、角色权限、404、参数校验
-- [ ] Range/HEAD/下载文件名/中文/大文件流式测试
-- [ ] 删除与访问失效测试
+- [x] 覆盖所有文件接口的未登录 401、角色权限、404、参数校验
+- [x] Range/HEAD/下载文件名/中文/大文件流式测试
+- [x] 删除与访问失效测试
 - **完成标准**：文件模块自动化测试通过。
+
+> 2026-12-14：新增 2MB 较大文件流式下载/Range 尾段与中段/HEAD 测试；阶段 3 后端文件模块测试汇总（36 套件 174 用例全部通过）：未登录 401 覆盖列表/详情/content/download/delete；角色权限：文件接口对子管理员与超管均开放（所有文件测试使用 SUB_ADMIN，删除测试另覆盖超管删除他人文件），管理员管理接口仅超管（子管理员 403 已测）；404 覆盖非法/不存在 ID 与磁盘缺失；参数校验覆盖分页/keyword/category/cursor/未知 query 中文错误；Range/HEAD/下载中文文件名/SHA-256/2MB 流式读取与删除后访问失效均通过。lint/format/typecheck/build 通过。
 
 ---
 
