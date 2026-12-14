@@ -195,7 +195,7 @@
 > 所有上传（含小文件）统一走分片流程；下表接口均需登录并校验上传会话归属。
 
 ### 2.1 文件元数据与命名工具
-- [ ] 扩展名提取（小写、去点）与文件分类映射：
+- [x] 扩展名提取（小写、去点）与文件分类映射：
   - PDF：`pdf`
   - Word：`doc`、`docx`
   - Excel：`xls`、`xlsx`
@@ -204,12 +204,14 @@
   - 视频：`mp4`、`webm`、`mov` 等常见浏览器格式
   - 音频：`mp3`、`wav`、`m4a` 等常见浏览器格式
   - 其余归 `OTHER`
-- [ ] MIME 类型映射（`mime-types` 或维护表），未知类型回退 `application/octet-stream`
-- [ ] 原始文件名安全处理：禁止空名/控制字符/非法路径字符，长度限制（≤255 字符），中文与空格保持原样；下载响应头需防 CRLF 注入
-- [ ] 同名自动重命名工具：`报告.pdf` → `报告(1).pdf` → `报告(2).pdf`（正确处理无扩展名、多点文件名如 `a.tar.gz` 按最后一个点拆分）
-- [ ] 分片数计算工具：`totalChunks = totalSize === 0 ? 0 : ceil(totalSize / chunkSize)`；最后一分片大小 = `totalSize - (totalChunks - 1) * chunkSize`
-- [ ] 单元测试覆盖上述边界
+- [x] MIME 类型映射（`mime-types` 或维护表），未知类型回退 `application/octet-stream`
+- [x] 原始文件名安全处理：禁止空名/控制字符/非法路径字符，长度限制（≤255 字符），中文与空格保持原样；下载响应头需防 CRLF 注入
+- [x] 同名自动重命名工具：`报告.pdf` → `报告(1).pdf` → `报告(2).pdf`（正确处理无扩展名、多点文件名如 `a.tar.gz` 按最后一个点拆分）
+- [x] 分片数计算工具：`totalChunks = totalSize === 0 ? 0 : ceil(totalSize / chunkSize)`；最后一分片大小 = `totalSize - (totalChunks - 1) * chunkSize`
+- [x] 单元测试覆盖上述边界
 - **完成标准**：工具函数与单测通过，分类结果符合 3.4 需求。
+
+> 2026-12-14：新增 `server/src/files/file-utils.ts`：`extractExtension`（最后一点、小写、≤32）、`categoryForExtension`（PDF/WORD/EXCEL/PPT/IMAGE/VIDEO/AUDIO/OTHER）、`mimeTypeForExtension`（`mime-types@3.0.2` + `@types/mime-types`，未知回退 `application/octet-stream`）、`validateOriginalFileName`（空名/空白/控制字符 CR LF NUL/斜杠反斜杠/`.`/`..` 拒绝，≤255 Unicode 字符，保留中文与空格原样）、`splitFileName`/`dedupeFileName`/`findAvailableFileName`（`报告.pdf`→`报告(1).pdf`，`a.tar.gz`→`a.tar(1).gz`，无扩展名/隐藏文件按最后一点规则）、`calculateTotalChunks`（0 字节为 0，ceil）、`getExpectedChunkSize`（最后一片余数，整倍数时最后一片等于 chunkSize）。验证：19 套件 88 用例通过（覆盖上述全部边界），lint/format/typecheck/build 通过。
 
 ### 2.2 上传会话创建 / 恢复接口
 - [ ] `POST /api/uploads/init`（登录）：

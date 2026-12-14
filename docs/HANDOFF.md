@@ -1,17 +1,18 @@
 # arkiv 开发交接文档
 
 > 本文件是跨会话交接的唯一入口，用于避免长上下文幻觉。**每完成一个功能点（TODO 编号项）必须更新本文件**，并保证与代码、TODO 一致。
-> 最后更新：2026-12-14 ｜ 最近完成：1.6 ｜ 下一待办：2.1
+> 最后更新：2026-12-14 ｜ 最近完成：2.1 ｜ 下一待办：2.2
 
 ## 1. 当前进度
 
 - 当前阶段：阶段 0（工程初始化与基础设施）
-- 下一待办：**2.1 文件元数据与命名工具**（阶段 1 已完成）
+- 下一待办：**2.2 上传会话创建 / 恢复接口**
 - 已完成功能点与提交记录（最新在上）：
 
 | 任务 | 提交 | 验证方式 |
 | --- | --- | --- |
-| 1.6 认证与账号测试 | 见本提交 | 81 测试（真实测试库全量 + 日志脱敏单测） |
+| 2.1 文件元数据与命名工具 | 见本提交 | 88 测试（分类/MIME/文件名校验/同名重命名/分片计算） |
+| 1.6 认证与账号测试 | `bad2267` | 81 测试（真实测试库全量 + 日志脱敏单测） |
 | 1.5 子管理员账号管理 | `cce96cd` | 79 测试（401/403、CRUD、启停、重置密码、删除保留文件） |
 | 1.4 登录/退出/me/修改密码 | `acce027` | 73 测试（统一登录错误/Cookie/退出幂等/改密多会话） |
 | 1.3 登录会话与鉴权守卫 | `a5a04ca` | 67 测试（401/403/角色/过期/停用删除失效/会话清理） |
@@ -208,6 +209,21 @@
 - 阶段 2 开始（所有上传含小文件统一分片流程）。先读 `TODO.md` 2.1 与需求文档 3.3、3.4。
 - 实现工具函数并单测：扩展名提取（小写去点）+ 文件分类映射（PDF: pdf；WORD: doc/docx；EXCEL: xls/xlsx；PPT: ppt/pptx；IMAGE: jpg/jpeg/png/gif/webp/bmp/svg；VIDEO: mp4/webm/mov 等常见浏览器格式；AUDIO: mp3/wav/m4a 等；其余 OTHER）；MIME 映射（mime-types 依赖或维护表，未知回退 application/octet-stream）；原始文件名安全处理（空名/控制字符/非法路径字符禁止、≤255 字符、中文空格保持、下载响应头防 CRLF）；同名自动重命名 `报告.pdf` → `报告(1).pdf`（正确处理无扩展名、多点文件名 a.tar.gz 按最后一个点拆分）；分片数计算（totalSize=0 时 0，否则 ceil(totalSize/chunkSize)，最后一片大小公式）。
 - 计划放在 `server/src/files/`（或 uploads 公共工具），供 2.2–3.x 复用；测试放同目录 *.spec.ts。
+
+## 6. 交接模板（新建会话时把下一待办编号与验收要求写清楚）
+
+> 请先阅读 `AGENTS.md`、`TODO.md` 中「0.x」、`docs/HANDOFF.md`，然后按其中「每次新会话的固定流程」完成 **0.x**：实现、测试、更新 `TODO.md` 与 `docs/HANDOFF.md`、提交并推送。### 2.1 文件元数据与命名工具
+
+- 依赖：`mime-types@3.0.2`（生产）+ `@types/mime-types`（开发）。
+- `server/src/files/file-utils.ts`：extractExtension（≤32 字符）、categoryForExtension（包含需求列出的全部扩展名，视频含 mp4/webm/mov/m4v/ogv/avi/mkv，音频含 mp3/wav/m4a/ogg/flac/aac/opus）、mimeTypeForExtension（lookup 未知回退 application/octet-stream）、validateOriginalFileName（禁止空/全空白、控制字符 0x00-0x1f/0x7f、`/` `\`、`.`/`..`；≤255 Unicode 码点；不修改原文件名）、splitFileName/dedupeFileName/findAvailableFileName、calculateTotalChunks、getExpectedChunkSize。
+- 注意：`validateOriginalFileName` 中控制字符检测用 charCodeAt 循环，避免 ESLint `no-control-regex`。
+## 5. 下一步任务（2.2）要点
+
+- 实现 `POST /api/uploads/init`（需登录）：body `{ fileName, totalSize, fingerprint, fileHash }`，DTO 校验（fileName 用 validateOriginalFileName、totalSize 0..MAX_FILE_SIZE 超限返回 `FILE_TOO_LARGE`、fingerprint/fileHash 64 hex 小写规范化）；服务端决定 chunkSize 与 totalChunks（totalSize=0 → totalChunks=0）。
+- 客户端指纹公式：`fingerprint = sha256(fileName + "\n" + totalSize + "\n" + lastModified + "\n" + fileHash)`（fileName 为原始 File.name，lastModified 为毫秒整数，fileHash 为整文件 SHA-256 小写 hex）；写入文档供前端 5.3 对齐。
+- 按 `(userId, fingerprint)` 查找 `status=ACTIVE AND expiresAt > now` 的会话：存在且 totalSize/originalName 一致 → 校验已有分片记录 + 磁盘存在与大小，刷新 expiresAt，返回 `{ sessionId, chunkSize, totalChunks, uploadedChunks, missingChunks, status: "resumed", expiresAt }`；参数不一致 → 409 CONFLICT 不得误续传；不存在 → 创建新 ACTIVE 会话（id 用 crypto.randomUUID()，expiresAt=now+UPLOAD_SESSION_TTL_DAYS），返回 `status: "created"`。
+- 并发安全：同一用户同一指纹并发 init 只保留一个有效 ACTIVE 会话（可用事务内 `SELECT id FROM users WHERE id=? FOR UPDATE` 串行化同一用户 init；注意不要与 1.2 的 setup_state 死锁问题混淆）。已完成/取消/过期会话不复用（不做秒传）；totalSize=0 时 uploaded/missing 均为 [] 可直接 complete。
+- 会话归属校验（3.x/2.3 复用）：非本人按 404 处理；新增 `UploadsModule` 并在 AppModule 导入；测试放在 `server/src/uploads/uploads-init.spec.ts`，使用 `createTestApp` + 测试库 + 临时 DATA_DIR（建议在 test-setup.ts 设置 DATA_DIR 到 os.tmpdir 唯一目录并清理）。
 
 ## 6. 交接模板（新建会话时把下一待办编号与验收要求写清楚）
 
