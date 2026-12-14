@@ -184,3 +184,8 @@ export function getExpectedChunkSize(
   const start = chunkIndex * chunkSize;
   return Math.min(chunkSize, totalSize - start);
 }
+
+/** 转义 MySQL LIKE 通配符（使用 ! 作为 ESCAPE 字符），防止用户输入 % _ \ 影响匹配语义。 */
+export function escapeLikePattern(value: string): string {
+  return value.replace(/[!%_\\]/g, (ch) => `!${ch}`);
+}

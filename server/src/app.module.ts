@@ -8,6 +8,7 @@ import { RolesGuard } from './auth/roles.guard';
 import { SessionAuthGuard } from './auth/session-auth.guard';
 import { AppConfigModule } from './config/app-config.module';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
+import { FilesModule } from './files/files.module';
 import { HealthModule } from './common/health/health.module';
 import { LoggingModule } from './common/logging/logging.module';
 import { createValidationPipe } from './common/pipes/validation.pipe';
@@ -24,6 +25,7 @@ import { UploadsModule } from './uploads/uploads.module';
     AppConfigModule,
     AuthModule,
     AdminsModule,
+    FilesModule,
     LoggingModule,
     PrismaModule,
     StorageModule,

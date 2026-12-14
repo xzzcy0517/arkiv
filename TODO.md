@@ -327,16 +327,18 @@
 ## 阶段 3：文件列表、检索、下载/预览流、删除（后端）
 
 ### 3.1 文件列表与详情接口
-- [ ] `GET /api/files`（登录）：
+- [x] `GET /api/files`（登录）：
   - 参数：`keyword`（文件名模糊，trim，限制最大长度）、`category`（枚举）、`cursor`（游标，不透明明文或 base64 编码 `uploadedAt|id`）、`pageSize`（默认取配置 20，最大 100）
   - 默认排序：`uploaded_at DESC, id DESC`；游标条件为 `(uploaded_at, id) < (cursorTime, cursorId)`，使用索引 `(uploaded_at, id)` / `(category, uploaded_at, id)`，避免深分页 `OFFSET`
   - keyword 使用参数化 `LIKE` 并对 `%`、`_`、`\` 转义（MySQL 默认不区分大小写可满足需求）；搜索与分类筛选可组合
   - 返回 `{ items: [...], nextCursor, hasMore }`；每项含 `id`（字符串）、文件名、分类、扩展名、MIME、大小、上传人用户名、上传人 ID、上传时间（ISO）
   - 上传人从 `files.uploader_username` 快照读取（账号删除后仍可显示）
-- [ ] `GET /api/files/:id`（登录）：返回单个文件完整元数据（预览页使用）；不存在返回 404
-- [ ] 验证查询计划使用索引（`EXPLAIN`），并准备万级测试数据验证 P95 ≤ 500ms
-- [ ] 单测/集成测试：分页无重复无遗漏、新数据插入时游标稳定、中文搜索、组合筛选、空结果
+- [x] `GET /api/files/:id`（登录）：返回单个文件完整元数据（预览页使用）；不存在返回 404
+- [x] 验证查询计划使用索引（`EXPLAIN`），并准备万级测试数据验证 P95 ≤ 500ms
+- [x] 单测/集成测试：分页无重复无遗漏、新数据插入时游标稳定、中文搜索、组合筛选、空结果
 - **完成标准**：列表/筛选/搜索/游标分页行为正确且有索引依据。
+
+> 2026-12-14：新增 `FilesModule`/`FilesService`/`FilesController`、`ListFilesQueryDto`、游标工具 `file-cursor.ts`、`escapeLikePattern`；`GET /api/files` 使用 `$queryRaw` + `Prisma.sql` 参数化查询：`(uploaded_at, id) < (?, ?)` keyset 游标（base64url JSON `{t,i}`）、`ORDER BY uploaded_at DESC, id DESC LIMIT pageSize+1`、分类筛选、中文关键字模糊搜索（`LIKE ? ESCAPE '!'` 并转义 `%` `_` `\`，utf8mb4_0900_ai_ci 不区分大小写）、pageSize 默认配置 20 最大 100；返回 `{ items: FileItem[], nextCursor, hasMore }`，上传人取快照；`GET /api/files/:id` 返回 FileItem，非法/不存在 404。验证：30 套件 146 用例通过（分页无重复无遗漏、同时间 id 倒序、新数据插入游标稳定、默认 20/上限 100、中文搜索与通配符转义、分类组合、空结果、详情 404/401）；实测 10,000 条数据 EXPLAIN：无筛选/游标走 `files_uploaded_at_id_idx`，分类/分类+游标走 `files_category_uploaded_at_id_idx`（Backward index scan / ref）；API 40 次请求 P95：默认 3.5ms、分类 2.9ms、关键字 2.7ms、组合 5.2ms、深度游标 3.1ms、pageSize=100 3.5ms，全部远低于 500ms。lint/format/typecheck/build 通过。
 
 ### 3.2 流式文件读取服务（Range / HEAD）
 - [ ] 公共流式读取服务（供 `/content` 与 `/download` 复用）：

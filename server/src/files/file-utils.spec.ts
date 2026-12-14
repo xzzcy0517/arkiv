@@ -3,6 +3,7 @@ import {
   calculateTotalChunks,
   categoryForExtension,
   dedupeFileName,
+  escapeLikePattern,
   extractExtension,
   findAvailableFileName,
   getExpectedChunkSize,
@@ -87,6 +88,11 @@ describe('文件元数据与命名工具', () => {
     await expect(findAvailableFileName('报告.pdf', () => true, 3)).rejects.toThrow(
       '同名文件数量过多',
     );
+  });
+
+  it('LIKE 通配符转义', () => {
+    expect(escapeLikePattern('100%完成_a\\b!c')).toBe('100!%完成!_a!\\b!!c');
+    expect(escapeLikePattern('普通关键字')).toBe('普通关键字');
   });
 
   it('分片数与分片大小计算边界', () => {
