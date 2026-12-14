@@ -608,13 +608,15 @@
 > 2026-12-14 安全自查结论：① 接口鉴权：路由审计确认仅 `/api`、`/api/health`、`/api/config/public`、`/api/setup/*`、`POST /api/auth/login`、`POST /api/auth/logout` 标 `@Public()`，其余全局 SessionAuthGuard + `/api/admins` 类级 `@Roles("SUPER_ADMIN")`；上传/文件接口归属校验非本人 404（测试覆盖）。② 上传会话状态/参数/Content-Length/索引/MD5/文件哈希全部服务端校验；存储 key 由 storage-path 严格校验 UUID/index/根目录内并拒绝跨越；用户文件名仅用于展示/下载头。③ 原始文件名校验禁止 `/ \`、控制字符与 `..`；Content-Disposition 使用 ASCII 回退 + RFC 5987 编码并剔除控制字符防 CRLF；前端全站无 `v-html`/`innerHTML`（ESLint 禁 `vue/no-v-html`，grep 无匹配），Vue 默认转义；文件响应统一 CSP `sandbox; default-src 'none'; style-src 'unsafe-inline'` + nosniff，非预览类型 /content 强制 attachment + octet-stream。④ argon2id 哈希；pino 自定义序列化不记录 body/Cookie/Authorization，redact 覆盖 password/oldPassword/newPassword/initialPassword/token/tokenHash/cookie 并有 logging.spec 捕获测试；错误响应不返回密码/哈希/令牌；Cookie 安全属性单测（httpOnly/SameSite=Lax/path、COOKIE_SECURE=true 带 Secure）。⑤ 数据库访问全部 Prisma 参数化/Prisma.sql，搜索 LIKE 使用 `ESCAPE '!'` 转义 `! % _ \` 并有测试；生产代码无 `$queryRawUnsafe`（仅测试工具常量）。⑥ 初始化通过 setup_state 行锁 + 5 并发测试；停用/删除/改密/重置后会话立即失效均有测试。⑦ 静态托管仅映射 `web/dist` 且排除 `/api`，`data/` 不在静态目录；git ls-files 确认 `.env`/`data/`/构建产物未跟踪（仅 `.env.example`）。⑧ `npm audit --omit=dev` 报告 4 个 high，均来自 Prisma 6.19.3 CLI 的 @prisma/config 传递依赖 deepmerge-ts@7.1.5 与 effect@3.21.0（devOptional，仅 migrate/generate CLI 使用；服务运行时的 @prisma/client 查询引擎不加载 @prisma/config）；修复需升级 Prisma 7 大版本，记录风险接受并在升级时跟进；`npm audit` 全量另含 dev 工具链 glob/minimatch 等 moderate 项（ESLint/Jest/测试工具，不进入运行时）。无其它高危问题。验证：server 175 用例 + web 40 用例通过。
 
 ### 7.2 性能与稳定性验证
-- [ ] 大文件上传（≥1GB，可加测 5GB）：分片并发上传/合并/下载过程中服务端内存平稳（不随文件大小线性增长）
-- [ ] 流式合并、下载、预览、视频 Range 均无整文件读入内存
-- [ ] 列表性能：造万级文件数据，验证分页、搜索、类型筛选 P95 ≤ 500ms，`EXPLAIN` 确认走索引
-- [ ] 并发验证：多用户同时上传/预览/下载互不阻塞，上传大文件不影响列表/登录响应
-- [ ] 稳定性：上传中断重试、服务重启续传、过期清理、异常退出/优雅退出验证
-- [ ] 数据库连接池参数合理，长事务/慢查询排查
+- [x] 大文件上传（≥1GB，可加测 5GB）：分片并发上传/合并/下载过程中服务端内存平稳（不随文件大小线性增长）
+- [x] 流式合并、下载、预览、视频 Range 均无整文件读入内存
+- [x] 列表性能：造万级文件数据，验证分页、搜索、类型筛选 P95 ≤ 500ms，`EXPLAIN` 确认走索引
+- [x] 并发验证：多用户同时上传/预览/下载互不阻塞，上传大文件不影响列表/登录响应
+- [x] 稳定性：上传中断重试、服务重启续传、过期清理、异常退出/优雅退出验证
+- [x] 数据库连接池参数合理，长事务/慢查询排查
 - **完成标准**：性能与稳定性目标有实测记录，无明显内存泄漏或阻塞。
+
+> 2026-12-14 实测记录（测试库 arkiv_test + 独立临时 DATA_DIR，构建产物 node dist/main.js）：① 1GB（1,073,741,824 字节，205 片 = 204×5MB + 4MB）文件经 HTTP 分片并发 3 路流式上传耗时 2.535s，流式合并耗时 2.088s，整文件流式下载耗时 0.683s；服务端 RSS 基线 115.6MB，上传峰值 222.3MB，合并峰值 223.9MB，下载峰值 225.1MB，阶段结束 RSS 222.3→223.9→225.1MB，未随文件大小线性增长（流式 pipeline/逐片读取生效）。下载 1,073,741,824 字节 sha256 与原文件 5ac3aa07...75c6f7 完全一致；Range `bytes=-1024` 与中段 1024 字节均 206 且内容逐字节一致。上传期间并发查询 `/api/files` P95=22.4ms（7 次采样），并发登录（argon2id 校验）13.5–18ms，大文件上传不明显阻塞列表/登录。② 10,000 条文件数据 EXPLAIN 使用 `files_uploaded_at_id_idx` / `files_category_uploaded_at_id_idx`，40 次 API 请求 P95：默认 3.5ms、分类 2.9ms、关键字 2.7ms、组合 5.2ms、游标 3.1ms、pageSize=100 3.5ms（3.1 实测）。③ 稳定性：中途断开清理重传（uploads-security）、服务重启续传（uploads-restart）、过期/孤儿清理（tasks/cleanup、cleanup-cron）、优雅退出 SIGTERM 停止接收并断开 Prisma/退出（0.5 实测 + 本次 perf 服务 kill -TERM 后进程退出）均有自动化/实测证据。④ DB 连接池默认 DB_POOL_SIZE=10 注入 Prisma connection_limit，pool_timeout=10s；事务仅短事务（setup 初始化行锁、上传分片/合并状态行锁、同名去重事务），大文件处理在事务外流式进行。结论：满足性能与稳定性目标。
 
 ### 7.3 对照需求第 5 章逐条验收
 - [ ] 验收 1：首次初始化 → 登录 → 退出需重登 → 未登录无法访问列表/预览/下载
