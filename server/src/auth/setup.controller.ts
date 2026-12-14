@@ -1,10 +1,12 @@
 import { Body, Controller, Get, HttpCode, HttpStatus, Post, Res } from '@nestjs/common';
 import { Response } from 'express';
+import { Public } from './decorators/public.decorator';
 import { AuthSessionService } from './auth-session.service';
 import { PublicUser } from './auth.types';
 import { SetupInitDto } from './setup.dto';
 import { SetupService } from './setup.service';
 
+@Public()
 @Controller('setup')
 export class SetupController {
   constructor(

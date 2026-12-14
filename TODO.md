@@ -151,13 +151,15 @@
 > 2026-12-14：新增 `SetupController/SetupService`（`GET /api/setup/status`、`POST /api/setup/init`，成功 201 返回 `PublicUser` 并设置 `arkiv_session` Cookie 自动登录）；`SetupInitDto` 使用 1.1 校验装饰器；新增 `AuthSessionService` 生成 32 字节 base64url 令牌、DB 存 SHA-256、设置 httpOnly Cookie；迁移 `20261214135155_add_setup_state` 增加单行锁表 `setup_state`，初始化事务内 `SELECT ... FOR UPDATE` 串行化并发请求（实测 5 并发仅 1 个 201，其余 409）；新增独立测试库 `arkiv_test` + Jest globalSetup 自动迁移 + `resetTestDatabase`，后续集成测试统一使用测试库。验证：14 套件 60 用例通过（含 HTTP 集成：状态/成功/重复 409/并发/非法参数中文校验），lint/format/typecheck/build 通过。
 
 ### 1.3 登录会话与鉴权守卫
-- [ ] 生成 32 字节安全随机会话令牌（base64url），数据库只存 SHA-256 哈希；Cookie 名 `arkiv_session`，`httpOnly`、`sameSite=lax`、`secure` 由配置控制、`path=/`、`maxAge = AUTH_SESSION_TTL_DAYS`，过期时间同步写 `auth_sessions.expires_at`
-- [ ] 实现 `SessionAuthGuard`：读取 Cookie → 按 `token_hash` 查会话并关联用户 → 校验未过期、用户存在且 `ACTIVE`；失败统一 401 `UNAUTHENTICATED`；成功挂载 `{ id, username, displayName, role, sessionId }`
-- [ ] `@Public()` 装饰器标记公开接口；未标记接口默认全部需要登录（全局守卫）
-- [ ] `@Roles('SUPER_ADMIN')` 装饰器 + 角色守卫，无权限返回 403
-- [ ] 过期会话清理（可在阶段 2 清理任务统一做，或每次登录时顺手清理）
-- [ ] 退出、停用、重置密码、删除账号时能立即让相关会话失效
+- [x] 生成 32 字节安全随机会话令牌（base64url），数据库只存 SHA-256 哈希；Cookie 名 `arkiv_session`，`httpOnly`、`sameSite=lax`、`secure` 由配置控制、`path=/`、`maxAge = AUTH_SESSION_TTL_DAYS`，过期时间同步写 `auth_sessions.expires_at`
+- [x] 实现 `SessionAuthGuard`：读取 Cookie → 按 `token_hash` 查会话并关联用户 → 校验未过期、用户存在且 `ACTIVE`；失败统一 401 `UNAUTHENTICATED`；成功挂载 `{ id, username, displayName, role, sessionId }`
+- [x] `@Public()` 装饰器标记公开接口；未标记接口默认全部需要登录（全局守卫）
+- [x] `@Roles('SUPER_ADMIN')` 装饰器 + 角色守卫，无权限返回 403
+- [x] 过期会话清理（可在阶段 2 清理任务统一做，或每次登录时顺手清理）
+- [x] 退出、停用、重置密码、删除账号时能立即让相关会话失效
 - **完成标准**：未登录访问任意业务接口返回统一 401；停用/删除用户后其旧 Cookie 立即失效；子管理员访问超管接口返回 403。
+
+> 2026-12-14：新增 `SessionAuthGuard` 与 `RolesGuard`（均 APP_GUARD，按顺序注册，全局默认需登录）；`@Public()`/`@Roles()` 装饰器；`AuthSessionService` 增加 `resolveSession`（校验过期/用户 ACTIVE，过期顺手删除）、`deleteSessionByToken`/`deleteSessionById`/`deleteOtherSessions`/`deleteAllSessions`；已给 `GET /api`、`/api/health`、`/api/config/public`、`/api/setup/*` 标 `@Public()`。验证：15 套件 67 用例通过（匿名/无效 Cookie 401、公开接口匿名可访、有效会话 req.user、过期清理、停用/删除立即失效、角色 403、会话清理辅助方法），lint/format/typecheck/build 通过。
 
 ### 1.4 登录 / 退出 / 当前用户 / 修改本人密码接口
 - [ ] `POST /api/auth/login`：body `{ username, password }`；用户不存在、被停用、密码错误统一返回 401 `{ code: 'INVALID_CREDENTIALS', message: '用户名或密码错误' }`；成功创建会话、设置 Cookie、返回用户信息（不含密码哈希）

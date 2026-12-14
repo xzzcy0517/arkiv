@@ -1,7 +1,9 @@
 import { Module } from '@nestjs/common';
-import { APP_FILTER, APP_PIPE } from '@nestjs/core';
+import { APP_FILTER, APP_GUARD, APP_PIPE } from '@nestjs/core';
 import { AppController } from './app.controller';
 import { AuthModule } from './auth/auth.module';
+import { RolesGuard } from './auth/roles.guard';
+import { SessionAuthGuard } from './auth/session-auth.guard';
 import { AppConfigModule } from './config/app-config.module';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { HealthModule } from './common/health/health.module';
@@ -24,6 +26,8 @@ import { StorageModule } from './storage/storage.module';
   ],
   controllers: [AppController, PublicConfigController],
   providers: [
+    { provide: APP_GUARD, useClass: SessionAuthGuard },
+    { provide: APP_GUARD, useClass: RolesGuard },
     { provide: APP_FILTER, useClass: AllExceptionsFilter },
     { provide: APP_PIPE, useFactory: createValidationPipe },
   ],

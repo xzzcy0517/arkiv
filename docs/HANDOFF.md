@@ -1,17 +1,18 @@
 # arkiv 开发交接文档
 
 > 本文件是跨会话交接的唯一入口，用于避免长上下文幻觉。**每完成一个功能点（TODO 编号项）必须更新本文件**，并保证与代码、TODO 一致。
-> 最后更新：2026-12-14 ｜ 最近完成：1.2 ｜ 下一待办：1.3
+> 最后更新：2026-12-14 ｜ 最近完成：1.3 ｜ 下一待办：1.4
 
 ## 1. 当前进度
 
 - 当前阶段：阶段 0（工程初始化与基础设施）
-- 下一待办：**1.3 登录会话与鉴权守卫**
+- 下一待办：**1.4 登录 / 退出 / 当前用户 / 修改本人密码接口**
 - 已完成功能点与提交记录（最新在上）：
 
 | 任务 | 提交 | 验证方式 |
 | --- | --- | --- |
-| 1.2 首次初始化接口 | 见本提交 | 60 测试（含 5 并发初始化、Cookie/会话、测试库集成）+ build |
+| 1.3 登录会话与鉴权守卫 | 见本提交 | 67 测试（401/403/角色/过期/停用删除失效/会话清理） |
+| 1.2 首次初始化接口 | `44a17c4` | 60 测试（含 5 并发初始化、Cookie/会话、测试库集成）+ build |
 | 1.1 密码哈希与输入规则 | `30c5e55` | 55 测试（argon2id/密码与用户名规则/DTO 中文提示） |
 | 0.7 启动自检与公共配置接口 | `6642ef9` | 46 测试 + 实测 4 种启动失败场景与 `/api/config/public` |
 | 0.6 存储层抽象与本地磁盘实现 | `47a5ba8` | 41 测试（路径穿越/原子写/Range/清理）+ lint/typecheck/build/启动健康检查 |
@@ -164,14 +165,21 @@
 - `AuthModule`（`server/src/auth/auth.module.ts`）已导入 AppModule；`SetupController`：`GET /api/setup/status` → `{ initialized }`（以是否存在 SUPER_ADMIN 判断）；`POST /api/setup/init`（201）→ 返回 `{ id, username, displayName, role }` 并 Set-Cookie；初始化后入口由 super admin 存在性永久关闭，无后门。
 - `SetupInitDto`：`@Trim() @IsValidUsername() username`、`@IsValidPassword() password`、`@IsOptional() @TrimToNull() @IsValidDisplayName() displayName`。
 - 测试基础设施：`server/src/test-utils/app.ts`（createTestApp，使用真实 AppModule + 测试库）、`test-utils/database.ts`（resetTestDatabase 清空业务表并重置 setup_state 行）；`setup.spec.ts` 集成测试覆盖 status、成功初始化/Cookie/SHA-256 存储、密码不 trim、重复 409、5 并发仅一个成功、非法参数中文校验与未知字段拒绝。注意 main 启动自检不受影响：setup_state 行由迁移种子 + 每次 init 的 INSERT IGNORE 保证，不在 OnModuleInit 中访问 DB。
-## 5. 下一步任务（1.3）要点
+### 1.3 登录会话与鉴权守卫
 
-- 会话鉴权：全局 `SessionAuthGuard`（`APP_GUARD`）读取 Cookie `arkiv_session` → 用 `hashSessionToken` 查 `auth_sessions` 并关联 user；校验未过期（过期返回 401 并可删除）、用户存在且 ACTIVE；成功挂 `req.user: AuthenticatedUser`（id 字符串、username、displayName、role、sessionId 字符串）；失败统一 401 `UNAUTHENTICATED`。
-- `@Public()` 装饰器 + reflector（全局守卫默认全部需登录，需给已有的 `GET /api/health`、`GET /api/config/public`、`GET /api/setup/status`、`POST /api/setup/init` 以及后续 1.4 login 加上 `@Public()`）。
-- `@Roles('SUPER_ADMIN')` 装饰器 + `RolesGuard`（`APP_GUARD` 在 SessionAuthGuard 之后），无权限 403 `FORBIDDEN`。
-- 会话即时失效辅助方法：按 token/用户删除会话（1.4 logout、1.5 停用/重置/删除使用）；可在登录时顺手清理过期会话。
-- 测试：未登录访问受保护接口返回统一 401；停用/删除用户后旧 Cookie 立即失效；子管理员/超管角色校验；public 接口可匿名访问。测试可用一个仅测试用的受保护调试 controller 或等待 1.4 接口；优先给已有 public 接口标 @Public 并测试 401/403 行为。
+- `server/src/auth/decorators/public.decorator.ts`：`@Public()` → `IS_PUBLIC_KEY`；`roles.decorator.ts`：`@Roles(...roles)` → `ROLES_KEY`（参数类型 UserRole）。
+- `SessionAuthGuard`（`session-auth.guard.ts`，APP_GUARD 第一个）：`@Public()` 跳过；读取 `req.cookies[arkiv_session]`（长度 1..512），调用 `AuthSessionService.resolveSession` 校验哈希/过期/用户 ACTIVE；失败抛 `unauthenticated`（401 `UNAUTHENTICATED`）；成功后设置 `req.user = { id(string), username, displayName, role, sessionId(string) }`。
+- `RolesGuard`（`roles.guard.ts`，APP_GUARD 第二个）：读取 handler/class 的 `@Roles`，无角色要求放行；未认证抛 401；角色不匹配抛 `forbidden`（403 `FORBIDDEN`）。
+- `AuthSessionService.resolveSession(token)` 查询 auth_sessions + user；过期则 deleteMany 清理并返回 null；非 ACTIVE 返回 null。新增删除方法：`deleteSessionByToken`（1.4 logout）、`deleteSessionById`、`deleteOtherSessions(userId, keepSessionId)`（1.4 改密）、`deleteAllSessions(userId)`（1.5 停用/重置/删除）。
+- 已标注 `@Public()`：`AppController GET /api`、`HealthController`、`PublicConfigController`、`SetupController`。后续 1.4 的 login 也必须标 @Public；logout/me/password 需登录。
+- 测试：`auth-guard.spec.ts` 用测试专用 `DebugController`（/debug/protected、/debug/super、/debug/sub）集成验证 401/403、有效会话 req.user、过期清理、停用/删除失效、deleteOtherSessions/deleteAllSessions。注意：tests 使用真实 AppModule + arkiv_test，测试模块额外注册 DebugController。
+## 5. 下一步任务（1.4）要点
 
+- `POST /api/auth/login`（@Public）：body `{ username, password }`（username trim；密码不 trim）；用户不存在/被停用/密码错误统一 401 `{ code: "INVALID_CREDENTIALS", message: "用户名或密码错误" }`；不存在的用户名必须调用 `verifyPasswordOrDummy(password, null)` 防时序枚举；成功创建会话（AuthSessionService.createSession）、设置 Cookie、返回 `PublicUser`（不含 passwordHash）。
+- `POST /api/auth/logout`（需登录）：按当前 req.user.sessionId 或 Cookie token 删除会话并清 Cookie，幂等（重复调用不应报 401？注意全局守卫会拦未登录；可考虑 logout 使用当前会话有效才可调用；"幂等"通常指已删除/无 Cookie 返回成功；可让 logout 标 @Public 并在有有效会话时删除、否则也清 Cookie 返回 204/成功；需权衡测试。建议 logout @Public 手动解析 Cookie 删除会话，确保幂等）。
+- `GET /api/auth/me`：返回当前用户 `PublicUser`。
+- `PUT /api/auth/password`：body `{ oldPassword, newPassword }`（newPassword 校验规则 6-128，不 trim）；校验原密码失败返回 400/401？建议 400 `INVALID_CREDENTIALS`? 需求未定；一般原密码错误返回 400 `VALIDATION_ERROR` 或 403；请在实现与文档明确。成功后 hash 更新，删除该用户其他会话（保留当前 sessionId），返回成功；不记录明文。
+- 退出/改密测试：登录成功/失败不泄露账号存在、退出后 Cookie 失效、改密后其他端失效当前端仍可用、旧密码不可登录、新密码可登录；日志无明文密码。
 ## 6. 交接模板（新建会话时把下一待办编号与验收要求写清楚）
 
 > 请先阅读 `AGENTS.md`、`TODO.md` 中「0.x」、`docs/HANDOFF.md`，然后按其中「每次新会话的固定流程」完成 **0.x**：实现、测试、更新 `TODO.md` 与 `docs/HANDOFF.md`、提交并推送。

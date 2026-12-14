@@ -1,4 +1,5 @@
 import { Controller, Get } from '@nestjs/common';
+import { Public } from '../auth/decorators/public.decorator';
 import { AppConfigService } from './app-config.service';
 
 export interface PublicConfig {
@@ -10,6 +11,7 @@ export interface PublicConfig {
   pageSize: number;
 }
 
+@Public()
 @Controller('config')
 export class PublicConfigController {
   constructor(private readonly config: AppConfigService) {}
