@@ -2,7 +2,7 @@
 
 内部使用的**文档资源管理系统**：超级管理员与子管理员登录后，可以上传文件、集中管理、在线预览常见文件、下载源文件并删除文件。
 
-> 当前仓库已完成**项目目录骨架与基础配置初始化**，尚未编写业务代码。后续将按 `TODO.md` 分阶段实现。
+> 当前仓库已完成**项目目录骨架、本地 MySQL 环境与后端 NestJS 脚手架（进度 0.1–0.3）**，尚未编写业务接口。后续将按 `TODO.md` 分阶段实现。
 
 ## 功能概览
 
@@ -51,9 +51,9 @@ arkiv/
 ├── package.json         # 根包，npm workspaces（server、web）
 ├── .env.example         # 环境变量示例
 ├── .gitignore
-├── server/              # NestJS 后端（占位 package.json，待初始化框架）
+├── server/              # NestJS 后端（已完成后端脚手架与配置模块）
 │   └── src/
-│       ├── config/      # 配置加载与校验
+│       ├── config/      # 配置加载、环境变量校验与类型安全访问
 │       ├── prisma/      # ORM / 数据库迁移
 │       ├── common/      # 通用异常、拦截器、日志等
 │       ├── auth/        # 初始化、登录会话、改密
@@ -125,10 +125,26 @@ arkiv/
    bash scripts/check-mysql.sh
    ```
 
-### 启动流程（待后续阶段完成后生效）
+### 当前可用命令（后端脚手架）
+
+```bash
+npm install            # 安装根与 workspaces 依赖
+npm run dev            # 启动后端开发模式（nest start --watch）
+npm run build          # 构建后端到 server/dist
+npm run start          # 运行构建产物（需先 build）
+npm run lint           # ESLint 检查
+npm run format:check   # Prettier 格式检查
+npm run typecheck      # TypeScript 严格类型检查
+npm run test           # 后端单元/集成测试（Jest）
+```
+
+- 启动后端前需存在 `server/` 或项目根目录 `.env`（以根目录 `.env` 为主，已提供 `DATABASE_URL`）；环境变量缺失或非法时启动会直接失败并给出中文提示，不输出敏感值。
+- 全局 API 前缀为 `/api`，健康检查、业务接口与数据库迁移将在后续阶段补充。
+
+### 启动流程（随后续阶段补充）
 
 - 配置 `.env` → 安装依赖 → 一条命令执行数据库迁移 → 一条命令启动服务 → 首次访问引导创建超级管理员。
-- 运行数据保存在 `DATA_DIR`（默认 `./data`），包含原始文件、分片临时文件与临时合并文件。
+- 运行时数据保存在 `DATA_DIR`（默认 `./data`），包含原始文件、分片临时文件与临时合并文件。
 
 ## Git 仓库说明
 

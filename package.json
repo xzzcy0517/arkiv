@@ -6,5 +6,14 @@
   "workspaces": [
     "server",
     "web"
-  ]
+  ],
+  "scripts": {
+    "dev": "npm run start:dev -w server",
+    "build": "npm run build -w server",
+    "start": "npm run start:prod -w server",
+    "lint": "npm run lint -w server",
+    "format:check": "npm run format:check -w server",
+    "typecheck": "npm run typecheck -w server",
+    "test": "npm run test -w server"
+  }
 }

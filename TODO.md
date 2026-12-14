@@ -51,6 +51,7 @@
 - **完成标准**：根目录安装依赖后，各子项目命令可被根脚本转发执行。
 
 > 2026-12-14：已创建目录骨架（`server/src/*`、`web/src/*`、运行目录 `data/`）、根/子包 `package.json`、`.gitignore`、`.env.example`；尚未编写业务代码。
+> 2026-12-14（0.3 补充）：根脚本已补齐 server 侧转发：`dev`、`build`、`start`、`lint`、`test`、`typecheck`、`format:check`；`db:migrate`/`db:generate`（0.4）与前端并行 `dev`（4.1）待对应脚手架就绪后补充。
 
 ### 0.2 本地 MySQL 8 环境（不使用 Docker）
 - [x] 确认本机已安装并启动 MySQL 8.0（记录 macOS/Linux/Windows 的常见启动方式，如 `brew services start mysql`、`systemctl start mysql`）
@@ -62,12 +63,14 @@
 > 2026-12-14：已确认本机 MySQL 8.0.46 运行（`/opt/homebrew/opt/mysql@8.0`，端口 3306）；新增 `scripts/init-mysql.sql`（建库 `arkiv`、utf8mb4_0900_ai_ci、应用账号 `arkiv`）与 `scripts/check-mysql.sh` 连通性检查；根目录 `.env` 已配置 `DATABASE_URL`（不提交）。
 
 ### 0.3 后端 NestJS 脚手架与配置模块
-- [ ] 初始化 NestJS + TypeScript strict + ESLint/Prettier
-- [ ] 全局前缀 `/api`，监听 `PORT`；关闭 `x-powered-by`；启用 shutdown hooks
-- [ ] `@nestjs/config` 加载 `.env` 并做环境变量校验（类型、范围、必填），校验失败启动即报错并输出明确提示
-- [ ] 封装类型安全的配置访问（配置命名空间或 ConfigService getter），覆盖「技术约定」中全部变量与默认值
-- [ ] 接入 `cookie-parser`；确认 JSON/urlencoded body 大小限制合理，且不影响后续分片原始二进制流上传
+- [x] 初始化 NestJS + TypeScript strict + ESLint/Prettier
+- [x] 全局前缀 `/api`，监听 `PORT`；关闭 `x-powered-by`；启用 shutdown hooks
+- [x] `@nestjs/config` 加载 `.env` 并做环境变量校验（类型、范围、必填），校验失败启动即报错并输出明确提示
+- [x] 封装类型安全的配置访问（配置命名空间或 ConfigService getter），覆盖「技术约定」中全部变量与默认值
+- [x] 接入 `cookie-parser`；确认 JSON/urlencoded body 大小限制合理，且不影响后续分片原始二进制流上传
 - **完成标准**：`npm run start:dev -w server` 可启动，缺少关键配置（如 `DATABASE_URL`）时给出清晰错误，日志不打印敏感值。
+
+> 2026-12-14：已完成。NestJS 11 + TypeScript 5.9 strict + ESLint 9/Prettier；`server/src/app.setup.ts` 统一配置 `/api` 前缀、关闭 `x-powered-by`、接入 `cookie-parser` 与 JSON/urlencoded 2MB 上限（`application/octet-stream` 不经过解析器，3MB 原始流实测不被拦截）；`server/src/config/` 完成根目录 `.env` 加载、全部变量类型/范围/必填校验与默认值填充（失败只输出变量名与规则、不回显配置值），`AppConfigService` 提供类型安全 getter；`main.ts` 启用 shutdown hooks，初始化失败时退出码 1 并脱敏输出。验证：`npm run lint`、`npm run format:check`、`npm run typecheck`、`npm run test`（2 个测试套件 11 个用例）、`npm run build` 均通过；`npm run start:dev -w server` 与构建产物启动成功，`GET /api` 返回 200、`/` 返回 404、响应无 `x-powered-by`；缺少/非法 `DATABASE_URL`、非法 `PORT` 启动即报错且日志不含敏感值；SIGTERM 可触发 shutdown hooks 退出；测试后已停止后台进程。
 
 ### 0.4 Prisma 接入与数据库表结构迁移
 - [ ] 初始化 Prisma，连接 MySQL；配置连接池大小（`DB_POOL_SIZE` / `connection_limit`）

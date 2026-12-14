@@ -1,24 +1,25 @@
 # arkiv 开发交接文档
 
 > 本文件是跨会话交接的唯一入口，用于避免长上下文幻觉。**每完成一个功能点（TODO 编号项）必须更新本文件**，并保证与代码、TODO 一致。
-> 最后更新：2026-12-14 ｜ 最近完成：0.2 ｜ 下一待办：0.3
+> 最后更新：2026-12-14 ｜ 最近完成：0.3 ｜ 下一待办：0.4
 
 ## 1. 当前进度
 
 - 当前阶段：阶段 0（工程初始化与基础设施）
-- 下一待办：**0.3 后端 NestJS 脚手架与配置模块**
+- 下一待办：**0.4 Prisma 接入与数据库表结构迁移**
 - 已完成功能点与提交记录（最新在上）：
 
 | 任务 | 提交 | 验证方式 |
 | --- | --- | --- |
-| 0.2 本地 MySQL 8 环境 | 见本提交 | `bash scripts/check-mysql.sh` 输出 OK |
+| 0.3 后端 NestJS 脚手架与配置模块 | 见本提交 | lint / format:check / typecheck / test（11 用例）/ build / 启动与异常配置实测 |
+| 0.2 本地 MySQL 8 环境 | 见对应提交 | `bash scripts/check-mysql.sh` 输出 OK |
 
-> 0.1 中「根脚本」一项依赖 0.3 / 4.1 脚手架，已在脚手架就绪后补齐，不在本轮重复勾选。
+> 0.1 中「根脚本」一项：0.3 已补齐 server 侧转发（`dev`、`build`、`start`、`lint`、`test`、`typecheck`、`format:check`）；`db:migrate` / `db:generate` 待 0.4、前端并行 `dev` 待 4.1，因此暂不勾选。
 
 ## 2. 每次新会话的固定流程
 
 1. 先读：`AGENTS.md`、`需求文档.md`（按需读相关章节）、`TODO.md` 当前待办项、本文件。
-2. 一次只做一个功能点（TODO 的编号项，如 0.3）。
+2. 一次只做一个功能点（TODO 的编号项，如 0.4）。
 3. 实现后自己测试（单测 / 集成测试 / 接口实测 / 启动验证），发现问题及时修复并同步文档。
 4. 更新 `TODO.md`：勾选对应复选框，在完成标准下方补一行日期与验证说明。
 5. 更新本文件：当前进度、已完成清单、下一待办、关键实现说明与坑。
@@ -33,6 +34,7 @@
   - 应用账号：`arkiv` / `arkiv_dev_password`（仅本地开发）
   - 初始化脚本：`scripts/init-mysql.sql`；连通性检查：`bash scripts/check-mysql.sh`
   - 根目录 `.env` 已配置（被 git 忽略），示例见 `.env.example`。
+- 后端依赖（锁定在 Nest 11 系列，见根 `package-lock.json`）：NestJS 11.2.12（Express 适配器）、`@nestjs/config` 4.0.4、TypeScript 5.9.3（strict）、ESLint 9.39.5（flat config）、Prettier 3.10.3、Jest 29.7 + ts-jest 29.4、`cookie-parser` 1.4.7。生产依赖 `npm audit --omit=dev` 为 0 漏洞；dev 依赖存在 moderate 项，7.1 再统一评估。
 - ORM 采用 Prisma；密码哈希采用 argon2id；认证用不透明令牌 + httpOnly Cookie `arkiv_session`，数据库只存 SHA-256。
 - 所有上传走分片流程；文件与分片存放在 `DATA_DIR`（默认根目录 `./data`），不通过静态服务暴露。
 - 时间存 UTC，接口输出 ISO 8601；ID 在 JSON 中输出字符串，文件大小输出 number。
@@ -41,19 +43,71 @@
 
 ## 4. 已完成实现说明
 
+### 0.3 后端 NestJS 脚手架与配置模块
+
+**目录与脚本**
+- 根 `package.json` 脚本：`dev`（目前仅 `start:dev -w server`，4.1 接入前端后改为并行）、`build`、`start`（= server `start:prod`，需先 `build`）、`lint`、`format:check`、`typecheck`、`test`，均已实测可从根目录执行。
+- `server/package.json` 脚本：`build`（`nest build`）、`start` / `start:dev` / `start:debug` / `start:prod`、`lint` / `lint:fix`、`format` / `format:check`、`typecheck`、`test` / `test:watch` / `test:cov`；Jest 配置内联在 `server/package.json`（`rootDir: src`，`*.spec.ts`）。
+- 工具链配置：`server/tsconfig.json`（strict + `noFallthroughCasesInSwitch` + `forceConsistentCasingInFileNames`，CommonJS，ES2022）、`server/tsconfig.build.json`、`server/nest-cli.json`、`server/eslint.config.mjs`（typescript-eslint recommendedTypeChecked + prettier）、`server/.prettierrc`（单引号、printWidth 100、trailingComma all、LF）、`server/.prettierignore`。
+- `.gitignore` 已覆盖 `node_modules/`（含嵌套）、`dist/`、`coverage/`、`*.tsbuildinfo`、`.env*`、`data/`；根 `package-lock.json` 需提交以保证依赖可复现。
+
+**启动与 Express 配置**
+- `server/src/app.setup.ts`：导出 `configureApplication(app)`，负责 `disable('x-powered-by')`、`setGlobalPrefix('api')`、`use(cookieParser())`、`use(json({ limit: '2mb' }))`、`use(urlencoded({ extended: true, limit: '2mb' }))`。main 与测试共用。
+- `server/src/main.ts`：`NestFactory.create<NestExpressApplication>(AppModule, { bodyParser: false, abortOnError: false })` → `configureApplication(app)` → `app.enableShutdownHooks()` → `app.listen(config.port)`。`abortOnError: false` 避免 Nest 初始化失败时 `process.abort()` 产生 core dump，让 `bootstrap().catch` 统一输出并以退出码 1 退出。启动日志只输出端口与 `/api`，不输出任何配置值。
+- 失败日志：`EnvironmentValidationError` 输出中文校验提示；其他异常消息与堆栈用正则把 `mysql://...` 整段替换为 `mysql://***`。
+- `server/src/app.controller.ts`：仅提供脚手架验证用的 `GET /api` → `{ "name": "arkiv", "status": "ok" }`（非业务接口，无敏感信息）。
+- `server/src/app.module.ts`：导入 `AppConfigModule` 与 `AppController`。
+
+**配置加载与校验**
+- `server/src/config/config-paths.ts`：从 `__dirname` 向上查找 `package.json` 中 `workspaces` 含 `"server"` 的目录作为 `PROJECT_ROOT`（兼容 src、dist、ts-jest）。`ENV_FILE_PATHS = [根 .env, server/.env]`，同名变量根 `.env` 优先；不开启变量展开（`expandVariables: false`）。
+- `server/src/config/env.validation.ts`：`validateEnvironment(raw)` 收集全部问题后一次性抛出 `EnvironmentValidationError`；错误信息只含变量名与规则，**不回显任何配置值**（含 DATABASE_URL 中的密码）。`EnvironmentValidationError` 将 `stack` 置为 `undefined` 且将 `issues` 设为不可枚举，减少 Nest 默认异常日志重复输出。
+- `server/src/config/app-config.service.ts`：`AppConfigService` 通过 `ConfigService<ValidatedEnv, true>` 暴露类型安全 getter：`nodeEnv` / `isProduction` / `port` / `logLevel` / `databaseUrl` / `dbPoolSize` / `dataDir` / `maxFileSize` / `chunkSize` / `uploadMaxFiles` / `uploadChunkConcurrency` / `uploadChunkRetry` / `authSessionTtlDays` / `cookieSecure` / `uploadSessionTtlDays` / `cleanupCron` / `mergeStaleMinutes` / `pageSize`。后续模块统一注入它，禁止直接读 `process.env`。
+- `server/src/config/app-config.module.ts`：`@Global()` 模块，`ConfigModule.forRoot({ isGlobal: true, cache: true, expandVariables: false, envFilePath: ENV_FILE_PATHS, validate: validateEnvironment })`，导出 `AppConfigService`。
+
+| 变量 | 默认值 | 校验规则/说明 |
+| --- | --- | --- |
+| `NODE_ENV` | `development` | `development` / `test` / `production` |
+| `PORT` | `3000` | 整数 1–65535 |
+| `LOG_LEVEL` | `info` | `error` / `warn` / `info` / `debug` / `verbose` |
+| `DATABASE_URL` | 必填 | 合法 `mysql://` URL，须有主机与库名；报错不回显 |
+| `DB_POOL_SIZE` | `10` | 整数 1–100 |
+| `DATA_DIR` | `./data` | 相对路径基于 `PROJECT_ROOT` 解析为绝对路径，最终 `config.dataDir` 为绝对路径 |
+| `MAX_FILE_SIZE` | `10737418240`（10GB） | 安全整数 1–`Number.MAX_SAFE_INTEGER` |
+| `CHUNK_SIZE` | `5242880`（5MB） | 整数 1024（1KB）– 1073741824（1GB） |
+| `UPLOAD_MAX_FILES` | `3` | 整数 1–32 |
+| `UPLOAD_CHUNK_CONCURRENCY` | `3` | 整数 1–32 |
+| `UPLOAD_CHUNK_RETRY` | `3` | 整数 0–10 |
+| `AUTH_SESSION_TTL_DAYS` | `7` | 整数 1–365 |
+| `COOKIE_SECURE` | `false` | `true` / `false`（大小写不敏感） |
+| `UPLOAD_SESSION_TTL_DAYS` | `7` | 整数 1–365 |
+| `CLEANUP_CRON` | `0 * * * *` | 5 段或 6 段 cron，字符合法性检查（后续 2.6 接入 `@nestjs/schedule`） |
+| `MERGE_STALE_MINUTES` | `30` | 整数 1–1440 |
+| `PAGE_SIZE` | `20` | 整数 1–100 |
+
+**测试**
+- `server/src/config/env.validation.spec.ts`：默认值、显式值/类型转换、相对 DATA_DIR 解析、缺少 DATABASE_URL、非法连接串不回显密码、多错误收集、布尔值大小写、`AppConfigService` getter 共 8 例。
+- `server/src/app.setup.spec.ts`：用临时 `ProbeModule` + 真实 Express 实例验证 `/api` 前缀、cookie-parser 解析、关闭 `x-powered-by`、小 JSON 解析、>2MB JSON 返回 413、3MB `application/octet-stream` 原始流不被 body 限制拦截，共 3 例。
+
+**实测记录（2026-12-14）**
+- `npm run start:dev -w server`（`PORT=3103`）启动成功，`GET /api` 200；`GET /` 404；响应头无 `x-powered-by`。
+- 缺少 `DATABASE_URL`（`DATABASE_URL=` 覆盖 `.env`）退出码 1，明确提示 `DATABASE_URL 为必填项…`；非法协议连接串退出码 1 且日志不含密码；`PORT=99999` 退出码 1。
+- JSON 2MB+ 返回 413；3MB `application/octet-stream` 到未定义路由返回 404（证明不经过 JSON 解析器、不被大小限制拦截）。分片上传接口后续需直接读取 `req` 原始流，不要加 body parser。
+- `kill -TERM` 触发了 Nest shutdown hooks（默认清理完成后按原信号退出，退出码 143；0.5 再补优雅退出超时兜底）。
+- 测试后已停止所有后台进程。
+
 ### 0.2 本地 MySQL 8 环境
 - `scripts/init-mysql.sql`：创建 `arkiv` 库（utf8mb4_0900_ai_ci）和 `arkiv@localhost`、`arkiv@127.0.0.1` 账号并授 `arkiv.*` 全部权限。
 - `scripts/check-mysql.sh`：用 `mysqladmin ping` + 应用账号 `SELECT 1` 检查连通性。注意 shell 变量需用 `${VAR}` 包裹，避免中文全角标点粘连变量名（曾出现 `DB_PORT）` 解析错误）。
 - `.env` 已配置 `DATABASE_URL="mysql://arkiv:arkiv_dev_password@localhost:3306/arkiv"`。
 
-## 5. 下一步任务（0.3）要点
+## 5. 下一步任务（0.4）要点
 
-- 初始化 NestJS + TS strict + ESLint/Prettier（server workspace，建议 NestJS 11 + Express）。
-- 全局前缀 `/api`，监听 `PORT`，关闭 `x-powered-by`，启用 shutdown hooks。
-- `@nestjs/config` 加载根目录 `.env`（及可能的 `server/.env`），做环境变量类型/范围/必填校验，启动失败输出清晰中文提示、不打印敏感值。
-- 类型安全配置访问，覆盖 `TODO.md` 技术约定中的全部变量与默认值。
-- 接入 `cookie-parser`，确认 JSON/urlencoded body 上限，不影响后续原始二进制分片上传（上传路由需原始流解析）。
-- 完成标准：`npm run start:dev -w server` 可启动；缺少 `DATABASE_URL` 时给出清晰错误；日志不打印敏感值。
+- 在 `server/` 初始化 Prisma 并连接 MySQL（本机 MySQL 8.0，不使用 Docker/SQLite），配置连接池大小使用 `DB_POOL_SIZE`（URL 参数 `connection_limit` 或 Prisma 配置，确保与 `AppConfigService.dbPoolSize` 一致）。
+- 设计初始 schema 并生成迁移 `prisma migrate dev --name init`，表与字段严格按 `TODO.md` 0.4：`users`、`auth_sessions`、`files`、`upload_sessions`、`upload_chunks`，包含指定的唯一约束、外键与索引（`files.original_name` 唯一用于同名并发保护、`upload_chunks(session_id, chunk_index)` 唯一等）。
+- 统一 UTC（MySQL 会话时区 / Prisma DateTime 一致）、utf8mb4；约定 BigInt/ID 输出字符串、size 输出 number 的序列化方式（可在 `common` 或 Prisma 层统一处理）。
+- 补根脚本 `db:migrate`（部署用 `prisma migrate deploy`）与 `db:generate`（`prisma generate`），并写 README/`TODO.md` 验证说明。
+- 坑提示：Prisma CLI 在 `server/` 工作目录下运行时默认读取 `server/.env` 或 schema 目录 `.env`，根目录 `.env` 可能不会被自动加载；0.4 开工时需确认 Prisma 版本（注意其 ESM/配置变化）并显式解决根 `.env` 加载（例如 `prisma.config.ts`、脚本注入或说明），不要把真实密码写入提交文件。
+- 完成标准：空库执行 `npm run db:migrate` 一条命令完成建表；重复执行不报错；`prisma migrate status` 正常；`npm run lint / typecheck / test / build` 保持通过。
 
 ## 6. 交接模板（新建会话时把下一待办编号与验收要求写清楚）
 
