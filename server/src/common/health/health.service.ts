@@ -1,10 +1,7 @@
-import { randomUUID } from 'node:crypto';
-import { mkdir, unlink, writeFile } from 'node:fs/promises';
-import * as path from 'node:path';
 import { Injectable } from '@nestjs/common';
 import { PinoLogger } from 'nestjs-pino';
-import { AppConfigService } from '../../config/app-config.service';
 import { PrismaService } from '../../prisma/prisma.service';
+import { StorageService } from '../../storage/storage.types';
 import { redactSensitiveText } from '../logging/redact';
 
 export interface HealthResult {
@@ -20,7 +17,7 @@ export interface HealthResult {
 export class HealthService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly config: AppConfigService,
+    private readonly storage: StorageService,
     private readonly logger: PinoLogger,
   ) {
     this.logger.setContext(HealthService.name);
@@ -38,12 +35,8 @@ export class HealthService {
   }
 
   private async checkStorage(): Promise<boolean> {
-    const dir = this.config.dataDir;
-    const probe = path.join(dir, `.health-${randomUUID()}`);
     try {
-      await mkdir(dir, { recursive: true });
-      await writeFile(probe, 'ok', 'utf8');
-      await unlink(probe);
+      await this.storage.checkWritable();
       return true;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

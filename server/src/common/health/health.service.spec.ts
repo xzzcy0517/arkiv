@@ -1,9 +1,6 @@
-import * as os from 'node:os';
-import * as path from 'node:path';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { PinoLogger } from 'nestjs-pino';
-import { AppConfigService } from '../../config/app-config.service';
 import { PrismaService } from '../../prisma/prisma.service';
+import { StorageService } from '../../storage/storage.types';
 import { HealthService } from './health.service';
 
 describe('HealthService', () => {
@@ -13,23 +10,18 @@ describe('HealthService', () => {
     error: errorLog,
   } as unknown as PinoLogger;
 
-  let tempDir: string;
-
-  beforeEach(async () => {
+  beforeEach(() => {
     jest.clearAllMocks();
-    tempDir = await mkdtemp(path.join(os.tmpdir(), 'arkiv-health-'));
-  });
-
-  afterEach(async () => {
-    await rm(tempDir, { recursive: true, force: true });
   });
 
   it('数据库与存储正常时返回 ok', async () => {
     const prisma = {
       $queryRaw: jest.fn().mockResolvedValue([{ 1: 1 }]),
     } as unknown as PrismaService;
-    const config = { dataDir: tempDir } as AppConfigService;
-    const service = new HealthService(prisma, config, logger);
+    const storage = {
+      checkWritable: jest.fn().mockResolvedValue(undefined),
+    } as unknown as StorageService;
+    const service = new HealthService(prisma, storage, logger);
     const result = await service.check();
     expect(result.ok).toBe(true);
     expect(result.body).toMatchObject({
@@ -43,10 +35,10 @@ describe('HealthService', () => {
     const prisma = {
       $queryRaw: jest.fn().mockRejectedValue(new Error('mysql://root:secret@localhost/db')),
     } as unknown as PrismaService;
-    const notADir = path.join(tempDir, 'file');
-    await writeFile(notADir, 'x');
-    const config = { dataDir: notADir } as AppConfigService;
-    const service = new HealthService(prisma, config, logger);
+    const storage = {
+      checkWritable: jest.fn().mockRejectedValue(new Error('EACCES: /secret/path')),
+    } as unknown as StorageService;
+    const service = new HealthService(prisma, storage, logger);
     const result = await service.check();
     expect(result.ok).toBe(false);
     expect(result.body).toMatchObject({
