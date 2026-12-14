@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { Transform, TransformCallback } from 'node:stream';
-import { Injectable } from '@nestjs/common';
-import { UploadSession, UploadSessionStatus } from '@prisma/client';
+import { Readable, Transform, TransformCallback } from 'node:stream';
+import { Injectable, OnApplicationBootstrap } from '@nestjs/common';
+import { File, Prisma, UploadSession, UploadSessionStatus } from '@prisma/client';
 import { Request } from 'express';
+import { PinoLogger } from 'nestjs-pino';
 import {
   AppException,
   badRequest,
@@ -14,9 +15,14 @@ import { KeyedMutex } from '../common/keyed-mutex';
 import { AppConfigService } from '../config/app-config.service';
 import {
   calculateTotalChunks,
+  categoryForExtension,
+  dedupeFileName,
+  extractExtension,
   getExpectedChunkSize,
+  mimeTypeForExtension,
   validateOriginalFileName,
 } from '../files/file-utils';
+import { FileItem, toFileItem } from '../files/file.types';
 import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../storage/storage.types';
 import { InitUploadDto } from './uploads.dto';
@@ -45,16 +51,52 @@ export interface UploadChunkResult {
 const HASH_PATTERN = /^[0-9a-f]{64}$/;
 const CHECKSUM_PATTERN = /^[0-9a-f]{32}$/;
 const STAT_CONCURRENCY = 32;
+const MAX_MERGE_NAME_CONFLICTS = 10;
+const MAX_NAME_ATTEMPTS = 1000;
+
+class ChunkCorruptedError extends Error {
+  constructor(public readonly chunkIndex: number) {
+    super('分片数据损坏');
+    this.name = 'ChunkCorruptedError';
+  }
+}
+
+class FileHashMismatchError extends Error {
+  constructor(public readonly reason: 'size' | 'hash') {
+    super('整文件校验失败');
+    this.name = 'FileHashMismatchError';
+  }
+}
+
+function isUniqueConstraintError(error: unknown): boolean {
+  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
+}
 
 @Injectable()
-export class UploadsService {
+export class UploadsService implements OnApplicationBootstrap {
   private readonly chunkLocks = new KeyedMutex();
+  private readonly activeMerges = new Set<string>();
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
     private readonly config: AppConfigService,
-  ) {}
+    private readonly logger: PinoLogger,
+  ) {
+    this.logger.setContext(UploadsService.name);
+  }
+
+  async onApplicationBootstrap(): Promise<void> {
+    try {
+      const recovered = await this.recoverStaleMergingSessions();
+      if (recovered > 0) {
+        this.logger.warn({ recovered }, '启动时恢复了卡在合并中的上传会话');
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.error({ err: message }, '启动恢复合并会话失败');
+    }
+  }
 
   private get sessionTtlMs(): number {
     return this.config.uploadSessionTtlDays * 24 * 60 * 60 * 1000;
@@ -424,6 +466,377 @@ export class UploadsService {
 
       return { chunkIndex, size: expectedSize, checksum: expectedMd5 };
     });
+  }
+
+  /** 获取当前正在合并中的会话 ID 集合（供清理任务跳过活跃合并）。 */
+  getActiveMergeSessionIds(): ReadonlySet<string> {
+    return this.activeMerges;
+  }
+
+  /** 恢复长时间卡在 MERGING 且非活跃的会话：回退 ACTIVE 并清理临时合并文件。 */
+  async recoverStaleMergingSessions(): Promise<number> {
+    const cutoff = new Date(Date.now() - this.config.mergeStaleMinutes * 60 * 1000);
+    const stale = await this.prisma.uploadSession.findMany({
+      where: { status: UploadSessionStatus.MERGING, updatedAt: { lte: cutoff } },
+      select: { id: true },
+    });
+    let recovered = 0;
+    for (const item of stale) {
+      if (this.activeMerges.has(item.id)) {
+        continue;
+      }
+      const updated = await this.prisma.uploadSession.updateMany({
+        where: { id: item.id, status: UploadSessionStatus.MERGING },
+        data: { status: UploadSessionStatus.ACTIVE },
+      });
+      if (updated.count > 0) {
+        recovered += 1;
+        await this.storage.deleteTempMergeFiles(item.id).catch(() => 0);
+      }
+    }
+    return recovered;
+  }
+
+  private async revertMergingToActive(sessionId: string): Promise<void> {
+    try {
+      await this.prisma.uploadSession.updateMany({
+        where: { id: sessionId, status: UploadSessionStatus.MERGING },
+        data: { status: UploadSessionStatus.ACTIVE },
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.error({ sessionId, err: message }, '回退上传会话状态失败');
+    }
+  }
+
+  private async precheckMergeChunks(session: UploadSession): Promise<{
+    records: Map<number, { chunkIndex: number; chunkSize: number; checksum: string }>;
+    missingChunks: number[];
+  }> {
+    const totalChunks = session.totalChunks;
+    const totalSize = Number(session.totalSize);
+    const records = await this.prisma.uploadChunk.findMany({
+      where: { sessionId: session.id },
+    });
+    const byIndex = new Map<number, { chunkIndex: number; chunkSize: number; checksum: string }>();
+    for (const record of records) {
+      if (record.chunkIndex >= 0 && record.chunkIndex < totalChunks) {
+        byIndex.set(record.chunkIndex, {
+          chunkIndex: record.chunkIndex,
+          chunkSize: record.chunkSize,
+          checksum: record.checksum,
+        });
+      }
+    }
+
+    const missing: number[] = [];
+    for (let index = 0; index < totalChunks; index += 1) {
+      const record = byIndex.get(index);
+      const expectedSize = getExpectedChunkSize(index, totalChunks, totalSize, session.chunkSize);
+      if (!record || record.chunkSize !== expectedSize || !CHECKSUM_PATTERN.test(record.checksum)) {
+        missing.push(index);
+      }
+    }
+    if (missing.length > 0) {
+      return { records: byIndex, missingChunks: missing };
+    }
+
+    for (let offset = 0; offset < totalChunks; offset += STAT_CONCURRENCY) {
+      const indices: number[] = [];
+      for (let i = offset; i < Math.min(offset + STAT_CONCURRENCY, totalChunks); i += 1) {
+        indices.push(i);
+      }
+      const checks = await Promise.all(
+        indices.map(async (index) => {
+          const record = byIndex.get(index);
+          if (!record) return index;
+          try {
+            const stat = await this.storage.statChunk(session.id, index);
+            return stat !== null && stat.size === record.chunkSize ? null : index;
+          } catch {
+            return index;
+          }
+        }),
+      );
+      for (const index of checks) {
+        if (index !== null) {
+          missing.push(index);
+        }
+      }
+    }
+    missing.sort((a, b) => a - b);
+    return { records: byIndex, missingChunks: missing };
+  }
+
+  private async persistCompletedFile(
+    session: UploadSession,
+    finalKey: string,
+    extension: string,
+    category: ReturnType<typeof categoryForExtension>,
+    mimeType: string,
+    uploaderUsername: string,
+  ): Promise<File> {
+    const totalSize = Number(session.totalSize);
+    for (let attempt = 0; attempt < MAX_MERGE_NAME_CONFLICTS; attempt += 1) {
+      try {
+        return await this.prisma.$transaction(
+          async (tx) => {
+            await tx.$queryRaw`SELECT id FROM upload_sessions WHERE id = ${session.id} FOR UPDATE`;
+            const current = await tx.uploadSession.findUnique({ where: { id: session.id } });
+            if (!current || current.status !== UploadSessionStatus.MERGING) {
+              throw new AppException(ErrorCode.CONFLICT, '上传会话状态已变化，无法完成合并', 409);
+            }
+
+            let candidate: string | undefined;
+            for (let index = 0; index < MAX_NAME_ATTEMPTS; index += 1) {
+              const name = dedupeFileName(session.originalName, index);
+              const existing = await tx.file.findUnique({
+                where: { originalName: name },
+                select: { id: true },
+              });
+              if (!existing) {
+                candidate = name;
+                break;
+              }
+            }
+            if (!candidate) {
+              throw new AppException(ErrorCode.CONFLICT, '同名文件数量过多，无法保存', 409);
+            }
+
+            const created = await tx.file.create({
+              data: {
+                originalName: candidate,
+                storageKey: finalKey,
+                extension,
+                category,
+                mimeType,
+                size: BigInt(totalSize),
+                fingerprint: session.fingerprint,
+                fileHash: session.fileHash,
+                uploaderId: session.userId,
+                uploaderUsername,
+              },
+            });
+            await tx.uploadSession.update({
+              where: { id: session.id },
+              data: {
+                status: UploadSessionStatus.COMPLETED,
+                completedFileId: created.id,
+              },
+            });
+            await tx.uploadChunk.deleteMany({ where: { sessionId: session.id } });
+            return created;
+          },
+          { timeout: 10_000, maxWait: 5_000 },
+        );
+      } catch (error) {
+        if (isUniqueConstraintError(error)) {
+          continue;
+        }
+        throw error;
+      }
+    }
+    throw new AppException(ErrorCode.CONFLICT, '同名文件过多，请稍后重试', 409);
+  }
+
+  /**
+   * 确认上传完成并流式合并分片：
+   * - 条件更新 ACTIVE → MERGING 防重复合并
+   * - 预检缺片返回 UPLOAD_INCOMPLETE
+   * - 流式逐片 MD5 + 整文件 SHA-256 校验
+   * - 原子移动最终文件并事务写入 files / 更新会话 / 删除分片记录
+   */
+  private async resolveCompleteState(session: UploadSession): Promise<FileItem | null> {
+    if (session.status === UploadSessionStatus.COMPLETED) {
+      if (!session.completedFileId) {
+        throw new AppException(ErrorCode.CONFLICT, '上传已完成但未找到文件记录', 409);
+      }
+      const file = await this.prisma.file.findUnique({
+        where: { id: session.completedFileId },
+      });
+      if (!file) {
+        throw new AppException(ErrorCode.CONFLICT, '上传已完成但文件记录不存在', 409);
+      }
+      return toFileItem(file);
+    }
+    if (session.status === UploadSessionStatus.MERGING) {
+      throw new AppException(ErrorCode.UPLOAD_IN_PROGRESS, '文件正在合并中，请稍后再试', 409);
+    }
+    if (session.status === UploadSessionStatus.EXPIRED) {
+      throw new AppException(ErrorCode.SESSION_EXPIRED, '上传会话已过期，请重新上传', 410);
+    }
+    if (session.status === UploadSessionStatus.ACTIVE) {
+      if (session.expiresAt.getTime() <= Date.now()) {
+        await this.prisma.uploadSession
+          .updateMany({
+            where: { id: session.id, status: UploadSessionStatus.ACTIVE },
+            data: { status: UploadSessionStatus.EXPIRED },
+          })
+          .catch(() => ({ count: 0 }));
+        throw new AppException(ErrorCode.SESSION_EXPIRED, '上传会话已过期，请重新上传', 410);
+      }
+      return null;
+    }
+    throw new AppException(ErrorCode.CONFLICT, '上传会话已取消或已失败，无法合并', 409);
+  }
+
+  async complete(userId: bigint, sessionId: string): Promise<FileItem> {
+    const session = await this.requireSessionForUser(sessionId, userId);
+    const existing = await this.resolveCompleteState(session);
+    if (existing) {
+      return existing;
+    }
+
+    const claimed = await this.prisma.uploadSession.updateMany({
+      where: {
+        id: sessionId,
+        userId,
+        status: UploadSessionStatus.ACTIVE,
+        expiresAt: { gt: new Date() },
+      },
+      data: { status: UploadSessionStatus.MERGING },
+    });
+
+    if (claimed.count === 0) {
+      const latest = await this.requireSessionForUser(sessionId, userId);
+      const result = await this.resolveCompleteState(latest);
+      if (result) {
+        return result;
+      }
+      throw new AppException(ErrorCode.UPLOAD_IN_PROGRESS, '文件正在合并中，请稍后再试', 409);
+    }
+
+    this.activeMerges.add(sessionId);
+    try {
+      return await this.performMerge(session);
+    } catch (error) {
+      await this.revertMergingToActive(sessionId);
+      throw error;
+    } finally {
+      this.activeMerges.delete(sessionId);
+    }
+  }
+
+  private async performMerge(session: UploadSession): Promise<FileItem> {
+    const sessionId = session.id;
+    const totalSize = Number(session.totalSize);
+    const totalChunks = session.totalChunks;
+
+    const { records, missingChunks } = await this.precheckMergeChunks(session);
+    if (missingChunks.length > 0) {
+      await this.revertMergingToActive(sessionId);
+      throw new AppException(ErrorCode.UPLOAD_INCOMPLETE, '上传分片不完整，请补传缺失分片', 409, {
+        missingChunks,
+      });
+    }
+
+    const uploader = await this.prisma.user.findUnique({
+      where: { id: session.userId },
+      select: { username: true },
+    });
+    if (!uploader) {
+      await this.revertMergingToActive(sessionId);
+      throw new AppException(ErrorCode.CONFLICT, '上传用户不存在，无法完成保存', 409);
+    }
+
+    const extension = extractExtension(session.originalName);
+    const category = categoryForExtension(extension);
+    const mimeType = mimeTypeForExtension(extension);
+
+    const fileHash = createHash('sha256');
+    let totalBytes = 0;
+
+    const storage = this.storage;
+    async function* mergedChunks(): AsyncGenerator<Buffer> {
+      for (let index = 0; index < totalChunks; index += 1) {
+        const record = records.get(index);
+        if (!record) {
+          throw new ChunkCorruptedError(index);
+        }
+        const chunkHash = createHash('md5');
+        let chunkBytes = 0;
+        const stream = storage.createChunkReadStream(sessionId, index);
+        try {
+          for await (const data of stream) {
+            const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data as Uint8Array);
+            chunkBytes += buffer.length;
+            if (chunkBytes > record.chunkSize) {
+              throw new ChunkCorruptedError(index);
+            }
+            chunkHash.update(buffer);
+            fileHash.update(buffer);
+            totalBytes += buffer.length;
+            yield buffer;
+          }
+        } catch (error) {
+          if (error instanceof ChunkCorruptedError) {
+            throw error;
+          }
+          throw new ChunkCorruptedError(index);
+        }
+        if (chunkBytes !== record.chunkSize || chunkHash.digest('hex') !== record.checksum) {
+          throw new ChunkCorruptedError(index);
+        }
+      }
+    }
+
+    let tempKey: string | undefined;
+    let finalKey: string | undefined;
+    try {
+      const merged = await this.storage.writeTempMerge(sessionId, Readable.from(mergedChunks()));
+      tempKey = merged.storageKey;
+
+      const digest = fileHash.digest('hex');
+      if (totalBytes !== totalSize || merged.size !== totalSize || digest !== session.fileHash) {
+        const reason: 'size' | 'hash' =
+          totalBytes !== totalSize || merged.size !== totalSize ? 'size' : 'hash';
+        throw new FileHashMismatchError(reason);
+      }
+
+      finalKey = await this.storage.commitTempToFinal(tempKey, extension);
+      tempKey = undefined;
+
+      const file = await this.persistCompletedFile(
+        session,
+        finalKey,
+        extension,
+        category,
+        mimeType,
+        uploader.username,
+      );
+      finalKey = undefined;
+
+      await this.storage.deleteSessionChunks(sessionId).catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        this.logger.warn({ sessionId, err: message }, '删除磁盘分片目录失败，将由清理任务兜底');
+      });
+      await this.storage.deleteTempMergeFiles(sessionId).catch(() => 0);
+      return toFileItem(file);
+    } catch (error) {
+      if (tempKey) {
+        await this.storage.deleteTemp(tempKey).catch(() => false);
+      }
+      if (finalKey) {
+        await this.storage.deleteFile(finalKey).catch(() => false);
+      }
+      await this.revertMergingToActive(sessionId);
+
+      if (error instanceof ChunkCorruptedError) {
+        await this.prisma.uploadChunk
+          .deleteMany({ where: { sessionId, chunkIndex: error.chunkIndex } })
+          .catch(() => ({ count: 0 }));
+        await this.storage.deleteChunk(sessionId, error.chunkIndex).catch(() => false);
+        throw new AppException(ErrorCode.CHUNK_CORRUPTED, '分片数据损坏，请重新上传该分片', 422, {
+          missingChunks: [error.chunkIndex],
+        });
+      }
+      if (error instanceof FileHashMismatchError) {
+        throw new AppException(ErrorCode.FILE_HASH_MISMATCH, '整文件校验失败，请重新上传', 422, {
+          reason: error.reason,
+        });
+      }
+      throw error;
+    }
   }
 
   /**

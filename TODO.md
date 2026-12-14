@@ -249,7 +249,7 @@
 > 2026-12-14：新增 `PUT /api/uploads/:sessionId/chunks/:index`（`UploadsController` + `UploadsService.uploadChunk`）：会话归属 404、状态校验（EXPIRED→410 SESSION_EXPIRED、MERGING→409 UPLOAD_IN_PROGRESS、其余非 ACTIVE→409 CONFLICT）、分片序号范围、Content-Type 必须 application/octet-stream、Content-Length 必须等于预期分片大小、X-Chunk-MD5 32hex；原始请求流经 `Transform` 边读边算 MD5/限长，`storage.writeChunk` pipeline 流式原子落盘，失败清理临时文件；同一 `(sessionId, chunkIndex)` 用进程内 `KeyedMutex` 串行 + DB 事务锁会话行完成幂等写入：已有记录且一致/磁盘有效直接成功（丢弃请求流+续期），不一致 409 不覆盖，磁盘缺失/尺寸不符重传修复，新记录写入并续期 expiresAt；返回 `{ chunkIndex, size, checksum }`；修复 storage `isNodeFsError` 仅识别 `/^E[A-Z0-9]+$/` 避免误包业务 AppException；新增 `common/keyed-mutex.ts`。验证：21 套件 107 用例通过（单/多分片含 5MB 尾片、幂等、MD5/头/序号拒绝、冲突不覆盖、磁盘修复、归属 404、状态拒绝、同片并发相同/不同内容），lint/format/typecheck/build 通过。
 
 ### 2.4 合并完成接口
-- [ ] `POST /api/uploads/:sessionId/complete`（登录）：
+- [x] `POST /api/uploads/:sessionId/complete`（登录）：
   - 校验归属；状态处理：
     - `ACTIVE`：执行合并
     - `COMPLETED`：幂等返回已完成文件记录（可选）
@@ -267,10 +267,12 @@
     - 事务失败：删除已移动的最终文件（或交由清理任务），回退会话为 `ACTIVE` 保留分片，返回明确错误
     - 事务提交后尽力删除磁盘分片目录（失败仅记录日志，由清理任务兜底）
   - 返回创建的文件记录（含去重后的最终 `originalName`）
-- [ ] 合并失败（任何阶段）都保留分片与会话（除确认损坏的分片记录外），确保可重试且不出现半成品文件记录
-- [ ] 启动/定时恢复 `MERGING` 长时间卡住的会话（超过 `MERGE_STALE_MINUTES` 且非活跃合并时回退 `ACTIVE`；清理其残留临时合并文件）
-- [ ] 单元/集成测试：0 字节、恰好整分片倍数、普通大小、缺片、坏片、整文件哈希不符、并发 complete、数据库冲突重试
+- [x] 合并失败（任何阶段）都保留分片与会话（除确认损坏的分片记录外），确保可重试且不出现半成品文件记录
+- [x] 启动/定时恢复 `MERGING` 长时间卡住的会话（超过 `MERGE_STALE_MINUTES` 且非活跃合并时回退 `ACTIVE`；清理其残留临时合并文件）
+- [x] 单元/集成测试：0 字节、恰好整分片倍数、普通大小、缺片、坏片、整文件哈希不符、并发 complete、数据库冲突重试
 - **完成标准**：合并后文件内容与原文件逐字节一致；内存占用不随文件大小增长；任何失败场景无半成品记录且可重试。
+
+> 2026-12-14：新增 `POST /api/uploads/:sessionId/complete`（200）与 `UploadsService.complete/performMerge`、`FileItem` mapper（`files/file.types.ts`）：状态幂等/409/410 分支；条件更新 `ACTIVE→MERGING` 防并发重复合并并维护 activeMerges；预检缺片/大小不符 → 回退 ACTIVE + 409 `UPLOAD_INCOMPLETE` details.missingChunks；async generator 按序流式读分片，逐片 MD5、整文件增量 SHA-256 与字节数，`storage.writeTempMerge` 流式落临时文件；坏片 → 删除该片记录与磁盘文件、回退 ACTIVE、422 `CHUNK_CORRUPTED` details.missingChunks；大小/哈希不符 → 删临时文件、回退 ACTIVE、保留分片、422 `FILE_HASH_MISMATCH`；成功后 `commitTempToFinal` 原子移动最终文件，事务（锁会话行）内唯一名检索（`报告(1).pdf` 规则）+ INSERT files + 更新会话 COMPLETED/completedFileId + 删除分片记录，P2002 冲突最多重试 10 次；任何失败删除最终/临时文件并回退 ACTIVE；成功提交后尽力删除磁盘分片目录与临时文件（失败仅日志）；`onApplicationBootstrap` 启动恢复超过 `MERGE_STALE_MINUTES` 且非活跃的 MERGING 会话为 ACTIVE 并清理 tmp（定时调用在 2.6 接入）。验证：22 套件 120 用例通过（普通/0字节/整倍数/缺片补传/坏片重传/哈希不符/同名顺序与并发去重/并发 complete/状态与归属/恢复 stale），lint/format/typecheck/build 通过。
 
 ### 2.5 会话查询与取消接口
 - [ ] `GET /api/uploads/:sessionId`（登录，仅创建者）：返回会话状态、`chunkSize`、`totalChunks`、`uploadedChunks`、`missingChunks`、`expiresAt`；核对磁盘分片存在性与大小，返回「实际缺失」列表

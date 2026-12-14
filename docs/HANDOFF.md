@@ -1,17 +1,18 @@
 # arkiv 开发交接文档
 
 > 本文件是跨会话交接的唯一入口，用于避免长上下文幻觉。**每完成一个功能点（TODO 编号项）必须更新本文件**，并保证与代码、TODO 一致。
-> 最后更新：2026-12-14 ｜ 最近完成：2.3 ｜ 下一待办：2.4
+> 最后更新：2026-12-14 ｜ 最近完成：2.4 ｜ 下一待办：2.5
 
 ## 1. 当前进度
 
 - 当前阶段：阶段 0（工程初始化与基础设施）
-- 下一待办：**2.4 合并完成接口**
+- 下一待办：**2.5 会话查询与取消接口**
 - 已完成功能点与提交记录（最新在上）：
 
 | 任务 | 提交 | 验证方式 |
 | --- | --- | --- |
-| 2.3 分片上传接口 | 见本提交 | 107 测试（流式 MD5/幂等/冲突/并发/修复/状态拒绝） |
+| 2.4 合并完成接口 | 见本提交 | 120 测试（0字节/整倍数/缺片/坏片/哈希不符/同名并发/并发complete/恢复） |
+| 2.3 分片上传接口 | `c2ca0aa` | 107 测试（流式 MD5/幂等/冲突/并发/修复/状态拒绝） |
 | 2.2 上传会话创建/恢复 | `b9bcab2` | 96 测试（init 分支/磁盘核对/并发/校验） |
 | 2.1 文件元数据与命名工具 | `cbca680` | 88 测试（分类/MIME/文件名校验/同名重命名/分片计算） |
 | 1.6 认证与账号测试 | `bad2267` | 81 测试（真实测试库全量 + 日志脱敏单测） |
@@ -212,6 +213,48 @@
 - 阶段 2 开始（所有上传含小文件统一分片流程）。先读 `TODO.md` 2.1 与需求文档 3.3、3.4。
 - 实现工具函数并单测：扩展名提取（小写去点）+ 文件分类映射（PDF: pdf；WORD: doc/docx；EXCEL: xls/xlsx；PPT: ppt/pptx；IMAGE: jpg/jpeg/png/gif/webp/bmp/svg；VIDEO: mp4/webm/mov 等常见浏览器格式；AUDIO: mp3/wav/m4a 等；其余 OTHER）；MIME 映射（mime-types 依赖或维护表，未知回退 application/octet-stream）；原始文件名安全处理（空名/控制字符/非法路径字符禁止、≤255 字符、中文空格保持、下载响应头防 CRLF）；同名自动重命名 `报告.pdf` → `报告(1).pdf`（正确处理无扩展名、多点文件名 a.tar.gz 按最后一个点拆分）；分片数计算（totalSize=0 时 0，否则 ceil(totalSize/chunkSize)，最后一片大小公式）。
 - 计划放在 `server/src/files/`（或 uploads 公共工具），供 2.2–3.x 复用；测试放同目录 *.spec.ts。
+
+## 6. 交接模板（新建会话时把下一待办编号与验收要求写清楚）
+
+> 请先阅读 `AGENTS.md`、`TODO.md` 中「0.x」、`docs/HANDOFF.md`，然后按其中「每次新会话的固定流程」完成 **0.x**：实现、测试、更新 `TODO.md` 与 `docs/HANDOFF.md`、提交并推送。### 2.1 文件元数据与命名工具
+
+- 依赖：`mime-types@3.0.2`（生产）+ `@types/mime-types`（开发）。
+- `server/src/files/file-utils.ts`：extractExtension（≤32 字符）、categoryForExtension（包含需求列出的全部扩展名，视频含 mp4/webm/mov/m4v/ogv/avi/mkv，音频含 mp3/wav/m4a/ogg/flac/aac/opus）、mimeTypeForExtension（lookup 未知回退 application/octet-stream）、validateOriginalFileName（禁止空/全空白、控制字符 0x00-0x1f/0x7f、`/` `\`、`.`/`..`；≤255 Unicode 码点；不修改原文件名）、splitFileName/dedupeFileName/findAvailableFileName、calculateTotalChunks、getExpectedChunkSize。
+- 注意：`validateOriginalFileName` 中控制字符检测用 charCodeAt 循环，避免 ESLint `no-control-regex`。
+### 2.2 上传会话创建 / 恢复接口
+
+- 文件：`server/src/uploads/{uploads.module.ts, uploads.controller.ts, uploads.service.ts, uploads.dto.ts, uploads-init.spec.ts}`、`server/src/files/file-validators.ts`（`@IsValidFileName`）；AppModule 已导入 `UploadsModule`。
+- `POST /api/uploads/init`（需登录，200）：DTO `InitUploadDto`（fileName 不 trim、`@IsValidFileName`；totalSize `@Type(Number)` + IsInt + Min(0) + Max(MAX_SAFE_INTEGER)；fingerprint/fileHash `@Matches(/^[0-9a-fA-F]{64}$/)`）。服务端再校验：总大小 > `MAX_FILE_SIZE` → 400 `FILE_TOO_LARGE`（details.maxFileSize）；hash 小写规范化；chunkSize 用配置值，totalChunks 由 `calculateTotalChunks` 得出。
+- 会话并发与复用：`$transaction` 内 `SELECT id FROM users WHERE id = ${userId} FOR UPDATE` 串行同一用户 init；先把该用户+指纹下已过期仍 ACTIVE 的会话批量标 `EXPIRED`；查 `(userId, fingerprint, ACTIVE, expiresAt > now)`；存在时校验 `totalSize` 与 `originalName` 一致，否则 409 `CONFLICT`；一致则刷新 `expiresAt` 并返回 `resumed`；不存在则创建 UUID(id)、`expiresAt = now + UPLOAD_SESSION_TTL_DAYS`，返回 `created`。已完成/已取消/已过期会话不复用（不做秒传）。
+- 响应：`{ sessionId, chunkSize, totalChunks, uploadedChunks, missingChunks, status: "created"|"resumed", expiresAt(ISO) }`；`getActualChunkState(session)` 查分片记录并批量（并发 32）`statChunk` 校验磁盘存在与大小，按索引返回真实 uploaded/missing；记录 index/size/checksum/storageKey 异常时删除损坏记录与磁盘文件；磁盘缺失保留记录以便 2.3 重传修复。
+- 指纹约定：`fingerprint = sha256(fileName + "\n" + totalSize + "\n" + lastModified + "\n" + fileHash)`（fileName 原样、lastModified 毫秒整数、fileHash 小写 64 hex）；服务端只校验 64 hex 并小写存储。
+- 测试：uploads-init.spec.ts（401、中文校验/未知字段拒绝/FILE_TOO_LARGE、创建落库、0 字节、resume 刷新/磁盘缺失/大小不符/损坏记录、参数不一致 409、completed/canceled/expired 不复用、4 并发 init 唯一、多用户隔离）。
+### 2.3 分片上传接口（幂等、流式、校验）
+
+- 路由：`PUT /api/uploads/:sessionId/chunks/:index`（需登录）；controller 解析 index（`^\d{1,15}$`），service `uploadChunk(userId, sessionId, chunkIndex, req)`。
+- 校验顺序：会话归属（`findFirst {id,userId}`，非本人/不存在 404 NOT_FOUND）→ 状态（EXPIRED 或 ACTIVE 过期 → 410 SESSION_EXPIRED；MERGING → 409 UPLOAD_IN_PROGRESS；CANCELED/COMPLETED/FAILED → 409 CONFLICT）→ index 范围 → 头校验（Content-Type `application/octet-stream`；Content-Length 必须为数字且等于 `getExpectedChunkSize`；X-Chunk-MD5 32 hex；否则 400 BAD_REQUEST）。
+- 请求流：`createChunkVerifier`（Transform）累计字节并计算 MD5，超出预期立即报错、flush 时校验长度与 MD5（不匹配 400 `CHUNK_CHECKSUM_MISMATCH`）；`req.once("aborted"/"error"/"close")` 中断时销毁 verifier；verifier 加 no-op error 监听避免 pipeline 接管前未处理异常；finally 移除监听；错误时 `req.unpipe`/destroy 并清理临时文件。**注意 Nest 全局 JSON/urlencoded 解析器不处理 application/octet-stream，此路由直接读取 req 流。**
+- 幂等并发：`UploadsService` 内置 `KeyedMutex` 按 `${sessionId}:${chunkIndex}` 串行；先查已有记录：校验值/大小一致且磁盘 `statChunk` 存在且大小一致 → `req.resume()` 丢弃请求体、刷新 expiresAt 并返回成功；不一致 → 409 CONFLICT（不读取流、不覆盖）；磁盘缺失/大小不符 → 继续流式写入修复。写入后事务内 `SELECT id FROM upload_sessions WHERE id=? FOR UPDATE` 锁定会话行，重查状态与记录：状态失效返回对应错误（MERGING 时不删除文件，其余删除）；记录存在且一致成功；存在但不同 409 并删除本次文件；不存在则 create（唯一约束兜底）+ update expiresAt。事务异常 catch 删除本次文件。
+- `local-disk.storage.ts` 修复：`isNodeFsError` 用 `/^E[A-Z0-9]+$/` 判定 Node 错误码，AppException（如 CHUNK_CHECKSUM_MISMATCH）原样透传不被包成 IO_ERROR。
+- 测试：`uploads-chunks.spec.ts` 覆盖单分片、多分片（5MB+1 字节尾片）、幂等、MD5 错误清理临时文件、非法头/序号/长度、已有分片冲突不覆盖、磁盘缺失/损坏修复、归属 404/匿名 401、过期/合并/取消拒绝、并发相同内容与不同内容。
+### 2.4 合并完成接口
+
+- `POST /api/uploads/:sessionId/complete`（需登录、归属校验，200 返回 `FileItem`）：
+  - `FileItem`（`server/src/files/file.types.ts`）：`{ id, originalName, extension, category, mimeType, size(number), uploaderId(string|null), uploaderUsername, uploadedAt(ISO), createdAt(ISO) }`，由 `toFileItem` 映射。3.x 文件接口复用。
+  - 状态：COMPLETED → 幂等返回 completedFileId 对应文件（缺失则 409）；MERGING → 409 `UPLOAD_IN_PROGRESS`；EXPIRED 或 ACTIVE 过期（顺手标 EXPIRED）→ 410 `SESSION_EXPIRED`；CANCELED/FAILED → 409 `CONFLICT`；ACTIVE 用 `updateMany({ id,userId,status:ACTIVE,expiresAt>now } → MERGING)` 条件抢占，失败重查状态分支。
+  - activeMerges Set 记录当前合并会话；`complete` try/catch 失败回退（updateMany MERGING→ACTIVE）并删除临时/最终文件；`performMerge` 内部也处理缺片/坏片/哈希不符回退。
+  - 预检 `precheckMergeChunks`：记录覆盖 0..totalChunks-1、chunkSize 等于预期、checksum 32hex、批量(32) statChunk 存在且大小相等；缺失返回 409 `UPLOAD_INCOMPLETE` details `{ missingChunks }`。
+  - 合并流：async generator `mergedChunks()` 用 `storage.createChunkReadStream` 顺序读，逐片 `createHash("md5")` 校验并增量更新整文件 sha256 与 totalBytes，`yield` Buffer 交给 `Readable.from` → `storage.writeTempMerge`（流式背压到临时合并文件，失败自动清理）；0 字节 generator 直接结束生成空文件；空文件哈希 `e3b0c442...`。
+  - 异常：`ChunkCorruptedError`（MD5 不匹配、大小差异、读取异常）→ 删除该片 DB 记录与磁盘文件、回退 ACTIVE、422 `CHUNK_CORRUPTED` details `{ missingChunks:[index] }`；`FileHashMismatchError`（totalBytes/temp.size ≠ totalSize 或整文件 sha256 ≠ session.fileHash）→ 删除临时文件、回退 ACTIVE、保留分片、422 `FILE_HASH_MISMATCH` details `{ reason: "size"|"hash" }`。
+  - 成功落库：`storage.commitTempToFinal(tempKey, extension)` 生成 `files/<2位>/<uuid>.<清洗扩展名>`；`persistCompletedFile` 事务内 `SELECT ... FOR UPDATE` 锁会话行确认仍 MERGING，按 `dedupeFileName` 从 0 递增查询唯一名（最多 1000 个候选），INSERT file（含 uploaderId/uploaderUsername 快照、fingerprint、fileHash）、UPDATE session COMPLETED + completedFileId、DELETE upload_chunks；P2002 冲突最多重试 10 次；事务失败由外层 catch 删除最终文件、回退 ACTIVE 保留分片。提交后尽力 `deleteSessionChunks` 与 `deleteTempMergeFiles`，失败仅 warn 日志。
+  - 恢复：`recoverStaleMergingSessions()` 查 `status=MERGING AND updatedAt <= now - MERGE_STALE_MINUTES`，跳过 activeMerges，更新为 ACTIVE 并清理该 session 的临时合并文件；`UploadsService.onApplicationBootstrap` 启动时调用（定时调用在 2.6 接入）。
+- 测试：`uploads-complete.spec.ts` 覆盖普通单分片、0 字节、恰好整分片倍数、多分片缺片→补传成功、坏片→删除并重传成功、整文件哈希不符、同名顺序/并发去重、并发 complete 幂等、状态与归属（401/404/409/410）、stale MERGING 恢复。
+## 5. 下一步任务（2.5）要点
+
+- `GET /api/uploads/:sessionId`（登录仅创建者，非本人 404）：返回会话状态、`chunkSize`、`totalChunks`、`uploadedChunks`、`missingChunks`、`expiresAt`（ISO）；核对磁盘分片存在性与大小返回实际缺失列表（复用 `getActualChunkState`）；建议同时返回 `originalName/totalSize/fileHash/status` 便于前端；非 ACTIVE 状态处理明确。
+- `DELETE /api/uploads/:sessionId`（登录仅创建者，非本人 404）：ACTIVE → 事务条件更新 ACTIVE→CANCELED + 删除 upload_chunks 记录，提交后删除磁盘分片目录与临时合并文件（失败日志兜底）；MERGING → 409 `UPLOAD_IN_PROGRESS`；COMPLETED → 拒绝（409 CONFLICT 提示走文件删除）；CANCELED 重复取消返回成功（幂等 204）；EXPIRED/FAILED 返回成功或明确结果（建议 204 不报错）；取消后不可续传/合并（init 创建新会话，chunk/complete 状态拒绝）。
+- 使用条件更新防 cancel 与 complete 并发竞争：ACTIVE→CANCELED 与 ACTIVE→MERGING 互斥，失败后重查状态返回对应结果。
+- 测试：uploads-session.spec.ts：GET 返回实际 uploaded/missing（含删除磁盘分片后）、归属 404、DELETE ACTIVE 清理 DB+磁盘+临时文件、重复取消幂等、取消后 init 新建会话/chunk/complete 拒绝、MERGING 取消 409、COMPLETED 取消失败。
 
 ## 6. 交接模板（新建会话时把下一待办编号与验收要求写清楚）
 

@@ -3,6 +3,7 @@ import { Request } from 'express';
 import { parseBigIntId } from '../common/bigint';
 import { badRequest, unauthenticated } from '../common/errors/app.exception';
 import { AuthenticatedUser } from '../auth/auth.types';
+import { FileItem } from '../files/file.types';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { InitUploadDto } from './uploads.dto';
 import { UploadChunkResult, UploadInitResult, UploadsService } from './uploads.service';
@@ -37,6 +38,15 @@ export class UploadsController {
     @Body() dto: InitUploadDto,
   ): Promise<UploadInitResult> {
     return this.uploadsService.init(requireUserId(user), dto);
+  }
+
+  @Post(':sessionId/complete')
+  @HttpCode(HttpStatus.OK)
+  async complete(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('sessionId') sessionId: string,
+  ): Promise<FileItem> {
+    return this.uploadsService.complete(requireUserId(user), sessionId);
   }
 
   @Put(':sessionId/chunks/:index')
