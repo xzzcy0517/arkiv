@@ -311,14 +311,16 @@
 > 2026-12-14：完成上传安全复核与补测：所有上传接口（init/GET/PUT chunk/complete/DELETE）均经全局 SessionAuthGuard，GET/PUT/complete/DELETE 通过 `findFirst({id,userId})` 归属校验，非本人统一 404 `NOT_FOUND`「上传会话不存在」；分片/临时/最终路径完全由 storage 服务端生成并校验 UUID/序号/根目录；Content-Type/Content-Length/预期分片大小/索引范围在流式读取前校验，超限或非法直接拒绝；客户端中途断开（原始 http 请求发 10/100 字节后 destroy）触发 aborted/close 监听销毁 Transform 与请求流、清理临时文件、不写 DB 记录且之后可正常重传；并发 complete 与 cancel 通过条件更新互斥并验证最终状态一致；MERGING 状态拒绝分片写入/取消/二次合并（409 `UPLOAD_IN_PROGRESS`）。新增 `uploads-security.spec.ts`（4 用例）。错误码覆盖核对：FILE_TOO_LARGE、CHUNK_CHECKSUM_MISMATCH、SESSION_EXPIRED、UPLOAD_IN_PROGRESS、UPLOAD_INCOMPLETE、CHUNK_CORRUPTED、FILE_HASH_MISMATCH、CONFLICT、NOT_FOUND、UNAUTHENTICATED、VALIDATION_ERROR、BAD_REQUEST 均有测试覆盖；日志结构化且脱敏，无敏感信息。验证：28 套件 137 用例（含 security spec）通过，lint/format/typecheck/build 通过。
 
 ### 2.8 上传模块测试汇总
-- [ ] 单元测试：分片大小/序号计算、文件名去重、存储路径、校验值
-- [ ] 集成测试（真实 MySQL + 临时数据目录）：
+- [x] 单元测试：分片大小/序号计算、文件名去重、存储路径、校验值
+- [x] 集成测试（真实 MySQL + 临时数据目录）：
   - 创建会话 → 并发上传分片 → 完成合并 → 校验最终文件大小/内容哈希
   - 分片重复上传幂等、错误 MD5 拒绝、错误大小拒绝
   - 中断后再 init 只返回缺失分片；损坏/删除某分片后返回正确 missingChunks
   - 同一文件本地变化（不同指纹）创建新会话
   - 取消清理、过期清理、重启后 resume、并发 complete 保护、同名文件并发去重
 - **完成标准**：上传相关自动化测试全部通过。
+
+> 2026-12-14：新增端到端 `uploads-flow.spec.ts`（种子多分片会话→5 片并发 PUT→GET 确认完整→complete→最终文件字节/sha256 一致；同一文件名/大小但内容变化导致指纹变化时创建新会话不复用旧会话）。阶段 2 上传模块测试汇总（29 套件 141 用例全部通过）：单元测试覆盖分片计算/文件名去重/存储路径/校验（file-utils、storage-path、keyed-mutex）；集成测试覆盖创建会话并发分片合并及最终内容哈希（uploads-flow）、分片幂等与错误 MD5/大小拒绝（uploads-chunks）、init 恢复/损坏分片缺失列表/本地变化新会话（uploads-init、uploads-flow）、取消清理/过期清理/重启续传/并发 complete/同名并发去重（uploads-session、tasks/cleanup、uploads-restart、uploads-complete）、归属与中断安全（uploads-security）。验证：lint/format/typecheck/test（29 套件 141 用例）/build 均通过。
 
 ---
 
