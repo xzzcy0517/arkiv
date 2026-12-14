@@ -80,6 +80,11 @@
       "!main.ts"
     ],
     "coverageDirectory": "../coverage",
-    "testEnvironment": "node"
+    "testEnvironment": "node",
+    "setupFiles": [
+      "<rootDir>/test-setup.ts"
+    ],
+    "globalSetup": "<rootDir>/../test/global-setup.js",
+    "maxWorkers": 1
   }
 }

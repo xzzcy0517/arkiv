@@ -16,10 +16,16 @@ CREATE USER IF NOT EXISTS 'arkiv'@'127.0.0.1' IDENTIFIED BY 'arkiv_dev_password'
 ALTER USER 'arkiv'@'localhost' IDENTIFIED BY 'arkiv_dev_password';
 ALTER USER 'arkiv'@'127.0.0.1' IDENTIFIED BY 'arkiv_dev_password';
 
+CREATE DATABASE IF NOT EXISTS `arkiv_test`
+  CHARACTER SET utf8mb4
+  COLLATE utf8mb4_0900_ai_ci;
+
 GRANT ALL PRIVILEGES ON `arkiv`.* TO 'arkiv'@'localhost';
--- 仅本地开发需要：prisma migrate dev 创建临时 shadow database
-GRANT CREATE, DROP ON *.* TO 'arkiv'@'localhost';
+GRANT ALL PRIVILEGES ON `arkiv_test`.* TO 'arkiv'@'localhost';
+-- 仅本地开发需要：prisma migrate dev 会创建并修改临时 shadow database
+GRANT ALL PRIVILEGES ON *.* TO 'arkiv'@'localhost';
 GRANT ALL PRIVILEGES ON `arkiv`.* TO 'arkiv'@'127.0.0.1';
-GRANT CREATE, DROP ON *.* TO 'arkiv'@'127.0.0.1';
+GRANT ALL PRIVILEGES ON `arkiv_test`.* TO 'arkiv'@'127.0.0.1';
+GRANT ALL PRIVILEGES ON *.* TO 'arkiv'@'127.0.0.1';
 
 FLUSH PRIVILEGES;

@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { APP_FILTER, APP_PIPE } from '@nestjs/core';
 import { AppController } from './app.controller';
+import { AuthModule } from './auth/auth.module';
 import { AppConfigModule } from './config/app-config.module';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { HealthModule } from './common/health/health.module';
@@ -14,6 +15,7 @@ import { StorageModule } from './storage/storage.module';
 @Module({
   imports: [
     AppConfigModule,
+    AuthModule,
     LoggingModule,
     PrismaModule,
     StorageModule,

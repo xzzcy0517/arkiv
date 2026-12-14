@@ -141,3 +141,9 @@ model UploadChunk {
   @@index([sessionId])
   @@map("upload_chunks")
 }
+
+/// 初始化并发锁表（固定单行 id=1，1.2 setup 事务内 FOR UPDATE 串行化）
+model SetupState {
+  id Int @id
+  @@map("setup_state")
+}
