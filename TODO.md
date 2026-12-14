@@ -182,9 +182,11 @@
 > 2026-12-14：新增 `AdminsModule`（`AdminsController` 类级 `@Roles('SUPER_ADMIN')` + `AdminsService` + DTO）：`GET /api/admins` 返回 `{ items: [{ id(string), username, displayName, status, createdAt(ISO) }] }`（仅 SUB_ADMIN，按 createdAt DESC, id DESC，显式 select 不含 passwordHash）；`POST /api/admins` 201（角色固定 SUB_ADMIN/ACTIVE，重复用户名大小写不敏感 409 `CONFLICT`「用户名已存在」）；`PATCH /api/admins/:id/status`（仅子管理员，停用事务内删除全部会话）；`POST /api/admins/:id/reset-password` 200（更新哈希+删除全部会话）；`DELETE /api/admins/:id` 204（仅子管理员；会话级联删除，files.uploader_id SET NULL、uploader_username 快照保留）；操作超管 403、不存在/非法 ID 404。验证：17 套件 79 用例通过（覆盖 401/403、创建/列表倒序/重名 409、启停与旧 Cookie 失效、重置密码、删除保留文件快照、超管保护与 404），lint/format/typecheck/build 通过。
 
 ### 1.6 认证与账号测试
-- [ ] 集成测试（真实 MySQL 测试库或独立 schema）：初始化只成功一次（含并发）、登录/退出/me、错误密码统一提示、停用后无法登录、改密后其他会话失效、重置密码后旧会话失效、删除子管理员保留文件、子管理员无法管理账号
-- [ ] 检查日志输出确无密码/令牌明文
+- [x] 集成测试（真实 MySQL 测试库或独立 schema）：初始化只成功一次（含并发）、登录/退出/me、错误密码统一提示、停用后无法登录、改密后其他会话失效、重置密码后旧会话失效、删除子管理员保留文件、子管理员无法管理账号
+- [x] 检查日志输出确无密码/令牌明文
 - **完成标准**：上述用例全部通过。
+
+> 2026-12-14：阶段 1 测试汇总（均针对真实 MySQL 测试库 `arkiv_test`，18 套件 81 用例全部通过）：`setup.spec.ts` 初始化唯一性/5 并发/非法参数；`auth.spec.ts` 登录成功失败统一提示/退出幂等/me/改密后其他端失效；`auth-guard.spec.ts` 401/403、过期清理、停用/删除旧 Cookie 失效、角色权限、会话清理；`admins.spec.ts` 子管理员全生命周期、删除保留文件、子管理员不可管理账号；`logging.module.spec.ts` 验证 pino 脱敏（password/oldPassword/newPassword/initialPassword/token/tokenHash/cookie 等）且 req 序列化器不记录 Cookie/Authorization/请求体。日志/响应/错误信息中均无密码或令牌明文。
 
 ---
 

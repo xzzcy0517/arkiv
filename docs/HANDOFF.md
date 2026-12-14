@@ -1,17 +1,18 @@
 # arkiv 开发交接文档
 
 > 本文件是跨会话交接的唯一入口，用于避免长上下文幻觉。**每完成一个功能点（TODO 编号项）必须更新本文件**，并保证与代码、TODO 一致。
-> 最后更新：2026-12-14 ｜ 最近完成：1.5 ｜ 下一待办：1.6
+> 最后更新：2026-12-14 ｜ 最近完成：1.6 ｜ 下一待办：2.1
 
 ## 1. 当前进度
 
 - 当前阶段：阶段 0（工程初始化与基础设施）
-- 下一待办：**1.6 认证与账号测试**
+- 下一待办：**2.1 文件元数据与命名工具**（阶段 1 已完成）
 - 已完成功能点与提交记录（最新在上）：
 
 | 任务 | 提交 | 验证方式 |
 | --- | --- | --- |
-| 1.5 子管理员账号管理 | 见本提交 | 79 测试（401/403、CRUD、启停、重置密码、删除保留文件） |
+| 1.6 认证与账号测试 | 见本提交 | 81 测试（真实测试库全量 + 日志脱敏单测） |
+| 1.5 子管理员账号管理 | `cce96cd` | 79 测试（401/403、CRUD、启停、重置密码、删除保留文件） |
 | 1.4 登录/退出/me/修改密码 | `acce027` | 73 测试（统一登录错误/Cookie/退出幂等/改密多会话） |
 | 1.3 登录会话与鉴权守卫 | `a5a04ca` | 67 测试（401/403/角色/过期/停用删除失效/会话清理） |
 | 1.2 首次初始化接口 | `44a17c4` | 60 测试（含 5 并发初始化、Cookie/会话、测试库集成）+ build |
@@ -196,10 +197,17 @@
 - `DELETE /api/admins/:id`（204）：仅子管理员，禁止删除超管；删除后 auth_sessions 级联清除，`files.uploader_id` 由外键 SET NULL、`uploader_username` 快照保留。
 - `parseAdminId`：非法/不存在 ID 统一 404「管理员不存在」。
 - 测试：`admins.spec.ts` 使用真实测试库与 HTTP 集成，覆盖权限矩阵、列表倒序/字段、重名 409、启停与旧 Cookie 失效/重登、重置密码、删除保留文件与快照、超管保护与 404。
-## 5. 下一步任务（1.6）要点
+### 1.6 认证与账号测试
 
-- 1.2–1.5 已提供所需集成测试（真实 MySQL 测试库 `arkiv_test`、Jest globalSetup 迁移、maxWorkers 1）：初始化唯一性含 5 并发、登录/退出/me、统一错误、停用不可登录、改密其他会话失效、重置密码旧会话失效、删除子管理员保留文件、子管理员无法管理账号。
-- 1.6 补充：日志输出无密码/令牌明文的自动化验证（对 `buildPinoHttpOptions` 脱敏路径与 req 序列化器单测），在完成记录中汇总用例清单。
+- 集成测试全部跑在真实 MySQL 测试库 `arkiv_test`（`server/src/test-setup.ts` 覆写 DATABASE_URL，`server/test/global-setup.js` 自动 `prisma migrate deploy`，`maxWorkers: 1`）。
+- 覆盖用例：初始化只成功一次（含 5 并发）→ setup.spec；登录/退出/me、错误密码统一提示 → auth.spec；停用不可登录、改密其他会话失效、重置密码旧会话失效 → auth.spec/admins.spec；删除子管理员保留文件 → admins.spec；子管理员无法管理账号 → admins.spec。
+- 日志脱敏：`server/src/common/logging/logging.spec.ts` 使用 `buildPinoHttpOptions` + pino 捕获输出，验证 password/oldPassword/newPassword/initialPassword/token/tokenHash/cookie 及嵌套 password 均被替换为 `[REDACTED]`，req 序列化器不包含 Cookie/Authorization/body。
+- 当前阶段 1 全部完成，共 18 套件 81 用例通过。
+## 5. 下一步任务（2.1）要点
+
+- 阶段 2 开始（所有上传含小文件统一分片流程）。先读 `TODO.md` 2.1 与需求文档 3.3、3.4。
+- 实现工具函数并单测：扩展名提取（小写去点）+ 文件分类映射（PDF: pdf；WORD: doc/docx；EXCEL: xls/xlsx；PPT: ppt/pptx；IMAGE: jpg/jpeg/png/gif/webp/bmp/svg；VIDEO: mp4/webm/mov 等常见浏览器格式；AUDIO: mp3/wav/m4a 等；其余 OTHER）；MIME 映射（mime-types 依赖或维护表，未知回退 application/octet-stream）；原始文件名安全处理（空名/控制字符/非法路径字符禁止、≤255 字符、中文空格保持、下载响应头防 CRLF）；同名自动重命名 `报告.pdf` → `报告(1).pdf`（正确处理无扩展名、多点文件名 a.tar.gz 按最后一个点拆分）；分片数计算（totalSize=0 时 0，否则 ceil(totalSize/chunkSize)，最后一片大小公式）。
+- 计划放在 `server/src/files/`（或 uploads 公共工具），供 2.2–3.x 复用；测试放同目录 *.spec.ts。
 
 ## 6. 交接模板（新建会话时把下一待办编号与验收要求写清楚）
 
