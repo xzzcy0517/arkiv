@@ -53,11 +53,13 @@
 > 2026-12-14：已创建目录骨架（`server/src/*`、`web/src/*`、运行目录 `data/`）、根/子包 `package.json`、`.gitignore`、`.env.example`；尚未编写业务代码。
 
 ### 0.2 本地 MySQL 8 环境（不使用 Docker）
-- [ ] 确认本机已安装并启动 MySQL 8.0（记录 macOS/Linux/Windows 的常见启动方式，如 `brew services start mysql`、`systemctl start mysql`）
-- [ ] 在本机 MySQL 中创建数据库 `arkiv`（字符集 `utf8mb4`、排序规则 `utf8mb4_0900_ai_ci`、存储引擎 `InnoDB`）与应用账号/密码，并授予该库所需权限；脚本化或写入 README 步骤
-- [ ] 在 `.env` 中配置连接信息（`DATABASE_URL` 指向 `localhost:3306`，可被环境变量覆盖）
-- [ ] 提供连接/就绪检查方法（脚本或命令，如 `mysqladmin ping` / 应用健康检查）
+- [x] 确认本机已安装并启动 MySQL 8.0（记录 macOS/Linux/Windows 的常见启动方式，如 `brew services start mysql`、`systemctl start mysql`）
+- [x] 在本机 MySQL 中创建数据库 `arkiv`（字符集 `utf8mb4`、排序规则 `utf8mb4_0900_ai_ci`、存储引擎 `InnoDB`）与应用账号/密码，并授予该库所需权限；脚本化或写入 README 步骤
+- [x] 在 `.env` 中配置连接信息（`DATABASE_URL` 指向 `localhost:3306`，可被环境变量覆盖）
+- [x] 提供连接/就绪检查方法（脚本或命令，如 `mysqladmin ping` / 应用健康检查）
 - **完成标准**：本机 MySQL 服务运行后可用应用账号连接 `arkiv` 库并创建表；不依赖任何容器或 Docker。
+
+> 2026-12-14：已确认本机 MySQL 8.0.46 运行（`/opt/homebrew/opt/mysql@8.0`，端口 3306）；新增 `scripts/init-mysql.sql`（建库 `arkiv`、utf8mb4_0900_ai_ci、应用账号 `arkiv`）与 `scripts/check-mysql.sh` 连通性检查；根目录 `.env` 已配置 `DATABASE_URL`（不提交）。
 
 ### 0.3 后端 NestJS 脚手架与配置模块
 - [ ] 初始化 NestJS + TypeScript strict + ESLint/Prettier

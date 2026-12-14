@@ -95,10 +95,39 @@ arkiv/
 
 ## 本地运行说明
 
-> 代码尚未初始化，以下为后续实现时的目标流程，具体启动步骤将在阶段 7 完善到本文件与 `TODO.md`。
+> 完整启动步骤将在阶段 7 完善到本文件与 `TODO.md`。
 
-- 环境要求：Node.js ≥ 20、本机已安装并启动的 **MySQL 8.0**（不使用 Docker）。
-- 计划流程：在本机 MySQL 创建 `arkiv` 数据库与应用账号 → 配置 `.env` → 安装依赖 → 一条命令执行数据库迁移 → 一条命令启动服务 → 首次访问引导创建超级管理员。
+### 环境要求
+
+- Node.js ≥ 20 LTS
+- 本机已安装并启动的 **MySQL 8.0**（不使用 Docker）
+
+### 本地 MySQL 准备（macOS / Linux / Windows 通用）
+
+1. 启动本机 MySQL 8.0 服务：macOS Homebrew 可执行 `brew services start mysql@8.0` 或 `mysql.server start`；Linux 可执行 `sudo systemctl start mysql`；Windows 启动 MySQL80 服务。
+2. 使用 root 账号创建数据库 `arkiv`（`utf8mb4` / `utf8mb4_0900_ai_ci`）与应用账号：
+
+   ```bash
+   mysql -uroot -p < scripts/init-mysql.sql
+   ```
+
+   脚本默认创建应用账号 `arkiv`，密码 `arkiv_dev_password`（仅本地开发用，可按需修改脚本与 `.env`）。
+3. 复制环境变量示例并确认连接信息：
+
+   ```bash
+   cp .env.example .env
+   # 编辑 .env，将 DATABASE_URL 设为：mysql://arkiv:arkiv_dev_password@localhost:3306/arkiv
+   ```
+
+4. 检查连通性：
+
+   ```bash
+   bash scripts/check-mysql.sh
+   ```
+
+### 启动流程（待后续阶段完成后生效）
+
+- 配置 `.env` → 安装依赖 → 一条命令执行数据库迁移 → 一条命令启动服务 → 首次访问引导创建超级管理员。
 - 运行数据保存在 `DATA_DIR`（默认 `./data`），包含原始文件、分片临时文件与临时合并文件。
 
 ## Git 仓库说明
