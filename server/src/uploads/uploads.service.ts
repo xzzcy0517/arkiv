@@ -1,8 +1,16 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { Transform, TransformCallback } from 'node:stream';
 import { Injectable } from '@nestjs/common';
 import { UploadSession, UploadSessionStatus } from '@prisma/client';
-import { AppException, validationError } from '../common/errors/app.exception';
+import { Request } from 'express';
+import {
+  AppException,
+  badRequest,
+  notFound,
+  validationError,
+} from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
+import { KeyedMutex } from '../common/keyed-mutex';
 import { AppConfigService } from '../config/app-config.service';
 import {
   calculateTotalChunks,
@@ -28,17 +36,29 @@ export interface UploadSessionChunkState {
   missingChunks: number[];
 }
 
+export interface UploadChunkResult {
+  chunkIndex: number;
+  size: number;
+  checksum: string;
+}
+
 const HASH_PATTERN = /^[0-9a-f]{64}$/;
 const CHECKSUM_PATTERN = /^[0-9a-f]{32}$/;
 const STAT_CONCURRENCY = 32;
 
 @Injectable()
 export class UploadsService {
+  private readonly chunkLocks = new KeyedMutex();
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
     private readonly config: AppConfigService,
   ) {}
+
+  private get sessionTtlMs(): number {
+    return this.config.uploadSessionTtlDays * 24 * 60 * 60 * 1000;
+  }
 
   async init(userId: bigint, dto: InitUploadDto): Promise<UploadInitResult> {
     const fileName = dto.fileName;
@@ -72,7 +92,7 @@ export class UploadsService {
 
     const chunkSize = this.config.chunkSize;
     const totalChunks = calculateTotalChunks(dto.totalSize, chunkSize);
-    const ttlMs = this.config.uploadSessionTtlDays * 24 * 60 * 60 * 1000;
+    const ttlMs = this.sessionTtlMs;
 
     const { session, resumed } = await this.prisma.$transaction(
       async (tx) => {
@@ -147,6 +167,263 @@ export class UploadsService {
       status: resumed ? 'resumed' : 'created',
       expiresAt: session.expiresAt.toISOString(),
     };
+  }
+
+  private async requireSessionForUser(sessionId: string, userId: bigint): Promise<UploadSession> {
+    const session = await this.prisma.uploadSession.findFirst({
+      where: { id: sessionId, userId },
+    });
+    if (!session) {
+      throw notFound('上传会话不存在');
+    }
+    return session;
+  }
+
+  private stateException(session: Pick<UploadSession, 'status' | 'expiresAt'>): AppException {
+    if (
+      session.status === UploadSessionStatus.EXPIRED ||
+      (session.status === UploadSessionStatus.ACTIVE && session.expiresAt.getTime() <= Date.now())
+    ) {
+      return new AppException(ErrorCode.SESSION_EXPIRED, '上传会话已过期，请重新上传', 410);
+    }
+    if (session.status === UploadSessionStatus.MERGING) {
+      return new AppException(ErrorCode.UPLOAD_IN_PROGRESS, '文件正在合并中，请稍后再试', 409);
+    }
+    return new AppException(ErrorCode.CONFLICT, '上传会话已结束或已取消', 409);
+  }
+
+  private assertSessionActive(session: UploadSession): void {
+    if (
+      session.status !== UploadSessionStatus.ACTIVE ||
+      session.expiresAt.getTime() <= Date.now()
+    ) {
+      throw this.stateException(session);
+    }
+  }
+
+  private validateChunkHeaders(req: Request, expectedSize: number): { expectedMd5: string } {
+    const contentType = req.headers['content-type'];
+    if (
+      typeof contentType !== 'string' ||
+      !/^application\/octet-stream(?:\s*;|$)/i.test(contentType)
+    ) {
+      throw badRequest('分片请求必须使用 application/octet-stream 类型');
+    }
+
+    const contentLengthRaw = req.headers['content-length'];
+    if (typeof contentLengthRaw !== 'string' || !/^\d+$/.test(contentLengthRaw)) {
+      throw badRequest('缺少或非法的 Content-Length');
+    }
+    const contentLength = Number(contentLengthRaw);
+    if (!Number.isSafeInteger(contentLength) || contentLength !== expectedSize) {
+      throw badRequest('分片大小与预期不一致', { expectedSize });
+    }
+
+    const md5Header = req.headers['x-chunk-md5'];
+    if (typeof md5Header !== 'string' || !/^[0-9a-fA-F]{32}$/.test(md5Header)) {
+      throw badRequest('缺少或非法的分片校验值 X-Chunk-MD5');
+    }
+    return { expectedMd5: md5Header.toLowerCase() };
+  }
+
+  private createChunkVerifier(expectedSize: number, expectedMd5: string): Transform {
+    const hash = createHash('md5');
+    let received = 0;
+    return new Transform({
+      transform(chunk: Buffer, _encoding: BufferEncoding, callback: TransformCallback): void {
+        received += chunk.length;
+        if (received > expectedSize) {
+          callback(badRequest('分片大小与预期不一致', { expectedSize }));
+          return;
+        }
+        hash.update(chunk);
+        callback(null, chunk);
+      },
+      flush(callback: TransformCallback): void {
+        if (received !== expectedSize) {
+          callback(badRequest('分片大小与预期不一致', { expectedSize }));
+          return;
+        }
+        const digest = hash.digest('hex');
+        if (digest !== expectedMd5) {
+          callback(new AppException(ErrorCode.CHUNK_CHECKSUM_MISMATCH, '分片 MD5 校验失败', 400));
+          return;
+        }
+        callback();
+      },
+    });
+  }
+
+  /**
+   * 接收原始分片流并落盘、幂等写入分片记录。
+   * 同一 (sessionId, chunkIndex) 在进程内串行处理，配合数据库唯一约束保证无脏数据。
+   */
+  async uploadChunk(
+    userId: bigint,
+    sessionId: string,
+    chunkIndex: number,
+    req: Request,
+  ): Promise<UploadChunkResult> {
+    return this.chunkLocks.runExclusive(`${sessionId}:${chunkIndex}`, async () => {
+      const session = await this.requireSessionForUser(sessionId, userId);
+      this.assertSessionActive(session);
+
+      if (
+        !Number.isSafeInteger(chunkIndex) ||
+        chunkIndex < 0 ||
+        chunkIndex >= session.totalChunks
+      ) {
+        throw badRequest('分片序号超出范围');
+      }
+
+      const expectedSize = getExpectedChunkSize(
+        chunkIndex,
+        session.totalChunks,
+        Number(session.totalSize),
+        session.chunkSize,
+      );
+      const { expectedMd5 } = this.validateChunkHeaders(req, expectedSize);
+
+      const existing = await this.prisma.uploadChunk.findUnique({
+        where: { sessionId_chunkIndex: { sessionId, chunkIndex } },
+      });
+      if (existing) {
+        if (existing.chunkSize !== expectedSize || existing.checksum !== expectedMd5) {
+          throw new AppException(ErrorCode.CONFLICT, '该分片已存在且校验信息不一致', 409);
+        }
+        const stat = await this.storage.statChunk(sessionId, chunkIndex).catch(() => null);
+        if (stat && stat.size === expectedSize) {
+          // 幂等重传：丢弃请求体并刷新会话过期时间
+          req.resume();
+          await this.prisma.uploadSession.updateMany({
+            where: {
+              id: sessionId,
+              status: UploadSessionStatus.ACTIVE,
+              expiresAt: { gt: new Date() },
+            },
+            data: { expiresAt: new Date(Date.now() + this.sessionTtlMs) },
+          });
+          return { chunkIndex, size: expectedSize, checksum: expectedMd5 };
+        }
+      }
+
+      const verifier = this.createChunkVerifier(expectedSize, expectedMd5);
+      // 防止错误在 pipeline 接管监听器前被当作未处理异常；pipeline 仍会正常收到该错误
+      verifier.on('error', () => undefined);
+      const onAborted = (): void => {
+        verifier.destroy(badRequest('分片上传中断'));
+      };
+      const onError = (error: Error): void => {
+        verifier.destroy(error);
+      };
+      const onClose = (): void => {
+        if (!req.complete) {
+          verifier.destroy(badRequest('分片上传中断'));
+        }
+      };
+
+      req.once('aborted', onAborted);
+      req.once('error', onError);
+      req.once('close', onClose);
+      req.pipe(verifier);
+
+      try {
+        const written = await this.storage.writeChunk(sessionId, chunkIndex, verifier);
+        if (written.size !== expectedSize) {
+          await this.storage.deleteChunk(sessionId, chunkIndex).catch(() => false);
+          throw badRequest('分片大小与预期不一致', { expectedSize });
+        }
+      } catch (error) {
+        req.unpipe(verifier);
+        verifier.destroy();
+        if (!req.destroyed) {
+          req.destroy();
+        }
+        throw error;
+      } finally {
+        req.off('aborted', onAborted);
+        req.off('error', onError);
+        req.off('close', onClose);
+      }
+
+      type Outcome =
+        | { kind: 'ok' }
+        | { kind: 'conflict' }
+        | { kind: 'state'; error: AppException; deleteFile: boolean };
+
+      const outcome = await this.prisma
+        .$transaction<Outcome>(
+          async (tx) => {
+            await tx.$queryRaw`SELECT id FROM upload_sessions WHERE id = ${sessionId} FOR UPDATE`;
+            const current = await tx.uploadSession.findUnique({ where: { id: sessionId } });
+            if (!current) {
+              return {
+                kind: 'state',
+                error: notFound('上传会话不存在'),
+                deleteFile: true,
+              };
+            }
+            if (
+              current.status !== UploadSessionStatus.ACTIVE ||
+              current.expiresAt.getTime() <= Date.now()
+            ) {
+              return {
+                kind: 'state',
+                error: this.stateException(current),
+                // 合并进行中可能正在读取分片文件，不删除
+                deleteFile: current.status !== UploadSessionStatus.MERGING,
+              };
+            }
+
+            const record = await tx.uploadChunk.findUnique({
+              where: { sessionId_chunkIndex: { sessionId, chunkIndex } },
+            });
+            if (record) {
+              if (record.chunkSize !== expectedSize || record.checksum !== expectedMd5) {
+                return { kind: 'conflict' };
+              }
+              await tx.uploadSession.update({
+                where: { id: sessionId },
+                data: { expiresAt: new Date(Date.now() + this.sessionTtlMs) },
+              });
+              return { kind: 'ok' };
+            }
+
+            await tx.uploadChunk.create({
+              data: {
+                sessionId,
+                chunkIndex,
+                chunkSize: expectedSize,
+                checksum: expectedMd5,
+                storageKey: `chunks/${sessionId}/${chunkIndex}.part`,
+              },
+            });
+            await tx.uploadSession.update({
+              where: { id: sessionId },
+              data: { expiresAt: new Date(Date.now() + this.sessionTtlMs) },
+            });
+            return { kind: 'ok' };
+          },
+          { timeout: 10_000, maxWait: 5_000 },
+        )
+        .catch(async (error: unknown) => {
+          await this.storage.deleteChunk(sessionId, chunkIndex).catch(() => false);
+          throw error;
+        });
+
+      if (outcome.kind === 'conflict') {
+        await this.storage.deleteChunk(sessionId, chunkIndex).catch(() => false);
+        throw new AppException(ErrorCode.CONFLICT, '该分片已存在且校验信息不一致', 409);
+      }
+      if (outcome.kind === 'state') {
+        if (outcome.deleteFile) {
+          await this.storage.deleteChunk(sessionId, chunkIndex).catch(() => false);
+        }
+        throw outcome.error;
+      }
+
+      return { chunkIndex, size: expectedSize, checksum: expectedMd5 };
+    });
   }
 
   /**

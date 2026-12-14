@@ -1,10 +1,30 @@
-import { Body, Controller, HttpCode, HttpStatus, Post } from '@nestjs/common';
+import { Body, Controller, HttpCode, HttpStatus, Param, Post, Put, Req } from '@nestjs/common';
+import { Request } from 'express';
 import { parseBigIntId } from '../common/bigint';
-import { unauthenticated } from '../common/errors/app.exception';
+import { badRequest, unauthenticated } from '../common/errors/app.exception';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { InitUploadDto } from './uploads.dto';
-import { UploadInitResult, UploadsService } from './uploads.service';
+import { UploadChunkResult, UploadInitResult, UploadsService } from './uploads.service';
+
+function requireUserId(user: AuthenticatedUser): bigint {
+  const userId = parseBigIntId(user.id);
+  if (!userId) {
+    throw unauthenticated('请先登录或登录已过期');
+  }
+  return userId;
+}
+
+function parseChunkIndex(raw: string): number {
+  if (!/^\d{1,15}$/.test(raw)) {
+    throw badRequest('分片序号不合法');
+  }
+  const index = Number(raw);
+  if (!Number.isSafeInteger(index)) {
+    throw badRequest('分片序号不合法');
+  }
+  return index;
+}
 
 @Controller('uploads')
 export class UploadsController {
@@ -16,10 +36,17 @@ export class UploadsController {
     @CurrentUser() user: AuthenticatedUser,
     @Body() dto: InitUploadDto,
   ): Promise<UploadInitResult> {
-    const userId = parseBigIntId(user.id);
-    if (!userId) {
-      throw unauthenticated('请先登录或登录已过期');
-    }
-    return this.uploadsService.init(userId, dto);
+    return this.uploadsService.init(requireUserId(user), dto);
+  }
+
+  @Put(':sessionId/chunks/:index')
+  async uploadChunk(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('sessionId') sessionId: string,
+    @Param('index') indexRaw: string,
+    @Req() req: Request,
+  ): Promise<UploadChunkResult> {
+    const chunkIndex = parseChunkIndex(indexRaw);
+    return this.uploadsService.uploadChunk(requireUserId(user), sessionId, chunkIndex, req);
   }
 }

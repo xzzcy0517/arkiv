@@ -230,7 +230,7 @@
 > 2026-12-14：新增 `UploadsModule`/`UploadsController`（`POST /api/uploads/init`，200）与 `UploadsService.init`；`InitUploadDto` 使用 `@IsValidFileName` + 64 hex 校验（未知字段如 chunkSize 被拒绝）；服务端计算 chunkSize/totalChunks；事务内 `SELECT id FROM users WHERE id=? FOR UPDATE` 串行同一用户 init，查找 ACTIVE 未过期会话并校验 totalSize/originalName（不一致 409 CONFLICT），命中则刷新 expiresAt 返回 `status: resumed` + 实际 uploaded/missing（核对记录与磁盘存在/大小，损坏记录清理），否则创建 UUID 会话 `status: created`；过期 ACTIVE 会话顺手标 EXPIRED 且不复用；已完成/已取消不复用；totalSize=0 → totalChunks=0；指纹公式 `sha256(fileName + "\n" + totalSize + "\n" + lastModified + "\n" + fileHash)` 已确定。测试环境 DATA_DIR 指向 `/tmp/arkiv-test-data`（test-setup.ts），新增 `test-utils/auth.ts`、`test-utils/storage.ts`。验证：20 套件 96 用例通过（创建/恢复/磁盘缺失/损坏记录/参数不一致/已完成取消过期不复用/0 字节/4 并发 init 唯一/多用户隔离/中文校验/超限），lint/format/typecheck/build 通过。
 
 ### 2.3 分片上传接口（幂等、流式、校验）
-- [ ] `PUT /api/uploads/:sessionId/chunks/:index`（登录）：
+- [x] `PUT /api/uploads/:sessionId/chunks/:index`（登录）：
   - 校验会话归属（非本人按不存在处理，避免泄露）、状态必须 `ACTIVE`、未过期；`index` 在 `0..totalChunks-1`
   - 校验请求头 `Content-Length` 等于该分片预期大小（最后一分片特殊；缺失或不符返回 400 并提前拒绝）；请求体为 `application/octet-stream` 原始流
   - 请求头校验值：`X-Chunk-MD5`（32 位 hex），缺失/格式错误返回 400
@@ -243,8 +243,10 @@
     - 已存在记录但磁盘文件丢失：重新写入并修复记录
   - 使用事务/唯一约束处理同分片并发重复上传
   - 成功后更新会话 `expires_at`（滑动续期）/`updated_at`，返回 `{ chunkIndex, size, checksum }`
-- [ ] 确认 NestJS 全局 body 解析不影响该路由的原始二进制读取
+- [x] 确认 NestJS 全局 body 解析不影响该路由的原始二进制读取
 - **完成标准**：分片重复上传幂等；错误校验值/大小被拒；超过 5MB 分片流式处理内存平稳；并发上传同片无脏数据。
+
+> 2026-12-14：新增 `PUT /api/uploads/:sessionId/chunks/:index`（`UploadsController` + `UploadsService.uploadChunk`）：会话归属 404、状态校验（EXPIRED→410 SESSION_EXPIRED、MERGING→409 UPLOAD_IN_PROGRESS、其余非 ACTIVE→409 CONFLICT）、分片序号范围、Content-Type 必须 application/octet-stream、Content-Length 必须等于预期分片大小、X-Chunk-MD5 32hex；原始请求流经 `Transform` 边读边算 MD5/限长，`storage.writeChunk` pipeline 流式原子落盘，失败清理临时文件；同一 `(sessionId, chunkIndex)` 用进程内 `KeyedMutex` 串行 + DB 事务锁会话行完成幂等写入：已有记录且一致/磁盘有效直接成功（丢弃请求流+续期），不一致 409 不覆盖，磁盘缺失/尺寸不符重传修复，新记录写入并续期 expiresAt；返回 `{ chunkIndex, size, checksum }`；修复 storage `isNodeFsError` 仅识别 `/^E[A-Z0-9]+$/` 避免误包业务 AppException；新增 `common/keyed-mutex.ts`。验证：21 套件 107 用例通过（单/多分片含 5MB 尾片、幂等、MD5/头/序号拒绝、冲突不覆盖、磁盘修复、归属 404、状态拒绝、同片并发相同/不同内容），lint/format/typecheck/build 通过。
 
 ### 2.4 合并完成接口
 - [ ] `POST /api/uploads/:sessionId/complete`（登录）：

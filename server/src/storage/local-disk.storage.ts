@@ -33,12 +33,14 @@ function isNotFound(error: unknown): boolean {
   return (error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
 }
 
+const NODE_FS_ERROR_PATTERN = /^E[A-Z0-9]+$/;
+
 function isNodeFsError(error: unknown): error is NodeJS.ErrnoException {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    typeof (error as NodeJS.ErrnoException).code === 'string'
-  );
+  if (typeof error !== 'object' || error === null) {
+    return false;
+  }
+  const code = (error as NodeJS.ErrnoException).code;
+  return typeof code === 'string' && NODE_FS_ERROR_PATTERN.test(code);
 }
 
 function toStorageError(error: unknown, action: string): StorageError {
