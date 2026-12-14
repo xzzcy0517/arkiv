@@ -47,5 +47,5 @@ export function fetchMe(): Promise<PublicUser> {
 }
 
 export function changePassword(payload: ChangePasswordPayload): Promise<{ success: boolean }> {
-  return put<{ success: boolean }>('/auth/password', payload);
+  return put<{ success: boolean }>('/auth/password', payload, { skipErrorToast: true });
 }
