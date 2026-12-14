@@ -1,11 +1,14 @@
 import { computed, ref } from 'vue';
 import { defineStore } from 'pinia';
 import type { PublicUser } from '../types';
+import { isApiError } from '../api/http';
 import * as authApi from '../api/auth';
 
 export const useUserStore = defineStore('user', () => {
   const user = ref<PublicUser | null>(null);
   const loading = ref(false);
+  /** 是否已尝试恢复/校验过登录态，避免路由守卫重复请求 /auth/me */
+  const checked = ref(false);
 
   const isLoggedIn = computed(() => user.value !== null);
   const isSuperAdmin = computed(() => user.value?.role === 'SUPER_ADMIN');
@@ -16,6 +19,7 @@ export const useUserStore = defineStore('user', () => {
 
   function reset(): void {
     user.value = null;
+    checked.value = true;
   }
 
   /** 拉取当前登录用户；401 时清空并抛出 ApiError。 */
@@ -24,9 +28,12 @@ export const useUserStore = defineStore('user', () => {
     try {
       const current = await authApi.fetchMe();
       user.value = current;
+      checked.value = true;
       return current;
     } catch (error) {
       user.value = null;
+      // 401 表示确认未登录；网络等错误保留未校验标记以便后续重试
+      checked.value = isApiError(error) && error.status === 401;
       throw error;
     } finally {
       loading.value = false;
@@ -36,6 +43,7 @@ export const useUserStore = defineStore('user', () => {
   async function login(payload: authApi.LoginPayload): Promise<PublicUser> {
     const current = await authApi.login(payload);
     user.value = current;
+    checked.value = true;
     return current;
   }
 
@@ -53,6 +61,7 @@ export const useUserStore = defineStore('user', () => {
   return {
     user,
     loading,
+    checked,
     isLoggedIn,
     isSuperAdmin,
     setUser,

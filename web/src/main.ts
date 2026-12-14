@@ -5,6 +5,7 @@ import zhCn from 'element-plus/es/locale/lang/zh-cn';
 import 'element-plus/dist/index.css';
 import './assets/styles.css';
 import App from './App.vue';
+import router from './router';
 import { setUnauthorizedHandler } from './api/http';
 import { useUserStore } from './stores/user';
 import { useConfigStore } from './stores/config';
@@ -12,15 +13,19 @@ import { useConfigStore } from './stores/config';
 const app = createApp(App);
 const pinia = createPinia();
 app.use(pinia);
+app.use(router);
 app.use(ElementPlus, { locale: zhCn });
 
-// 401 统一处理：清除用户状态并跳转登录页（4.3 接入路由后改为 router 导航）
+// 401 统一处理：清除用户状态并跳转登录页（携带当前路径作为回跳参数）
 setUnauthorizedHandler(() => {
   useUserStore(pinia).reset();
-  const { pathname, search } = window.location;
-  if (pathname !== '/login' && pathname !== '/setup') {
-    const redirect = encodeURIComponent(`${pathname}${search}`);
-    window.location.assign(`/login?redirect=${redirect}`);
+  const current = router.currentRoute.value;
+  if (current.path !== '/login' && current.path !== '/setup') {
+    const redirect = current.fullPath && current.fullPath !== '/' ? current.fullPath : undefined;
+    void router.replace({
+      path: '/login',
+      query: redirect ? { redirect } : undefined,
+    });
   }
 });
 

@@ -408,14 +408,16 @@
 > 2026-12-14：新增 `web/src/types.ts`（UserRole/FileCategory/PublicUser/PublicConfig/FileItem/AdminUserItem/UploadInitResponse 等）、`api/http.ts`（Axios 实例 baseURL `/api`、withCredentials、timeout 30s；响应拦截器解析 `{code,message,details}` 为 `ApiError`，网络/超时中文提示，`ElMessage grouping` 去重，401 调用可注入 `setUnauthorizedHandler` 统一处理，`skipErrorToast`/`skipAuthRedirect` 可关闭；导出 get/post/put/patch/del/isApiError/getErrorMessage）、`api/auth.ts`/`api/config.ts`/`api/admins.ts`；`stores/user.ts`（user/loading/isLoggedIn/isSuperAdmin/setUser/reset/fetchMe/login/logout）、`stores/config.ts`（load(force) 缓存+并发共享请求+reset）；`utils/date.ts`、`utils/file.ts`（分类标签与筛选项、1024 进制大小格式化）、`utils/confirm.ts`（统一确认/删除二次确认）；`main.ts` 接入 Pinia、预加载公共配置、注册 401 处理器（清用户状态并按当前路径 redirect 跳登录，4.3 接 router 后改为 router 导航）；Avatar App.vue 占位页保留。验证：web lint/typecheck/build 通过；Vitest 4 文件 9 用例通过（date/file 工具、config store 缓存/并发/强制刷新、http 错误映射/401 处理器/跳过选项/网络与超时中文提示）。
 
 ### 4.3 路由与路由守卫
-- [ ] 路由规划：`/setup`、`/login`、`/files`（首页重定向）、`/files/:id/preview`、`/admins`、404
-- [ ] 全局前置守卫逻辑：
+- [x] 路由规划：`/setup`、`/login`、`/files`（首页重定向）、`/files/:id/preview`、`/admins`、404
+- [x] 全局前置守卫逻辑：
   - 拉取/缓存 `setup/status`：未初始化 → 非 `/setup` 全部重定向 `/setup`
   - 已初始化访问 `/setup` → 重定向 `/login`（已登录则 `/files`）
   - 业务路由校验登录态（首次 `fetchMe`）；未登录 → `/login?redirect=...`
   - `/admins` 仅超级管理员可进，子管理员访问显示无权限/跳转
-- [ ] 已登录访问 `/login` 重定向 `/files`
+- [x] 已登录访问 `/login` 重定向 `/files`
 - **完成标准**：初始化前后、登录前后、子管理员访问管理页的跳转逻辑全部正确。
+
+> 2026-12-14：新增 `stores/setup.ts`（setup 状态缓存+并发共享 ensure/setInitialized/reset）、`router/guards.ts`（`routes` 与 `installRouteGuards`）、`router/index.ts`（createAppRouter + createWebHistory 默认 router）、占位视图 Setup/Login/Files/Preview/Admins/NotFound 与 `layouts/MainLayout.vue`；路由：`/setup`、`/login`、`/`→`/files`、`/files`、`/files/:id/preview`、`/admins`（meta.requiresSuperAdmin）、`/:pathMatch(.*)*` 404。守卫逻辑：拉取/缓存 setup/status（失败提示并阻止）→ 未初始化非 /setup 全部重定向 /setup → 已初始化访问 /setup 按登录态跳 /files 或 /login → /login 已登录跳 /files → 404 匿名可访问 → 业务路由首次 fetchMe（userStore.checked 避免重复请求）未登录跳 `/login?redirect=<fullPath>` → /admins 子管理员提示无权限跳 /files。`App.vue` 改 `<router-view/>`；`main.ts` 接入 router 并将 401 处理器改为 router.replace 跳登录携带 redirect。验证：web lint/typecheck/build 通过；Vitest 5 文件 15 用例（新增 guard.spec 6 用例覆盖初始化前后、登录前后、子管理员访问管理页、404、状态接口失败）。
 
 ### 4.4 首次初始化页面
 - [ ] 表单：用户名、密码、确认密码（可选显示名称），前端校验与后端规则一致

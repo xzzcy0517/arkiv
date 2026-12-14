@@ -18,7 +18,7 @@ export interface ChangePasswordPayload {
 }
 
 export function fetchSetupStatus(): Promise<{ initialized: boolean }> {
-  return get<{ initialized: boolean }>('/setup/status');
+  return get<{ initialized: boolean }>('/setup/status', { skipErrorToast: true });
 }
 
 export function setupInit(payload: SetupInitPayload): Promise<PublicUser> {
