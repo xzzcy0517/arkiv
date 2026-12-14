@@ -1,20 +1,21 @@
 # arkiv 开发交接文档
 
 > 本文件是跨会话交接的唯一入口，用于避免长上下文幻觉。**每完成一个功能点（TODO 编号项）必须更新本文件**，并保证与代码、TODO 一致。
-> 最后更新：2026-12-14 ｜ 最近完成：0.3 ｜ 下一待办：0.4
+> 最后更新：2026-12-14 ｜ 最近完成：0.4 ｜ 下一待办：0.5
 
 ## 1. 当前进度
 
 - 当前阶段：阶段 0（工程初始化与基础设施）
-- 下一待办：**0.4 Prisma 接入与数据库表结构迁移**
+- 下一待办：**0.5 通用后端基础设施**
 - 已完成功能点与提交记录（最新在上）：
 
 | 任务 | 提交 | 验证方式 |
 | --- | --- | --- |
-| 0.3 后端 NestJS 脚手架与配置模块 | 见本提交 | lint / format:check / typecheck / test（11 用例）/ build / 启动与异常配置实测 |
+| 0.4 Prisma 接入与表结构迁移 | 见本提交 | 空库 `db:migrate`×2、`db:status`、排序规则/UTC 核验、lint/typecheck/test(16)/build |
+| 0.3 后端 NestJS 脚手架与配置模块 | `908da60` | lint / format:check / typecheck / test（11 用例）/ build / 启动与异常配置实测 |
 | 0.2 本地 MySQL 8 环境 | 见对应提交 | `bash scripts/check-mysql.sh` 输出 OK |
 
-> 0.1 中「根脚本」一项：0.3 已补齐 server 侧转发（`dev`、`build`、`start`、`lint`、`test`、`typecheck`、`format:check`）；`db:migrate` / `db:generate` 待 0.4、前端并行 `dev` 待 4.1，因此暂不勾选。
+> 0.1 中「根脚本」一项：0.3 已补齐 server 侧转发（`dev`、`build`、`start`、`lint`、`test`、`typecheck`、`format:check`）；0.4 已补 `db:migrate`/`db:generate`/`db:migrate:dev`/`db:status`；前端并行 `dev` 待 4.1，因此暂不勾选。
 
 ## 2. 每次新会话的固定流程
 
@@ -100,14 +101,21 @@
 - `scripts/check-mysql.sh`：用 `mysqladmin ping` + 应用账号 `SELECT 1` 检查连通性。注意 shell 变量需用 `${VAR}` 包裹，避免中文全角标点粘连变量名（曾出现 `DB_PORT）` 解析错误）。
 - `.env` 已配置 `DATABASE_URL="mysql://arkiv:arkiv_dev_password@localhost:3306/arkiv"`。
 
-## 5. 下一步任务（0.4）要点
+### 0.4 Prisma 接入与数据库表结构迁移
 
-- 在 `server/` 初始化 Prisma 并连接 MySQL（本机 MySQL 8.0，不使用 Docker/SQLite），配置连接池大小使用 `DB_POOL_SIZE`（URL 参数 `connection_limit` 或 Prisma 配置，确保与 `AppConfigService.dbPoolSize` 一致）。
-- 设计初始 schema 并生成迁移 `prisma migrate dev --name init`，表与字段严格按 `TODO.md` 0.4：`users`、`auth_sessions`、`files`、`upload_sessions`、`upload_chunks`，包含指定的唯一约束、外键与索引（`files.original_name` 唯一用于同名并发保护、`upload_chunks(session_id, chunk_index)` 唯一等）。
-- 统一 UTC（MySQL 会话时区 / Prisma DateTime 一致）、utf8mb4；约定 BigInt/ID 输出字符串、size 输出 number 的序列化方式（可在 `common` 或 Prisma 层统一处理）。
-- 补根脚本 `db:migrate`（部署用 `prisma migrate deploy`）与 `db:generate`（`prisma generate`），并写 README/`TODO.md` 验证说明。
-- 坑提示：Prisma CLI 在 `server/` 工作目录下运行时默认读取 `server/.env` 或 schema 目录 `.env`，根目录 `.env` 可能不会被自动加载；0.4 开工时需确认 Prisma 版本（注意其 ESM/配置变化）并显式解决根 `.env` 加载（例如 `prisma.config.ts`、脚本注入或说明），不要把真实密码写入提交文件。
-- 完成标准：空库执行 `npm run db:migrate` 一条命令完成建表；重复执行不报错；`prisma migrate status` 正常；`npm run lint / typecheck / test / build` 保持通过。
+- 版本：Prisma / @prisma/client `6.19.3`；`dotenv-cli@8` 放 server devDependencies。
+- `server/prisma/schema.prisma`：5 张表 `users`、`auth_sessions`、`files`、`upload_sessions`、`upload_chunks`；所有 BIGINT（ID/FK/size/totalSize）使用 `@db.UnsignedBigInt`（Prisma 6.19.3 支持）；`files.original_name` 唯一、`storage_key` 唯一；分片 `(session_id, chunk_index)` 唯一；外键：登录会话/上传会话随用户级联删、文件上传人 SET NULL、上传会话→完成文件 SET NULL、分片随会话级联删；索引按 TODO 0.4 建立。
+- 迁移 `server/prisma/migrations/20261214134220_init/migration.sql`：手工将 Prisma 默认 `utf8mb4_unicode_ci` 改为 `utf8mb4_0900_ai_ci`（后续新增表的迁移也需同样处理）。空库 `npm run db:migrate` 连续执行两次幂等通过。
+- 根脚本：`db:migrate`=`dotenv -e .env -- prisma migrate deploy --schema server/prisma/schema.prisma`；`db:migrate:dev`、`db:generate`、`db:status` 类似。npm workspace 下用 dotenv-cli 加载根 `.env`。
+- 本地 shadow DB：`scripts/init-mysql.sql` 额外授予 `arkiv` 账号 `CREATE, DROP ON *.*`（仅本地开发 `migrate dev` 需要）。
+- UTC：`scripts/init-mysql.sql` 含 `SET PERSIST time_zone='+00:00'`，已在本机执行；Prisma 读写 DATETIME 均按 UTC（实测 `createdAt` 写入 UTC 且读回 ISO Z）。
+- 代码：`server/src/prisma/prisma.service.ts`（按 `DB_POOL_SIZE` 拼 `connection_limit`/`pool_timeout`）、`prisma.module.ts`（@Global，已导入 AppModule）、`database-url.ts`；`server/src/common/bigint.ts` 提供 `bigIntToId`/`bigIntToNumber`/`parseBigIntId`（ID→字符串、size→安全整数）。
+- 坑：`dotenv-cli` 直接 `./node_modules/.bin/dotenv` 调用时 PATH 不含 node_modules/.bin，需通过 `npm run` 调用；`parseBigIntId` 需允许 20 位无符号最大 ID。
+
+## 5. 下一步任务（0.5）要点
+
+- 通用错误码与业务异常、全局异常过滤器（统一 `{ code, message, details? }`）、ValidationPipe、结构化日志与脱敏、响应头 no-store/安全头、健康检查 `GET /api/health`、优雅退出（超时兜底）。
+- 详见 `TODO.md` 0.5 与 `需求文档.md` 4.4/4.5。
 
 ## 6. 交接模板（新建会话时把下一待办编号与验收要求写清楚）
 

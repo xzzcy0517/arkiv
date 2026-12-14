@@ -111,7 +111,7 @@ arkiv/
    mysql -uroot -p < scripts/init-mysql.sql
    ```
 
-   脚本默认创建应用账号 `arkiv`，密码 `arkiv_dev_password`（仅本地开发用，可按需修改脚本与 `.env`）。
+   脚本默认创建应用账号 `arkiv`，密码 `arkiv_dev_password`（仅本地开发用，可按需修改脚本与 `.env`），并将 MySQL 全局时区设置为 UTC（`SET PERSIST time_zone='+00:00'`）。
 3. 复制环境变量示例并确认连接信息：
 
    ```bash
@@ -136,6 +136,10 @@ npm run lint           # ESLint 检查
 npm run format:check   # Prettier 格式检查
 npm run typecheck      # TypeScript 严格类型检查
 npm run test           # 后端单元/集成测试（Jest）
+npm run db:migrate     # 执行数据库迁移（prisma migrate deploy，幂等）
+npm run db:migrate:dev -- --name <名称>  # 开发创建迁移（需要 shadow database 权限）
+npm run db:generate    # 生成 Prisma Client
+npm run db:status      # 查看迁移状态
 ```
 
 - 启动后端前需存在 `server/` 或项目根目录 `.env`（以根目录 `.env` 为主，已提供 `DATABASE_URL`）；环境变量缺失或非法时启动会直接失败并给出中文提示，不输出敏感值。
