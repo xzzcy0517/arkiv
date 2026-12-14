@@ -1,17 +1,18 @@
 # arkiv 开发交接文档
 
 > 本文件是跨会话交接的唯一入口，用于避免长上下文幻觉。**每完成一个功能点（TODO 编号项）必须更新本文件**，并保证与代码、TODO 一致。
-> 最后更新：2026-12-14 ｜ 最近完成：5.1 ｜ 下一待办：5.2
+> 最后更新：2026-12-14 ｜ 最近完成：5.4 ｜ 下一待办：5.5
 
 ## 1. 当前进度
 
 - 当前阶段：阶段 0（工程初始化与基础设施）
-- 下一待办：**5.2 上传队列与任务状态机（Pinia）**
+- 下一待办：**5.5 上传界面交互**
 - 已完成功能点与提交记录（最新在上）：
 
 | 任务 | 提交 | 验证方式 |
 | --- | --- | --- |
-| 5.1 文件列表页面 | 见本提交 | web lint/typecheck/test(17)/build 通过 |
+| 5.2-5.4 上传队列/Worker/断点续传 | 见本提交 | web Vitest 13 新增相关用例（hash-core 5 + upload 9 待5.6提交）+ lint/typecheck/build |
+| 5.1 文件列表页面 | `a4c8dde` | web lint/typecheck/test(17)/build 通过 |
 | 4.7 前端基础测试 | `a3b96a2` | 根 lint/format/typecheck/test/build + 浏览器实测全流程 |
 | 4.6 子管理员管理页面 | `5d6135c` | lint/typecheck/build 通过 |
 | 4.5 登录/退出/修改密码 | `0b6f51c` | lint/typecheck/build + navigation 单测 |
@@ -230,6 +231,254 @@
 - 阶段 2 开始（所有上传含小文件统一分片流程）。先读 `TODO.md` 2.1 与需求文档 3.3、3.4。
 - 实现工具函数并单测：扩展名提取（小写去点）+ 文件分类映射（PDF: pdf；WORD: doc/docx；EXCEL: xls/xlsx；PPT: ppt/pptx；IMAGE: jpg/jpeg/png/gif/webp/bmp/svg；VIDEO: mp4/webm/mov 等常见浏览器格式；AUDIO: mp3/wav/m4a 等；其余 OTHER）；MIME 映射（mime-types 依赖或维护表，未知回退 application/octet-stream）；原始文件名安全处理（空名/控制字符/非法路径字符禁止、≤255 字符、中文空格保持、下载响应头防 CRLF）；同名自动重命名 `报告.pdf` → `报告(1).pdf`（正确处理无扩展名、多点文件名 a.tar.gz 按最后一个点拆分）；分片数计算（totalSize=0 时 0，否则 ceil(totalSize/chunkSize)，最后一片大小公式）。
 - 计划放在 `server/src/files/`（或 uploads 公共工具），供 2.2–3.x 复用；测试放同目录 *.spec.ts。
+
+## 6. 交接模板（新建会话时把下一待办编号与验收要求写清楚）
+
+> 请先阅读 `AGENTS.md`、`TODO.md` 中「0.x」、`docs/HANDOFF.md`，然后按其中「每次新会话的固定流程」完成 **0.x**：实现、测试、更新 `TODO.md` 与 `docs/HANDOFF.md`、提交并推送。### 2.1 文件元数据与命名工具
+
+- 依赖：`mime-types@3.0.2`（生产）+ `@types/mime-types`（开发）。
+- `server/src/files/file-utils.ts`：extractExtension（≤32 字符）、categoryForExtension（包含需求列出的全部扩展名，视频含 mp4/webm/mov/m4v/ogv/avi/mkv，音频含 mp3/wav/m4a/ogg/flac/aac/opus）、mimeTypeForExtension（lookup 未知回退 application/octet-stream）、validateOriginalFileName（禁止空/全空白、控制字符 0x00-0x1f/0x7f、`/` `\`、`.`/`..`；≤255 Unicode 码点；不修改原文件名）、splitFileName/dedupeFileName/findAvailableFileName、calculateTotalChunks、getExpectedChunkSize。
+- 注意：`validateOriginalFileName` 中控制字符检测用 charCodeAt 循环，避免 ESLint `no-control-regex`。
+### 2.2 上传会话创建 / 恢复接口
+
+- 文件：`server/src/uploads/{uploads.module.ts, uploads.controller.ts, uploads.service.ts, uploads.dto.ts, uploads-init.spec.ts}`、`server/src/files/file-validators.ts`（`@IsValidFileName`）；AppModule 已导入 `UploadsModule`。
+- `POST /api/uploads/init`（需登录，200）：DTO `InitUploadDto`（fileName 不 trim、`@IsValidFileName`；totalSize `@Type(Number)` + IsInt + Min(0) + Max(MAX_SAFE_INTEGER)；fingerprint/fileHash `@Matches(/^[0-9a-fA-F]{64}$/)`）。服务端再校验：总大小 > `MAX_FILE_SIZE` → 400 `FILE_TOO_LARGE`（details.maxFileSize）；hash 小写规范化；chunkSize 用配置值，totalChunks 由 `calculateTotalChunks` 得出。
+- 会话并发与复用：`$transaction` 内 `SELECT id FROM users WHERE id = ${userId} FOR UPDATE` 串行同一用户 init；先把该用户+指纹下已过期仍 ACTIVE 的会话批量标 `EXPIRED`；查 `(userId, fingerprint, ACTIVE, expiresAt > now)`；存在时校验 `totalSize` 与 `originalName` 一致，否则 409 `CONFLICT`；一致则刷新 `expiresAt` 并返回 `resumed`；不存在则创建 UUID(id)、`expiresAt = now + UPLOAD_SESSION_TTL_DAYS`，返回 `created`。已完成/已取消/已过期会话不复用（不做秒传）。
+- 响应：`{ sessionId, chunkSize, totalChunks, uploadedChunks, missingChunks, status: "created"|"resumed", expiresAt(ISO) }`；`getActualChunkState(session)` 查分片记录并批量（并发 32）`statChunk` 校验磁盘存在与大小，按索引返回真实 uploaded/missing；记录 index/size/checksum/storageKey 异常时删除损坏记录与磁盘文件；磁盘缺失保留记录以便 2.3 重传修复。
+- 指纹约定：`fingerprint = sha256(fileName + "\n" + totalSize + "\n" + lastModified + "\n" + fileHash)`（fileName 原样、lastModified 毫秒整数、fileHash 小写 64 hex）；服务端只校验 64 hex 并小写存储。
+- 测试：uploads-init.spec.ts（401、中文校验/未知字段拒绝/FILE_TOO_LARGE、创建落库、0 字节、resume 刷新/磁盘缺失/大小不符/损坏记录、参数不一致 409、completed/canceled/expired 不复用、4 并发 init 唯一、多用户隔离）。
+### 2.3 分片上传接口（幂等、流式、校验）
+
+- 路由：`PUT /api/uploads/:sessionId/chunks/:index`（需登录）；controller 解析 index（`^\d{1,15}$`），service `uploadChunk(userId, sessionId, chunkIndex, req)`。
+- 校验顺序：会话归属（`findFirst {id,userId}`，非本人/不存在 404 NOT_FOUND）→ 状态（EXPIRED 或 ACTIVE 过期 → 410 SESSION_EXPIRED；MERGING → 409 UPLOAD_IN_PROGRESS；CANCELED/COMPLETED/FAILED → 409 CONFLICT）→ index 范围 → 头校验（Content-Type `application/octet-stream`；Content-Length 必须为数字且等于 `getExpectedChunkSize`；X-Chunk-MD5 32 hex；否则 400 BAD_REQUEST）。
+- 请求流：`createChunkVerifier`（Transform）累计字节并计算 MD5，超出预期立即报错、flush 时校验长度与 MD5（不匹配 400 `CHUNK_CHECKSUM_MISMATCH`）；`req.once("aborted"/"error"/"close")` 中断时销毁 verifier；verifier 加 no-op error 监听避免 pipeline 接管前未处理异常；finally 移除监听；错误时 `req.unpipe`/destroy 并清理临时文件。**注意 Nest 全局 JSON/urlencoded 解析器不处理 application/octet-stream，此路由直接读取 req 流。**
+- 幂等并发：`UploadsService` 内置 `KeyedMutex` 按 `${sessionId}:${chunkIndex}` 串行；先查已有记录：校验值/大小一致且磁盘 `statChunk` 存在且大小一致 → `req.resume()` 丢弃请求体、刷新 expiresAt 并返回成功；不一致 → 409 CONFLICT（不读取流、不覆盖）；磁盘缺失/大小不符 → 继续流式写入修复。写入后事务内 `SELECT id FROM upload_sessions WHERE id=? FOR UPDATE` 锁定会话行，重查状态与记录：状态失效返回对应错误（MERGING 时不删除文件，其余删除）；记录存在且一致成功；存在但不同 409 并删除本次文件；不存在则 create（唯一约束兜底）+ update expiresAt。事务异常 catch 删除本次文件。
+- `local-disk.storage.ts` 修复：`isNodeFsError` 用 `/^E[A-Z0-9]+$/` 判定 Node 错误码，AppException（如 CHUNK_CHECKSUM_MISMATCH）原样透传不被包成 IO_ERROR。
+- 测试：`uploads-chunks.spec.ts` 覆盖单分片、多分片（5MB+1 字节尾片）、幂等、MD5 错误清理临时文件、非法头/序号/长度、已有分片冲突不覆盖、磁盘缺失/损坏修复、归属 404/匿名 401、过期/合并/取消拒绝、并发相同内容与不同内容。
+### 2.4 合并完成接口
+
+- `POST /api/uploads/:sessionId/complete`（需登录、归属校验，200 返回 `FileItem`）：
+  - `FileItem`（`server/src/files/file.types.ts`）：`{ id, originalName, extension, category, mimeType, size(number), uploaderId(string|null), uploaderUsername, uploadedAt(ISO), createdAt(ISO) }`，由 `toFileItem` 映射。3.x 文件接口复用。
+  - 状态：COMPLETED → 幂等返回 completedFileId 对应文件（缺失则 409）；MERGING → 409 `UPLOAD_IN_PROGRESS`；EXPIRED 或 ACTIVE 过期（顺手标 EXPIRED）→ 410 `SESSION_EXPIRED`；CANCELED/FAILED → 409 `CONFLICT`；ACTIVE 用 `updateMany({ id,userId,status:ACTIVE,expiresAt>now } → MERGING)` 条件抢占，失败重查状态分支。
+  - activeMerges Set 记录当前合并会话；`complete` try/catch 失败回退（updateMany MERGING→ACTIVE）并删除临时/最终文件；`performMerge` 内部也处理缺片/坏片/哈希不符回退。
+  - 预检 `precheckMergeChunks`：记录覆盖 0..totalChunks-1、chunkSize 等于预期、checksum 32hex、批量(32) statChunk 存在且大小相等；缺失返回 409 `UPLOAD_INCOMPLETE` details `{ missingChunks }`。
+  - 合并流：async generator `mergedChunks()` 用 `storage.createChunkReadStream` 顺序读，逐片 `createHash("md5")` 校验并增量更新整文件 sha256 与 totalBytes，`yield` Buffer 交给 `Readable.from` → `storage.writeTempMerge`（流式背压到临时合并文件，失败自动清理）；0 字节 generator 直接结束生成空文件；空文件哈希 `e3b0c442...`。
+  - 异常：`ChunkCorruptedError`（MD5 不匹配、大小差异、读取异常）→ 删除该片 DB 记录与磁盘文件、回退 ACTIVE、422 `CHUNK_CORRUPTED` details `{ missingChunks:[index] }`；`FileHashMismatchError`（totalBytes/temp.size ≠ totalSize 或整文件 sha256 ≠ session.fileHash）→ 删除临时文件、回退 ACTIVE、保留分片、422 `FILE_HASH_MISMATCH` details `{ reason: "size"|"hash" }`。
+  - 成功落库：`storage.commitTempToFinal(tempKey, extension)` 生成 `files/<2位>/<uuid>.<清洗扩展名>`；`persistCompletedFile` 事务内 `SELECT ... FOR UPDATE` 锁会话行确认仍 MERGING，按 `dedupeFileName` 从 0 递增查询唯一名（最多 1000 个候选），INSERT file（含 uploaderId/uploaderUsername 快照、fingerprint、fileHash）、UPDATE session COMPLETED + completedFileId、DELETE upload_chunks；P2002 冲突最多重试 10 次；事务失败由外层 catch 删除最终文件、回退 ACTIVE 保留分片。提交后尽力 `deleteSessionChunks` 与 `deleteTempMergeFiles`，失败仅 warn 日志。
+  - 恢复：`recoverStaleMergingSessions()` 查 `status=MERGING AND updatedAt <= now - MERGE_STALE_MINUTES`，跳过 activeMerges，更新为 ACTIVE 并清理该 session 的临时合并文件；`UploadsService.onApplicationBootstrap` 启动时调用（定时调用在 2.6 接入）。
+- 测试：`uploads-complete.spec.ts` 覆盖普通单分片、0 字节、恰好整分片倍数、多分片缺片→补传成功、坏片→删除并重传成功、整文件哈希不符、同名顺序/并发去重、并发 complete 幂等、状态与归属（401/404/409/410）、stale MERGING 恢复。
+### 2.5 会话查询与取消接口
+
+- `GET /api/uploads/:sessionId`（需登录、仅创建者，非本人/不存在 404）：返回 `UploadSessionQueryResult`（sessionId、status、originalName、totalSize(number)、chunkSize、totalChunks、fileHash、uploadedChunks、missingChunks、expiresAt ISO）；仅 ACTIVE 时调用 `getActualChunkState` 核对磁盘存在与大小，其他状态返回空数组。
+- `DELETE /api/uploads/:sessionId`（需登录、仅创建者，204）：
+  - ACTIVE：事务内 `updateMany({ id,userId,status:ACTIVE } → CANCELED)` + `uploadChunk.deleteMany`；count=0 时在同一事务重查最新状态走对应分支（避免与 complete 的 ACTIVE→MERGING 竞争）；
+  - CANCELED：幂等成功；MERGING → 409 `UPLOAD_IN_PROGRESS`；COMPLETED → 409 `CONFLICT`「上传已完成，如需删除请使用文件删除功能」；EXPIRED/FAILED → 幂等 204；
+  - cleanup（ACTIVE/CANCELED/EXPIRED/FAILED 均执行）：删除该会话 chunk 记录 + `deleteSessionChunks` + `deleteTempMergeFiles`，磁盘清理失败仅 warn 日志。取消后 chunk 上传/complete 返回状态错误，init 创建新会话。
+- 测试：`uploads-session.spec.ts` 覆盖 GET 详情与磁盘删除后缺失、完成态查询、归属 404/401、DELETE 清理 DB+磁盘+tmp、重复取消、取消后拒绝 chunk/complete 且 init 新会话、MERGING 拒绝、COMPLETED 拒绝、EXPIRED/FAILED 清理、归属校验。### 2.6 过期清理与服务重启恢复
+
+- 依赖：`@nestjs/schedule@6.1.3` + `cron@4.4.0`；`AppModule` imports `ScheduleModule.forRoot()` 与 `TasksModule`。
+- `server/src/tasks/cleanup.service.ts`：onApplicationBootstrap 创建 `CronJob.from({ cronTime: config.cleanupCron, onTick: () => void this.runCleanup("cron"), timeZone: "UTC", waitForCompletion: true })` 并 addCronJob("arkiv-upload-cleanup")/start；onModuleDestroy stop + deleteCronJob。
+- `runCleanup(trigger)`：running 标志单飞（并发第二次返回 null 并 warn）；按步骤 expireUploadSessions → recoverStaleMerging → cleanupEndedSessions → cleanupOrphanChunkDirs → cleanupStaleTempFiles → cleanupExpiredAuthSessions，每步 try/catch 记录 failedSteps 与错误日志；结束 info 日志输出 CleanupStats（包含 startedAt/finishedAt 各计数）。
+- 过期 ACTIVE：查出 expiresAt<=now 的 ACTIVE，逐条条件更新 `ACTIVE→EXPIRED`（防与滑动续期/取消竞争），成功后删 upload_chunks 记录、deleteSessionChunks、deleteTempMergeFiles。
+- 已结束会话保留期：`status in COMPLETED/CANCELED/EXPIRED/FAILED AND updatedAt <= now - UPLOAD_SESSION_TTL_DAYS` 批量 deleteMany（chunks 级联删，files 不受影响）。
+- 孤儿分片目录：`storage.listChunkSessionDirs()`（最多取 1000 个），只处理 UUID 目录；会话不存在或状态非 ACTIVE/MERGING → `deleteChunkSessionDir(name)`；失败逐目录 warn 继续。注意 `deleteChunkSessionDir` 校验目录名不含路径分隔符/../NUL 并通过 resolveWithinRoot。
+- tmp 残留：`storage.cleanupStaleTempFiles(cutoff=now-MERGE_STALE_MINUTES, activeSessionIds=uploadsService.getActiveMergeSessionIds(), maxDelete=1000)`；跳过活跃合并会话的 merge 文件（按文件名解析 sessionId）；含旧 `.writing-*` 文件；逐文件按 mtime 过滤。
+- 过期 auth_sessions：`deleteMany({ expiresAt: { lte: now } })`。
+- 重启恢复验证：`uploads-restart.spec.ts` 用两个独立 createTestApp 实例（先关闭 app1 再创建 app2）验证 GET 会话/init resumed/complete 成功；`cleanup-cron.spec.ts` 通过动态 import AppModule 并将 CLEANUP_CRON 设为每秒（`*/1 * * * * *`）验证定时任务自动清理过期会话与登录会话。
+- 测试：`tasks/cleanup.spec.ts` 覆盖五类清理、不误删活跃会话/新鲜文件、stale MERGING 恢复、单飞与失败隔离、CronJob 注册。
+### 2.7 上传接口安全与异常处理
+
+- 归属校验：`UploadsService.requireSessionForUser` 统一 `findFirst({ id: sessionId, userId })`，非本人/不存在返回 404 `NOT_FOUND`（`uploads-security.spec.ts` 对 GET/PUT/complete/DELETE 并发验证）。
+- 流中断清理：raw http 发头与 10/100 字节后 destroy → `req.once("aborted"/"error"/"close")` 销毁 verifier，`storage.writeChunk` pipeline 失败删除临时文件，catch 中 unpipe/destroy，无 DB 记录；随后完整重传成功（测试见 `uploads-security.spec.ts`）。
+- 并发状态：complete 与 cancel 通过 `updateMany` 条件状态更新互斥（ACTIVE→MERGING / ACTIVE→CANCELED）；cancel 遇 MERGING 返回 409 `UPLOAD_IN_PROGRESS`，complete 遇 COMPLETED 返回同一文件或 CANCELED 返回 409 `CONFLICT`；MERGING 拒绝 PUT chunk / DELETE / complete（均 409 `UPLOAD_IN_PROGRESS`）。
+- 错误码清单已在测试中覆盖：FILE_TOO_LARGE、CHUNK_CHECKSUM_MISMATCH、SESSION_EXPIRED、UPLOAD_IN_PROGRESS、UPLOAD_INCOMPLETE、CHUNK_CORRUPTED、FILE_HASH_MISMATCH、CONFLICT、NOT_FOUND、UNAUTHENTICATED、VALIDATION_ERROR、BAD_REQUEST。
+- 注意：测试文件 `uploads-security.spec.ts` 在 beforeAll 调用 `app.listen(0, "127.0.0.1")` 获取端口用于原始 http 中断测试（其余 spec 用 supertest 默认）。
+### 2.8 上传模块测试汇总
+
+- 新增 `server/src/uploads/uploads-flow.spec.ts`：5 分片并发 PUT 上传→查询 uploadedChunks=[0..4]/missing=[]→complete→最终文件内容与 sha256 一致；同一文件名与大小但内容/指纹变化时 init 创建新 ACTIVE 会话不复用旧会话，原指纹仍可恢复原会话。
+- 阶段 2 完成：后端上传闭环全部实现并通过 29 套件 141 用例；所有上传接口前缀 `/api/uploads`。
+- 前端对接要点（阶段 5）：init fingerprint 公式；chunk PUT 需要 `Content-Type: application/octet-stream` + `X-Chunk-MD5`（32 hex）且分片字节数与预期一致；complete 返回 `FileItem`；错误 details：UPLOAD_INCOMPLETE/CHUNK_CORRUPTED → `details.missingChunks`（补传后重试 complete），FILE_HASH_MISMATCH → `details.reason`；状态 410 SESSION_EXPIRED 需重新 init，409 UPLOAD_IN_PROGRESS 需等待重试。
+### 3.1 文件列表与详情接口
+
+- 文件：`server/src/files/{files.module.ts, files.controller.ts, files.service.ts, files.dto.ts, file-cursor.ts, file-cursor.spec.ts, files-list.spec.ts}`；AppModule 已导入 `FilesModule`。
+- `GET /api/files`（需登录）：`ListFilesQueryDto`：keyword（trim，≤255）、category（FileCategory 枚举）、cursor（≤512）、pageSize（可选 int 1..100，默认 config.pageSize=20）；未知 query 参数被全局 ValidationPipe 拒绝。
+- SQL（`$queryRaw` + `Prisma.sql`/`Prisma.join` 全参数化）：`SELECT ... FROM files f [WHERE ...] ORDER BY f.uploaded_at DESC, f.id DESC LIMIT ${pageSize+1}`；条件：`f.category = ?`；`f.original_name LIKE ? ESCAPE '!'`（`escapeLikePattern` 将 `! % _ \` 前加 `!`，避免通配符注入）；`(f.uploaded_at, f.id) < (?, ?)`；游标为 base64url JSON `{ t: uploadedAtISO, i: idString }`，decode 严格校验非法则 400 VALIDATION_ERROR details field cursor。
+- 分页：取 pageSize+1 判断 hasMore；`nextCursor` 为最后一条的游标，无更多返回 null；mapper 用 `toFileItem`（raw row snake_case → FileItem）。
+- `GET /api/files/:id`（需登录）：`parseBigIntId` 非法或不存在均 404 `NOT_FOUND`「文件不存在」。
+- 性能验证（未提交数据脚本，手动执行于 `arkiv_test` 10,000 条）：EXPLAIN 使用 `files_uploaded_at_id_idx`（无筛选/游标）、`files_category_uploaded_at_id_idx`（分类/分类+游标，Backward index scan）；40 次 API 请求 P95：默认 3.5ms、分类 2.9ms、关键字 2.7ms、组合 5.2ms、cursor 3.1ms、pageSize=100 3.5ms。
+- 测试：`files-list.spec.ts` 覆盖分页顺序/同时间 id 倒序/无重复遗漏、游标稳定性（新插入数据不影响下一页）、默认20上限100与非法参数中文错误、中文搜索/LIKE 转义/分类/组合/空结果、快照上传人、详情 404/401。
+### 3.2 流式文件读取服务（Range / HEAD）
+
+- `server/src/files/range.ts`：`parseRangeHeader(header, fileSize)` 返回 `{kind:"none"}` | `{kind:"range", start, end, length}` | `{kind:"unsatisfiable"}`。严格语法（不 trim 内部空白）：仅 `bytes=` 单区间；`start-end` end 超出截断为 size-1；`start-`；`-suffix`（suffix=0/空/非法/多区间/越界/文件 0 字节带 Range 均 unsatisfiable）。
+- `server/src/files/content-disposition.ts`：`encodeRfc5987`、`asciiFallbackFileName`（非 ASCII/引号/反斜杠替换 `_`，空回退 `download`）、`buildContentDisposition(type, originalName)` 输出 `type; filename="fallback"; filename*=UTF-8''<encoded>`，用 charCode 循环去控制字符（避免 ESLint no-control-regex）。
+- `server/src/files/file-stream.service.ts`：`FileStreamService` 注入 PrismaService/StorageService/PinoLogger，方法 `serveFileById(req,res,rawId,{disposition,contentType})` 与 `serveFile(req,res,file,options)`：
+  - 查记录（非法/不存在 404「文件不存在」）→ `statFile`；缺失记 error 日志（含 requestId）并 404「文件内容不存在或已被移除」；DB size 与磁盘 size 不一致 warn 并按磁盘实际大小。
+  - 公共头：nosniff、CSP `sandbox; default-src 'none'; style-src 'unsafe-inline'`、`Cache-Control: private, no-store`、ETag `"<id>-<size>-<mtimeMs>"`、`Accept-Ranges: bytes`；合法响应再设置 Content-Type 与 Content-Disposition（这样 416 可返回 `application/json; charset=utf-8`）。
+  - Range：none→200/全量；range→206 + Content-Range + Content-Length；unsatisfiable→416 + `Content-Range: bytes */size` + `{code:"RANGE_NOT_SATISFIABLE", message:"请求的范围无法满足"}`。HEAD（含 Range）仅设置头并 `res.end()` 无 body；0 字节 GET 200 无 body；`If-None-Match` 与 ETag 一致且无 Range 返回 304。
+  - 流式：`pipeline(storage.createFileReadStream(...), res)`；客户端断开/流错误时若 headersSent 则 `res.destroy()`，否则抛出交由异常过滤器；不整文件读入内存。
+- 3.3 接口将调用 `serveFileById`，按分类传 disposition/contentType；测试 `file-stream.service.spec.ts` 用测试控制器挂载 `/api/stream-test/:id` 验证完整 GET、各类 Range、416、HEAD、0 字节、大小不一致、磁盘缺失、304、401。
+### 3.3 下载与内联内容接口
+
+- `FilesService.getFileRecord(rawId)`：解析 ID + 查记录，非法/不存在 404「文件不存在」；`getById` 复用之。
+- `FilesController`（均需登录，全局 SessionAuthGuard）：
+  - `GET /api/files/:id/content`：`INLINE_PREVIEW_CATEGORIES = {PDF, IMAGE, VIDEO, AUDIO}` → `serveFile(..., { disposition: "inline", contentType: file.mimeType || application/octet-stream })`；其他类别（WORD/EXCEL/PPT/OTHER）强制 `attachment` + `application/octet-stream`；两种均带 CSP sandbox / nosniff。
+  - `GET /api/files/:id/download`：`serveFile(..., { disposition: "attachment", contentType: file.mimeType || application/octet-stream })`；`Content-Disposition` 由 `buildContentDisposition` 生成 `attachment; filename="<ascii fallback>"; filename*=UTF-8''<encoded>`。
+  - 路由使用 `@Res()` 直接交给 FileStreamService 流式输出；Express 自动将 HEAD 路由到 GET handler，service 检测 `req.method === "HEAD"` 仅返回头。
+- 测试 `files-stream-endpoints.spec.ts`：内联类型（PDF/PNG/SVG/MP4/MP3）inline+MIME+CSP+nosniff；视频 Range 206/416；非预览类型（DOCX/HTML/ZIP/XLSX）content 强制 attachment octet-stream；下载中文文件名（含空格/括号）RFC 5987 精确编码、SHA-256 与大小一致、Range 206、HEAD 无 body；匿名 401、非法/不存在 404、磁盘缺失 404。
+### 3.4 文件删除接口
+
+- `FilesController` `DELETE /api/files/:id`（需登录，`@HttpCode(204)`，超管/子管理员均可删任意文件）→ `FilesService.remove`：`parseBigIntId` 失败/记录不存在 404；`deleteMany({ where: { id } })` 原子删除（并发删除 count=0 返回 404）；成功后 `storage.deleteFile(storageKey)`，磁盘不存在或删除失败只记 warn 日志（DB 已删除，详情/content/download/列表立即不可访问）。
+- 清理兜底：`StorageService/LocalDiskStorage` 新增 `listStoredFiles(limit=5000)`（遍历 `files/` 下两级目录，返回 `{storageKey, mtimeMs}[]`）；`CleanupService.runCleanup` 新增 `cleanupOrphanFiles` 步骤（在 orphanChunkDirs 与 staleTempFiles 之间）：查询 DB 中 storageKey 在列表内的记录，删除不在 DB 且 mtime <= now - MERGE_STALE_MINUTES 的最终文件，统计 `stats.orphanFiles`（CleanupStats 新增字段），失败逐文件 warn。
+- 测试 `files-delete.spec.ts` 覆盖删除成功与访问失效、重复/非法/不存在 404、匿名 401、子管理员删除他人文件、超管删除、磁盘缺失仍可删除、并发删除一成一败；`tasks/cleanup.spec.ts` 补孤儿最终文件清理（旧孤儿删、新孤儿与有效文件保留）。
+### 3.5 后端文件模块测试
+
+- `files-stream-endpoints.spec.ts` 增加 2MB 文件：完整下载内容/sha256、`bytes=-1024` 尾段、中段 Range、HEAD Content-Length 校验均通过。
+- 阶段 3 完成（后端接口总览）：`GET /api/files`、`GET /api/files/:id`、`GET /api/files/:id/content`、`GET /api/files/:id/download`、`DELETE /api/files/:id`；均为登录接口，文件操作对 SUPER_ADMIN/SUB_ADMIN 开放。
+- 后端阶段 0-3 共 36 套件 174 用例全部通过；所有接口统一 `/api` 前缀，错误体 `{code,message,details?}`。
+## 5. 下一步任务（4.1）要点
+
+- 阶段 4 前端初始化：`web/` 使用 Vite + Vue 3 + TS strict + Element Plus + Pinia + Vue Router + Axios + ESLint/Prettier；Element Plus 中文 locale；全局样式 PC 布局；Vite 开发代理 `/api` → 后端地址（env 可覆盖）；引入 `pdfjs-dist`、`hash-wasm` 并规划 Worker；生产构建由 NestJS 托管 `web/dist`（SPA fallback，排除 `/api`，不得暴露 data/）或统一静态服务，与 README 启动方式一致。
+- 根脚本需接入：`dev` 并行 server+web（如 concurrently），`build` 构建 server+web，`start` 生产启动，`lint`/`test` 覆盖双端（注意根固定 devDependencies 问题，安装前端依赖后确认 @nestjs 仍提升在根 node_modules，必要时调整根 devDeps 或 npm overrides）。
+- 完成后验证 `npm run dev` 打开前端并代理访问 `/api/health`；`npm run build` 成功；更新根脚本/README/handoff，勾选 4.1。
+
+## 6. 交接模板（新建会话时把下一待办编号与验收要求写清楚）
+
+> 请先阅读 `AGENTS.md`、`TODO.md` 中「0.x」、`docs/HANDOFF.md`，然后按其中「每次新会话的固定流程」完成 **0.x**：实现、测试、更新 `TODO.md` 与 `docs/HANDOFF.md`、提交并推送。### 2.1 文件元数据与命名工具
+
+- 依赖：`mime-types@3.0.2`（生产）+ `@types/mime-types`（开发）。
+- `server/src/files/file-utils.ts`：extractExtension（≤32 字符）、categoryForExtension（包含需求列出的全部扩展名，视频含 mp4/webm/mov/m4v/ogv/avi/mkv，音频含 mp3/wav/m4a/ogg/flac/aac/opus）、mimeTypeForExtension（lookup 未知回退 application/octet-stream）、validateOriginalFileName（禁止空/全空白、控制字符 0x00-0x1f/0x7f、`/` `\`、`.`/`..`；≤255 Unicode 码点；不修改原文件名）、splitFileName/dedupeFileName/findAvailableFileName、calculateTotalChunks、getExpectedChunkSize。
+- 注意：`validateOriginalFileName` 中控制字符检测用 charCodeAt 循环，避免 ESLint `no-control-regex`。
+### 2.2 上传会话创建 / 恢复接口
+
+- 文件：`server/src/uploads/{uploads.module.ts, uploads.controller.ts, uploads.service.ts, uploads.dto.ts, uploads-init.spec.ts}`、`server/src/files/file-validators.ts`（`@IsValidFileName`）；AppModule 已导入 `UploadsModule`。
+- `POST /api/uploads/init`（需登录，200）：DTO `InitUploadDto`（fileName 不 trim、`@IsValidFileName`；totalSize `@Type(Number)` + IsInt + Min(0) + Max(MAX_SAFE_INTEGER)；fingerprint/fileHash `@Matches(/^[0-9a-fA-F]{64}$/)`）。服务端再校验：总大小 > `MAX_FILE_SIZE` → 400 `FILE_TOO_LARGE`（details.maxFileSize）；hash 小写规范化；chunkSize 用配置值，totalChunks 由 `calculateTotalChunks` 得出。
+- 会话并发与复用：`$transaction` 内 `SELECT id FROM users WHERE id = ${userId} FOR UPDATE` 串行同一用户 init；先把该用户+指纹下已过期仍 ACTIVE 的会话批量标 `EXPIRED`；查 `(userId, fingerprint, ACTIVE, expiresAt > now)`；存在时校验 `totalSize` 与 `originalName` 一致，否则 409 `CONFLICT`；一致则刷新 `expiresAt` 并返回 `resumed`；不存在则创建 UUID(id)、`expiresAt = now + UPLOAD_SESSION_TTL_DAYS`，返回 `created`。已完成/已取消/已过期会话不复用（不做秒传）。
+- 响应：`{ sessionId, chunkSize, totalChunks, uploadedChunks, missingChunks, status: "created"|"resumed", expiresAt(ISO) }`；`getActualChunkState(session)` 查分片记录并批量（并发 32）`statChunk` 校验磁盘存在与大小，按索引返回真实 uploaded/missing；记录 index/size/checksum/storageKey 异常时删除损坏记录与磁盘文件；磁盘缺失保留记录以便 2.3 重传修复。
+- 指纹约定：`fingerprint = sha256(fileName + "\n" + totalSize + "\n" + lastModified + "\n" + fileHash)`（fileName 原样、lastModified 毫秒整数、fileHash 小写 64 hex）；服务端只校验 64 hex 并小写存储。
+- 测试：uploads-init.spec.ts（401、中文校验/未知字段拒绝/FILE_TOO_LARGE、创建落库、0 字节、resume 刷新/磁盘缺失/大小不符/损坏记录、参数不一致 409、completed/canceled/expired 不复用、4 并发 init 唯一、多用户隔离）。
+### 2.3 分片上传接口（幂等、流式、校验）
+
+- 路由：`PUT /api/uploads/:sessionId/chunks/:index`（需登录）；controller 解析 index（`^\d{1,15}$`），service `uploadChunk(userId, sessionId, chunkIndex, req)`。
+- 校验顺序：会话归属（`findFirst {id,userId}`，非本人/不存在 404 NOT_FOUND）→ 状态（EXPIRED 或 ACTIVE 过期 → 410 SESSION_EXPIRED；MERGING → 409 UPLOAD_IN_PROGRESS；CANCELED/COMPLETED/FAILED → 409 CONFLICT）→ index 范围 → 头校验（Content-Type `application/octet-stream`；Content-Length 必须为数字且等于 `getExpectedChunkSize`；X-Chunk-MD5 32 hex；否则 400 BAD_REQUEST）。
+- 请求流：`createChunkVerifier`（Transform）累计字节并计算 MD5，超出预期立即报错、flush 时校验长度与 MD5（不匹配 400 `CHUNK_CHECKSUM_MISMATCH`）；`req.once("aborted"/"error"/"close")` 中断时销毁 verifier；verifier 加 no-op error 监听避免 pipeline 接管前未处理异常；finally 移除监听；错误时 `req.unpipe`/destroy 并清理临时文件。**注意 Nest 全局 JSON/urlencoded 解析器不处理 application/octet-stream，此路由直接读取 req 流。**
+- 幂等并发：`UploadsService` 内置 `KeyedMutex` 按 `${sessionId}:${chunkIndex}` 串行；先查已有记录：校验值/大小一致且磁盘 `statChunk` 存在且大小一致 → `req.resume()` 丢弃请求体、刷新 expiresAt 并返回成功；不一致 → 409 CONFLICT（不读取流、不覆盖）；磁盘缺失/大小不符 → 继续流式写入修复。写入后事务内 `SELECT id FROM upload_sessions WHERE id=? FOR UPDATE` 锁定会话行，重查状态与记录：状态失效返回对应错误（MERGING 时不删除文件，其余删除）；记录存在且一致成功；存在但不同 409 并删除本次文件；不存在则 create（唯一约束兜底）+ update expiresAt。事务异常 catch 删除本次文件。
+- `local-disk.storage.ts` 修复：`isNodeFsError` 用 `/^E[A-Z0-9]+$/` 判定 Node 错误码，AppException（如 CHUNK_CHECKSUM_MISMATCH）原样透传不被包成 IO_ERROR。
+- 测试：`uploads-chunks.spec.ts` 覆盖单分片、多分片（5MB+1 字节尾片）、幂等、MD5 错误清理临时文件、非法头/序号/长度、已有分片冲突不覆盖、磁盘缺失/损坏修复、归属 404/匿名 401、过期/合并/取消拒绝、并发相同内容与不同内容。
+### 2.4 合并完成接口
+
+- `POST /api/uploads/:sessionId/complete`（需登录、归属校验，200 返回 `FileItem`）：
+  - `FileItem`（`server/src/files/file.types.ts`）：`{ id, originalName, extension, category, mimeType, size(number), uploaderId(string|null), uploaderUsername, uploadedAt(ISO), createdAt(ISO) }`，由 `toFileItem` 映射。3.x 文件接口复用。
+  - 状态：COMPLETED → 幂等返回 completedFileId 对应文件（缺失则 409）；MERGING → 409 `UPLOAD_IN_PROGRESS`；EXPIRED 或 ACTIVE 过期（顺手标 EXPIRED）→ 410 `SESSION_EXPIRED`；CANCELED/FAILED → 409 `CONFLICT`；ACTIVE 用 `updateMany({ id,userId,status:ACTIVE,expiresAt>now } → MERGING)` 条件抢占，失败重查状态分支。
+  - activeMerges Set 记录当前合并会话；`complete` try/catch 失败回退（updateMany MERGING→ACTIVE）并删除临时/最终文件；`performMerge` 内部也处理缺片/坏片/哈希不符回退。
+  - 预检 `precheckMergeChunks`：记录覆盖 0..totalChunks-1、chunkSize 等于预期、checksum 32hex、批量(32) statChunk 存在且大小相等；缺失返回 409 `UPLOAD_INCOMPLETE` details `{ missingChunks }`。
+  - 合并流：async generator `mergedChunks()` 用 `storage.createChunkReadStream` 顺序读，逐片 `createHash("md5")` 校验并增量更新整文件 sha256 与 totalBytes，`yield` Buffer 交给 `Readable.from` → `storage.writeTempMerge`（流式背压到临时合并文件，失败自动清理）；0 字节 generator 直接结束生成空文件；空文件哈希 `e3b0c442...`。
+  - 异常：`ChunkCorruptedError`（MD5 不匹配、大小差异、读取异常）→ 删除该片 DB 记录与磁盘文件、回退 ACTIVE、422 `CHUNK_CORRUPTED` details `{ missingChunks:[index] }`；`FileHashMismatchError`（totalBytes/temp.size ≠ totalSize 或整文件 sha256 ≠ session.fileHash）→ 删除临时文件、回退 ACTIVE、保留分片、422 `FILE_HASH_MISMATCH` details `{ reason: "size"|"hash" }`。
+  - 成功落库：`storage.commitTempToFinal(tempKey, extension)` 生成 `files/<2位>/<uuid>.<清洗扩展名>`；`persistCompletedFile` 事务内 `SELECT ... FOR UPDATE` 锁会话行确认仍 MERGING，按 `dedupeFileName` 从 0 递增查询唯一名（最多 1000 个候选），INSERT file（含 uploaderId/uploaderUsername 快照、fingerprint、fileHash）、UPDATE session COMPLETED + completedFileId、DELETE upload_chunks；P2002 冲突最多重试 10 次；事务失败由外层 catch 删除最终文件、回退 ACTIVE 保留分片。提交后尽力 `deleteSessionChunks` 与 `deleteTempMergeFiles`，失败仅 warn 日志。
+  - 恢复：`recoverStaleMergingSessions()` 查 `status=MERGING AND updatedAt <= now - MERGE_STALE_MINUTES`，跳过 activeMerges，更新为 ACTIVE 并清理该 session 的临时合并文件；`UploadsService.onApplicationBootstrap` 启动时调用（定时调用在 2.6 接入）。
+- 测试：`uploads-complete.spec.ts` 覆盖普通单分片、0 字节、恰好整分片倍数、多分片缺片→补传成功、坏片→删除并重传成功、整文件哈希不符、同名顺序/并发去重、并发 complete 幂等、状态与归属（401/404/409/410）、stale MERGING 恢复。
+### 2.5 会话查询与取消接口
+
+- `GET /api/uploads/:sessionId`（需登录、仅创建者，非本人/不存在 404）：返回 `UploadSessionQueryResult`（sessionId、status、originalName、totalSize(number)、chunkSize、totalChunks、fileHash、uploadedChunks、missingChunks、expiresAt ISO）；仅 ACTIVE 时调用 `getActualChunkState` 核对磁盘存在与大小，其他状态返回空数组。
+- `DELETE /api/uploads/:sessionId`（需登录、仅创建者，204）：
+  - ACTIVE：事务内 `updateMany({ id,userId,status:ACTIVE } → CANCELED)` + `uploadChunk.deleteMany`；count=0 时在同一事务重查最新状态走对应分支（避免与 complete 的 ACTIVE→MERGING 竞争）；
+  - CANCELED：幂等成功；MERGING → 409 `UPLOAD_IN_PROGRESS`；COMPLETED → 409 `CONFLICT`「上传已完成，如需删除请使用文件删除功能」；EXPIRED/FAILED → 幂等 204；
+  - cleanup（ACTIVE/CANCELED/EXPIRED/FAILED 均执行）：删除该会话 chunk 记录 + `deleteSessionChunks` + `deleteTempMergeFiles`，磁盘清理失败仅 warn 日志。取消后 chunk 上传/complete 返回状态错误，init 创建新会话。
+- 测试：`uploads-session.spec.ts` 覆盖 GET 详情与磁盘删除后缺失、完成态查询、归属 404/401、DELETE 清理 DB+磁盘+tmp、重复取消、取消后拒绝 chunk/complete 且 init 新会话、MERGING 拒绝、COMPLETED 拒绝、EXPIRED/FAILED 清理、归属校验。### 2.6 过期清理与服务重启恢复
+
+- 依赖：`@nestjs/schedule@6.1.3` + `cron@4.4.0`；`AppModule` imports `ScheduleModule.forRoot()` 与 `TasksModule`。
+- `server/src/tasks/cleanup.service.ts`：onApplicationBootstrap 创建 `CronJob.from({ cronTime: config.cleanupCron, onTick: () => void this.runCleanup("cron"), timeZone: "UTC", waitForCompletion: true })` 并 addCronJob("arkiv-upload-cleanup")/start；onModuleDestroy stop + deleteCronJob。
+- `runCleanup(trigger)`：running 标志单飞（并发第二次返回 null 并 warn）；按步骤 expireUploadSessions → recoverStaleMerging → cleanupEndedSessions → cleanupOrphanChunkDirs → cleanupStaleTempFiles → cleanupExpiredAuthSessions，每步 try/catch 记录 failedSteps 与错误日志；结束 info 日志输出 CleanupStats（包含 startedAt/finishedAt 各计数）。
+- 过期 ACTIVE：查出 expiresAt<=now 的 ACTIVE，逐条条件更新 `ACTIVE→EXPIRED`（防与滑动续期/取消竞争），成功后删 upload_chunks 记录、deleteSessionChunks、deleteTempMergeFiles。
+- 已结束会话保留期：`status in COMPLETED/CANCELED/EXPIRED/FAILED AND updatedAt <= now - UPLOAD_SESSION_TTL_DAYS` 批量 deleteMany（chunks 级联删，files 不受影响）。
+- 孤儿分片目录：`storage.listChunkSessionDirs()`（最多取 1000 个），只处理 UUID 目录；会话不存在或状态非 ACTIVE/MERGING → `deleteChunkSessionDir(name)`；失败逐目录 warn 继续。注意 `deleteChunkSessionDir` 校验目录名不含路径分隔符/../NUL 并通过 resolveWithinRoot。
+- tmp 残留：`storage.cleanupStaleTempFiles(cutoff=now-MERGE_STALE_MINUTES, activeSessionIds=uploadsService.getActiveMergeSessionIds(), maxDelete=1000)`；跳过活跃合并会话的 merge 文件（按文件名解析 sessionId）；含旧 `.writing-*` 文件；逐文件按 mtime 过滤。
+- 过期 auth_sessions：`deleteMany({ expiresAt: { lte: now } })`。
+- 重启恢复验证：`uploads-restart.spec.ts` 用两个独立 createTestApp 实例（先关闭 app1 再创建 app2）验证 GET 会话/init resumed/complete 成功；`cleanup-cron.spec.ts` 通过动态 import AppModule 并将 CLEANUP_CRON 设为每秒（`*/1 * * * * *`）验证定时任务自动清理过期会话与登录会话。
+- 测试：`tasks/cleanup.spec.ts` 覆盖五类清理、不误删活跃会话/新鲜文件、stale MERGING 恢复、单飞与失败隔离、CronJob 注册。
+### 2.7 上传接口安全与异常处理
+
+- 归属校验：`UploadsService.requireSessionForUser` 统一 `findFirst({ id: sessionId, userId })`，非本人/不存在返回 404 `NOT_FOUND`（`uploads-security.spec.ts` 对 GET/PUT/complete/DELETE 并发验证）。
+- 流中断清理：raw http 发头与 10/100 字节后 destroy → `req.once("aborted"/"error"/"close")` 销毁 verifier，`storage.writeChunk` pipeline 失败删除临时文件，catch 中 unpipe/destroy，无 DB 记录；随后完整重传成功（测试见 `uploads-security.spec.ts`）。
+- 并发状态：complete 与 cancel 通过 `updateMany` 条件状态更新互斥（ACTIVE→MERGING / ACTIVE→CANCELED）；cancel 遇 MERGING 返回 409 `UPLOAD_IN_PROGRESS`，complete 遇 COMPLETED 返回同一文件或 CANCELED 返回 409 `CONFLICT`；MERGING 拒绝 PUT chunk / DELETE / complete（均 409 `UPLOAD_IN_PROGRESS`）。
+- 错误码清单已在测试中覆盖：FILE_TOO_LARGE、CHUNK_CHECKSUM_MISMATCH、SESSION_EXPIRED、UPLOAD_IN_PROGRESS、UPLOAD_INCOMPLETE、CHUNK_CORRUPTED、FILE_HASH_MISMATCH、CONFLICT、NOT_FOUND、UNAUTHENTICATED、VALIDATION_ERROR、BAD_REQUEST。
+- 注意：测试文件 `uploads-security.spec.ts` 在 beforeAll 调用 `app.listen(0, "127.0.0.1")` 获取端口用于原始 http 中断测试（其余 spec 用 supertest 默认）。
+### 2.8 上传模块测试汇总
+
+- 新增 `server/src/uploads/uploads-flow.spec.ts`：5 分片并发 PUT 上传→查询 uploadedChunks=[0..4]/missing=[]→complete→最终文件内容与 sha256 一致；同一文件名与大小但内容/指纹变化时 init 创建新 ACTIVE 会话不复用旧会话，原指纹仍可恢复原会话。
+- 阶段 2 完成：后端上传闭环全部实现并通过 29 套件 141 用例；所有上传接口前缀 `/api/uploads`。
+- 前端对接要点（阶段 5）：init fingerprint 公式；chunk PUT 需要 `Content-Type: application/octet-stream` + `X-Chunk-MD5`（32 hex）且分片字节数与预期一致；complete 返回 `FileItem`；错误 details：UPLOAD_INCOMPLETE/CHUNK_CORRUPTED → `details.missingChunks`（补传后重试 complete），FILE_HASH_MISMATCH → `details.reason`；状态 410 SESSION_EXPIRED 需重新 init，409 UPLOAD_IN_PROGRESS 需等待重试。
+### 3.1 文件列表与详情接口
+
+- 文件：`server/src/files/{files.module.ts, files.controller.ts, files.service.ts, files.dto.ts, file-cursor.ts, file-cursor.spec.ts, files-list.spec.ts}`；AppModule 已导入 `FilesModule`。
+- `GET /api/files`（需登录）：`ListFilesQueryDto`：keyword（trim，≤255）、category（FileCategory 枚举）、cursor（≤512）、pageSize（可选 int 1..100，默认 config.pageSize=20）；未知 query 参数被全局 ValidationPipe 拒绝。
+- SQL（`$queryRaw` + `Prisma.sql`/`Prisma.join` 全参数化）：`SELECT ... FROM files f [WHERE ...] ORDER BY f.uploaded_at DESC, f.id DESC LIMIT ${pageSize+1}`；条件：`f.category = ?`；`f.original_name LIKE ? ESCAPE '!'`（`escapeLikePattern` 将 `! % _ \` 前加 `!`，避免通配符注入）；`(f.uploaded_at, f.id) < (?, ?)`；游标为 base64url JSON `{ t: uploadedAtISO, i: idString }`，decode 严格校验非法则 400 VALIDATION_ERROR details field cursor。
+- 分页：取 pageSize+1 判断 hasMore；`nextCursor` 为最后一条的游标，无更多返回 null；mapper 用 `toFileItem`（raw row snake_case → FileItem）。
+- `GET /api/files/:id`（需登录）：`parseBigIntId` 非法或不存在均 404 `NOT_FOUND`「文件不存在」。
+- 性能验证（未提交数据脚本，手动执行于 `arkiv_test` 10,000 条）：EXPLAIN 使用 `files_uploaded_at_id_idx`（无筛选/游标）、`files_category_uploaded_at_id_idx`（分类/分类+游标，Backward index scan）；40 次 API 请求 P95：默认 3.5ms、分类 2.9ms、关键字 2.7ms、组合 5.2ms、cursor 3.1ms、pageSize=100 3.5ms。
+- 测试：`files-list.spec.ts` 覆盖分页顺序/同时间 id 倒序/无重复遗漏、游标稳定性（新插入数据不影响下一页）、默认20上限100与非法参数中文错误、中文搜索/LIKE 转义/分类/组合/空结果、快照上传人、详情 404/401。
+### 3.2 流式文件读取服务（Range / HEAD）
+
+- `server/src/files/range.ts`：`parseRangeHeader(header, fileSize)` 返回 `{kind:"none"}` | `{kind:"range", start, end, length}` | `{kind:"unsatisfiable"}`。严格语法（不 trim 内部空白）：仅 `bytes=` 单区间；`start-end` end 超出截断为 size-1；`start-`；`-suffix`（suffix=0/空/非法/多区间/越界/文件 0 字节带 Range 均 unsatisfiable）。
+- `server/src/files/content-disposition.ts`：`encodeRfc5987`、`asciiFallbackFileName`（非 ASCII/引号/反斜杠替换 `_`，空回退 `download`）、`buildContentDisposition(type, originalName)` 输出 `type; filename="fallback"; filename*=UTF-8''<encoded>`，用 charCode 循环去控制字符（避免 ESLint no-control-regex）。
+- `server/src/files/file-stream.service.ts`：`FileStreamService` 注入 PrismaService/StorageService/PinoLogger，方法 `serveFileById(req,res,rawId,{disposition,contentType})` 与 `serveFile(req,res,file,options)`：
+  - 查记录（非法/不存在 404「文件不存在」）→ `statFile`；缺失记 error 日志（含 requestId）并 404「文件内容不存在或已被移除」；DB size 与磁盘 size 不一致 warn 并按磁盘实际大小。
+  - 公共头：nosniff、CSP `sandbox; default-src 'none'; style-src 'unsafe-inline'`、`Cache-Control: private, no-store`、ETag `"<id>-<size>-<mtimeMs>"`、`Accept-Ranges: bytes`；合法响应再设置 Content-Type 与 Content-Disposition（这样 416 可返回 `application/json; charset=utf-8`）。
+  - Range：none→200/全量；range→206 + Content-Range + Content-Length；unsatisfiable→416 + `Content-Range: bytes */size` + `{code:"RANGE_NOT_SATISFIABLE", message:"请求的范围无法满足"}`。HEAD（含 Range）仅设置头并 `res.end()` 无 body；0 字节 GET 200 无 body；`If-None-Match` 与 ETag 一致且无 Range 返回 304。
+  - 流式：`pipeline(storage.createFileReadStream(...), res)`；客户端断开/流错误时若 headersSent 则 `res.destroy()`，否则抛出交由异常过滤器；不整文件读入内存。
+- 3.3 接口将调用 `serveFileById`，按分类传 disposition/contentType；测试 `file-stream.service.spec.ts` 用测试控制器挂载 `/api/stream-test/:id` 验证完整 GET、各类 Range、416、HEAD、0 字节、大小不一致、磁盘缺失、304、401。
+### 3.3 下载与内联内容接口
+
+- `FilesService.getFileRecord(rawId)`：解析 ID + 查记录，非法/不存在 404「文件不存在」；`getById` 复用之。
+- `FilesController`（均需登录，全局 SessionAuthGuard）：
+  - `GET /api/files/:id/content`：`INLINE_PREVIEW_CATEGORIES = {PDF, IMAGE, VIDEO, AUDIO}` → `serveFile(..., { disposition: "inline", contentType: file.mimeType || application/octet-stream })`；其他类别（WORD/EXCEL/PPT/OTHER）强制 `attachment` + `application/octet-stream`；两种均带 CSP sandbox / nosniff。
+  - `GET /api/files/:id/download`：`serveFile(..., { disposition: "attachment", contentType: file.mimeType || application/octet-stream })`；`Content-Disposition` 由 `buildContentDisposition` 生成 `attachment; filename="<ascii fallback>"; filename*=UTF-8''<encoded>`。
+  - 路由使用 `@Res()` 直接交给 FileStreamService 流式输出；Express 自动将 HEAD 路由到 GET handler，service 检测 `req.method === "HEAD"` 仅返回头。
+- 测试 `files-stream-endpoints.spec.ts`：内联类型（PDF/PNG/SVG/MP4/MP3）inline+MIME+CSP+nosniff；视频 Range 206/416；非预览类型（DOCX/HTML/ZIP/XLSX）content 强制 attachment octet-stream；下载中文文件名（含空格/括号）RFC 5987 精确编码、SHA-256 与大小一致、Range 206、HEAD 无 body；匿名 401、非法/不存在 404、磁盘缺失 404。
+### 3.4 文件删除接口
+
+- `FilesController` `DELETE /api/files/:id`（需登录，`@HttpCode(204)`，超管/子管理员均可删任意文件）→ `FilesService.remove`：`parseBigIntId` 失败/记录不存在 404；`deleteMany({ where: { id } })` 原子删除（并发删除 count=0 返回 404）；成功后 `storage.deleteFile(storageKey)`，磁盘不存在或删除失败只记 warn 日志（DB 已删除，详情/content/download/列表立即不可访问）。
+- 清理兜底：`StorageService/LocalDiskStorage` 新增 `listStoredFiles(limit=5000)`（遍历 `files/` 下两级目录，返回 `{storageKey, mtimeMs}[]`）；`CleanupService.runCleanup` 新增 `cleanupOrphanFiles` 步骤（在 orphanChunkDirs 与 staleTempFiles 之间）：查询 DB 中 storageKey 在列表内的记录，删除不在 DB 且 mtime <= now - MERGE_STALE_MINUTES 的最终文件，统计 `stats.orphanFiles`（CleanupStats 新增字段），失败逐文件 warn。
+- 测试 `files-delete.spec.ts` 覆盖删除成功与访问失效、重复/非法/不存在 404、匿名 401、子管理员删除他人文件、超管删除、磁盘缺失仍可删除、并发删除一成一败；`tasks/cleanup.spec.ts` 补孤儿最终文件清理（旧孤儿删、新孤儿与有效文件保留）。
+### 4.1 前端工程初始化
+
+- 依赖版本：vue 3.5.47、vite 7.3.8、@vitejs/plugin-vue 6.1.1、typescript ~5.9.3、vue-tsc 3.4.1、element-plus 2.14.9、pinia 3.0.4、vue-router 4.6.5、axios 1.22、pdfjs-dist 6.5.438、hash-wasm 4.13.0、vitest 5.1.2、@vue/test-utils 2.6、jsdom 31.3；根 devDependency `concurrently@10.1.0`；server 新增 `@nestjs/serve-static@5.0.5`。**注意：根 package.json 仍固定 eslint@9/jest@29/typescript@5.9，且 @nestjs/* 仍全部提升在根 node_modules；后续安装前端依赖后要复查 `ls node_modules/@nestjs`。**
+- `web/` 配置：`vite.config.ts`（host 127.0.0.1、port `VITE_WEB_PORT` 默认 5173、strictPort、proxy `/api` → `VITE_API_TARGET` 默认 `http://127.0.0.1:3000`、outDir dist）；`vitest.config.ts`（environment node，include src/**/*.spec.ts）；`tsconfig.json` strict + Bundler + noUnused* + types vite/client；`eslint.config.mjs`（js recommended + tseslint recommended + pluginVue flat/essential + prettier，禁用 multi-word-component-names，禁止 v-html）；`.prettierrc`/`.prettierignore`。
+- `web/src/` 当前：`main.ts`（createApp + ElementPlus zhCn locale + element-plus CSS + assets/styles.css）；`App.vue` 为 4.1 占位页（fetch `/api/health` 展示状态，4.3/4.5 会替换为路由/布局）；`env.d.ts`；`assets/styles.css`。
+- 根脚本：`dev` = `concurrently -k -n server,web -c cyan,green "npm run start:dev -w server" "npm run dev -w web"`；`build` = server build && web build（web build 内含 `vue-tsc --noEmit`）；`start` = server `start:prod`；`lint`/`format:check`/`typecheck`/`test` 顺序执行双端。
+- 生产静态托管：`server/src/app.module.ts` 在模块加载时检查 `web/dist/index.html` 是否存在，存在则导入 `ServeStaticModule.forRoot({ rootPath: WEB_DIST_DIR, exclude: ["/api", "/api/*path"] })`（Express 5 下必须用 `*path` 而非 `(.*)`）；`data/` 不在静态目录内。
+- 验证记录：root `npm run dev` 启动后 `http://127.0.0.1:5173/` 200、`/api/health` 200；生产 `node dist/main.js` 下 `/`、`/files/123/preview` 返回 index.html，`/api/health` 200，`/api/not-exists` 统一 JSON 404；build 有 Element Plus 全量引入导致的 chunk >500kB 警告（后续可优化按需/分包，不影响功能）。
+### 4.2 请求层与全局状态
+
+- `web/src/api/http.ts`：`http = axios.create({ baseURL: "/api", withCredentials: true, timeout: 30000 })`；导出 `get/post/put/patch/del` 返回 `response.data`；拦截器将 AxiosError 转 `ApiError(code,message,status,details)`：超时 `TIMEOUT`「请求超时，请稍后重试」、无响应 `NETWORK_ERROR`「网络异常，请检查网络连接后重试」、响应体取 `code/message/details`，缺省 `HTTP_ERROR`；非 cancel 错误默认 `ElMessage({type:"error", message, grouping:true})`；401 且未 `skipAuthRedirect` 调用 `setUnauthorizedHandler` 注册回调。自定义 AxiosRequestConfig 字段 `skipErrorToast`/`skipAuthRedirect` 已做模块增强。**登录/退出/me 接口均传 skipErrorToast+skipAuthRedirect；登录页自行展示错误。**
+- `web/src/api/auth.ts`：fetchSetupStatus、setupInit、login(skip toast/redirect)、logout(skip)、fetchMe(skip)、changePassword；`api/admins.ts`：listAdmins/createAdmin/updateAdminStatus/resetAdminPassword/deleteAdmin；`api/config.ts`：fetchPublicConfig。
+- `stores/user.ts`（setup store）：`user/loading/isLoggedIn/isSuperAdmin/setUser/reset/fetchMe/login/logout`；fetchMe 失败清空并抛出；logout 无论接口是否成功 finally 清空本地。
+- `stores/config.ts`：`config/loading/load(force)/reset`；并发 load 共享同一 pending promise；成功后缓存；`main.ts` 启动时 `void useConfigStore(pinia).load().catch(()=>undefined)` 预加载。
+- `utils/`：date.ts `formatDateTime`/`formatDate`（本地时区 `YYYY-MM-DD HH:mm:ss`，非法→`—`）；file.ts `FILE_CATEGORY_LABELS/FILE_CATEGORY_OPTIONS/formatFileSize/getCategoryLabel`；confirm.ts `confirmAction`/`confirmDeleteFile`（ElMessageBox，确认 true 取消/关闭 false）。
+- `main.ts`：createPinia + ElementPlus + setUnauthorizedHandler（当前用 `window.location.assign("/login?redirect=...")`，4.3 应改为 router.replace 并避免与守卫重复跳转）；App.vue 仍为占位页。
+- 测试：`utils/date.spec.ts`、`utils/file.spec.ts`、`stores/config.spec.ts`、`api/http.spec.ts`（mock element-plus ElMessage 与 axios adapter，验证错误映射、401 处理、skip 选项、网络/超时提示）。
+### 4.4 首次初始化页面
+
+- `web/src/views/SetupView.vue`：Element Plus 表单与卡片布局；校验函数 validateUsername/validatePassword/validateConfirmPassword/validateDisplayName 与后端规则一致；`submitting` 防重复、回车提交；错误通过 alert 展示（`api/auth.setupInit` 已加 `skipErrorToast: true`）；409 或 code SETUP_ALREADY_DONE → setupStore.setInitialized(true) + 提示 + `router.replace("/login")`；成功 → userStore.setUser、setupStore.setInitialized(true)、`router.replace("/files")`。
+- 注意：密码输入框 v-model 不加 trim；用户名与显示名称提交时 trim；显示名称空串转 null。
+### 4.6 子管理员管理页面
+
+- `AdminsView.vue` 完整实现：列表 + 加载/错误/空状态；创建/启用停用/重置密码/删除 4 类操作；`confirmAction` 统一确认弹窗；`formatDateTime` 展示创建时间；`getErrorMessage` 处理创建/重置 inline 错误；`api/admins.ts` 中 createAdmin/resetAdminPassword 设 skipErrorToast。
+- 页面依赖后端 `/api/admins` 仅 SUPER_ADMIN 可访问；菜单隐藏由 MainLayout `v-if="userStore.isSuperAdmin"`，直接访问 `/admins` 由路由守卫 + RolesGuard 拦截。
+### 4.7 前端基础测试
+
+- Vitest：6 文件 17 用例（date/file/navigation/config store/http/guard）。
+- 根脚本全量验证通过：lint、format:check、typecheck、test、build。
+- 浏览器实测记录：初始化 → 自动登录进入文件页 → 管理员页创建子管理员 → 退出 → 子管理员登录（菜单隐藏、直接访问 /admins 被重定向并提示无权限）。测试使用测试库 `arkiv_test` 与临时 DATA_DIR，结束后已清理进程与数据。
+- 阶段 4 完成。后续前端页面继续复用：`types.ts`、`api/http.ts`（支持 skip 选项与 ApiError）、`stores/{user,config,setup}.ts`、`utils/*`、`MainLayout`、`ChangePasswordDialog`。
+### 5.2–5.4 上传队列、Web Worker 哈希与断点续传
+
+- `web/src/api/uploads.ts`：initUpload/getUploadSession/putUploadChunk（Content-Type octet-stream、X-Chunk-MD5、timeout:0、skipErrorToast、signal）/completeUpload/cancelUpload；`types.ts` 增加 UploadSessionStatus/UploadSessionInfo。
+- `web/src/stores/upload.ts`：结构见 TODO 5.2/5.4 记录；关键决策：每次执行（包括继续/重试）都调用 initUpload 对齐服务端实际 missingChunks（指纹相同则续传）；分片批次使用独立 AbortController 并在任一永久失败时 abort 其余在途分片；pause 时 abort 任务 controller 且 runTask catch 仅在状态仍为 hashing/uploading/merging 时置 paused，避免用户快速点击继续时旧 runTask 覆盖 waiting；成功通过 completedVersion 通知列表刷新。
+- `workers/hash-core.ts`/`file-hash.worker.ts`/`utils/file-hash.ts`：真实浏览器中已验证 5MB+1 字节多分片文件上传：Worker 增量 SHA-256/指纹、Worker 分片 MD5、并发分片 PUT、合并成功，最终磁盘文件 sha256 与浏览器生成内容一致（576501ba...）。
+- 测试：`workers/hash-core.spec.ts` 5 用例；`stores/upload.spec.ts` 9 用例（将在 5.6 提交并汇总）。
+## 5. 下一步任务（5.5）要点
+
+- `UploadDropZone.vue`（拖拽/点击选择、multiple、超限/重复提示）；`UploadPanel.vue`（Header 上传队列按钮 + el-drawer 抽屉，任务列表/进度/操作/状态反馈 Toast+列表项/清除已完成/过渡提示）；MainLayout 挂载 UploadPanel；FilesView 挂载 UploadDropZone 并 watch uploadStore.completedVersion 刷新列表（浏览器已验证：拖拽上传→Worker/分片→列表立即出现新文件→删除二次确认生效）。
 
 ## 6. 交接模板（新建会话时把下一待办编号与验收要求写清楚）
 

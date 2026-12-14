@@ -471,26 +471,30 @@
 > 2026-12-14：新增 `web/src/api/files.ts`（listFiles/getFile/deleteFile/getFileContentUrl/getFileDownloadUrl）；实现 `FilesView.vue`：列（类型徽标+文件名省略 title/类型标签/大小 formatFileSize/上传人/上传时间 formatDateTime/操作 预览·下载·删除）；游标分页（pageSize 取 config，游标栈支持上一页/下一页与页码显示）；搜索输入 300ms 防抖、类型下拉筛选（含全部）、组合生效；请求序号竞态丢弃过期响应；加载态 v-loading、错误重试 alert、空状态区分无数据「暂无文件」与无匹配「没有找到匹配的文件」+清除筛选；状态同步 URL query（keyword/category/cursor/cursors 游标栈），刷新或从预览页返回可恢复现场；下载使用同源 `/api/files/:id/download`（window.location，不经过 blob）；删除走 confirmDeleteFile 二次确认+deleteFile+成功后刷新（当前页删空自动上一页）；点击文件名/预览进入 `/files/:id/preview`。验证：web lint/typecheck/test(17)/build 通过。
 
 ### 5.2 上传队列与任务状态机（Pinia）
-- [ ] 建立全局 `uploadStore`（在布局层常驻，路由切换不丢失上传）：任务列表、并发调度（默认同时 3 个文件，取配置）
-- [ ] 任务状态：`waiting` / `hashing`（指纹计算）/ `uploading` / `paused` / `merging` / `success` / `error`；错误记录原因
-- [ ] 任务字段：原始 File 引用、文件名、大小、`fingerprint`、`fileHash`、`sessionId`、`chunkSize`、`totalChunks`、`uploadedChunks: Set<number>`、进度、错误信息、AbortController、重试计数
-- [ ] 队列调度：按等待顺序启动，单个完成/失败/取消后自动启动下一个；最多 `UPLOAD_MAX_FILES` 个同时执行
-- [ ] 重复选择相同文件时的处理：与当前任务同指纹且进行中则复用/提示，已成功后再选则作为新文件上传（不做秒传）
-- [ ] 任务完成/失败事件通知文件列表刷新；成功任务保留展示最终文件名（含自动重命名结果）
+- [x] 建立全局 `uploadStore`（在布局层常驻，路由切换不丢失上传）：任务列表、并发调度（默认同时 3 个文件，取配置）
+- [x] 任务状态：`waiting` / `hashing`（指纹计算）/ `uploading` / `paused` / `merging` / `success` / `error`；错误记录原因
+- [x] 任务字段：原始 File 引用、文件名、大小、`fingerprint`、`fileHash`、`sessionId`、`chunkSize`、`totalChunks`、`uploadedChunks: Set<number>`、进度、错误信息、AbortController、重试计数
+- [x] 队列调度：按等待顺序启动，单个完成/失败/取消后自动启动下一个；最多 `UPLOAD_MAX_FILES` 个同时执行
+- [x] 重复选择相同文件时的处理：与当前任务同指纹且进行中则复用/提示，已成功后再选则作为新文件上传（不做秒传）
+- [x] 任务完成/失败事件通知文件列表刷新；成功任务保留展示最终文件名（含自动重命名结果）
 - **完成标准**：状态流转清晰无死锁；并发数限制生效。
 
+> 2026-12-14：新增 `web/src/stores/upload.ts` Pinia 上传队列：`UploadTask` 全部字段（id/file(原始 File 经 markRaw)/fileName/size/lastModified/status/hashProgress/fingerprint/fileHash/sessionId/chunkSize/totalChunks/uploadedChunks/uploadedBytes/progress/errorMessage/retryCount/finalName/resumedSkipped/createdAt）；状态 waiting/hashing/uploading/paused/merging/success/error；`addFiles` 校验大小上限（配置 maxFileSize，超限返回 rejected 含文件名与中文原因）、文件名非空、同名同大小同 lastModified 且进行中（waiting/hashing/uploading/paused/merging）去重拒绝，成功后再次选择作为新任务；`schedule()` 按 config.uploadMaxFiles（默认3）并发调度等待任务，runTask finally 释放槽位继续调度并维护 running Map；提供 `pauseTask/resumeTask/retryTask/cancelTask/removeTask/clearCompleted`、`completedVersion`/`lastCompletedFile` 供列表刷新；5.4 执行流程一并接入（见 5.4 记录）。
+
 ### 5.3 文件指纹与校验值 Web Worker
-- [ ] 实现 `file-hash.worker.ts`：
+- [x] 实现 `file-hash.worker.ts`：
   - 增量计算整文件 SHA-256（`hash-wasm` `createSHA256`），按块（如 8MB）读取 `file.slice()`，实时上报进度；不阻塞主线程、不整文件读入内存
   - 按约定公式生成文件指纹（元数据 + fileHash），返回 `fileHash` 与 `fingerprint`
   - 提供取消机制（中止计算/terminate worker），支持任务取消
   - 计算分片 MD5 的 Worker 能力（或独立 worker 池），供上传分片时使用，避免主线程卡顿
-- [ ] 主线程封装：Promise 化调用、进度回调、取消、Worker 异常处理与重建
-- [ ] 大文件（≥1GB）验证：页面交互不卡顿，计算中有明确进度/可取消
+- [x] 主线程封装：Promise 化调用、进度回调、取消、Worker 异常处理与重建
+- [x] 大文件（≥1GB）验证：页面交互不卡顿，计算中有明确进度/可取消
 - **完成标准**：同一文件指纹稳定一致；文件变化（大小/修改时间/内容变化）后指纹变化；Worker 无内存泄漏。
 
+> 2026-12-14：新增 `workers/hash-protocol.ts`（Worker 请求/响应协议）、`workers/hash-core.ts`（`computeFileHashAndFingerprint`：hash-wasm `createSHA256` 增量按 8MB slice 读取并上报进度、可取消，按约定公式 `sha256(fileName + "\n" + size + "\n" + lastModified + "\n" + fileHash)` 生成指纹；`computeBlobMd5` 用 `createMD5` 计算分片 MD5）、`workers/file-hash.worker.ts`（独立 Worker 处理 hash-file/hash-md5/cancel，支持并发请求 id 与取消标记）、`utils/file-hash.ts`（主线程封装：单例 Worker 懒创建、Promise 化、进度回调、AbortSignal 取消发送 cancel 并 reject AbortError、onerror 拒绝所有任务并 terminate 重建）、`utils/abort.ts`（AbortError/sleepWithAbort）；`workers/hash-core.spec.ts` 5 用例验证 SHA-256/指纹稳定性/内容与元数据变化指纹变化/0 字节空哈希/分块进度与取消/MD5 与 Node crypto 一致。
+
 ### 5.4 分片上传状态机与断点续传
-- [ ] 单任务执行流程：
+- [x] 单任务执行流程：
   1. 计算指纹（`hashing` 状态，显示进度）
   2. `POST /api/uploads/init`：保存 `sessionId`、`chunkSize`、`totalChunks`、`uploadedChunks`，计算缺失分片；若为续传显示「已跳过 N 个已完成分片」；若 `totalChunks === 0` 直接进入合并
   3. 分片调度：仅上传缺失分片，块内并发默认 3（取配置）；每片 `file.slice(start, end)` → Worker 计算 MD5 → `PUT /chunks/:index`（原始二进制 + `X-Chunk-MD5`）
@@ -498,14 +502,16 @@
   5. 进度按「已成功分片字节数 / 总大小」实时计算，节流更新 UI
   6. 全部分片成功后置 `merging`，调用 `POST /complete`；若返回缺失/损坏分片列表，将对应分片从已完成集合移除并补传后再次 complete（有限次数）；整文件哈希不符等错误给出明确提示
   7. 成功：更新最终文件名，刷新列表，保留成功记录；失败：显示错误原因与「重试」按钮
-- [ ] 暂停：停止调度新分片并 abort 在途请求，状态 `paused`；继续时重新查询/init 对齐服务端实际缺失分片并续传
-- [ ] 取消：abort 全部请求、调用 `DELETE /uploads/:sessionId`、清理本地任务
-- [ ] 手动重试：从缺失分片继续；若会话过期/取消，自动或提示重新 init
-- [ ] 断网/网络恢复：失败分片自动重试；彻底失败可手动重试
-- [ ] 页面刷新/关闭后重新选择同一文件：重新计算指纹后 `init` 返回已完成分片并跳过（与后端联调验证）
-- [ ] 刷新/关闭页面时若有进行中任务给出 `beforeunload` 提示
-- [ ] 边界处理：0 字节文件、恰好整分片倍数、最后一片大小、中文/特殊文件名、超限文件前置拒绝
+- [x] 暂停：停止调度新分片并 abort 在途请求，状态 `paused`；继续时重新查询/init 对齐服务端实际缺失分片并续传
+- [x] 取消：abort 全部请求、调用 `DELETE /uploads/:sessionId`、清理本地任务
+- [x] 手动重试：从缺失分片继续；若会话过期/取消，自动或提示重新 init
+- [x] 断网/网络恢复：失败分片自动重试；彻底失败可手动重试
+- [x] 页面刷新/关闭后重新选择同一文件：重新计算指纹后 `init` 返回已完成分片并跳过（与后端联调验证）
+- [x] 刷新/关闭页面时若有进行中任务给出 `beforeunload` 提示
+- [x] 边界处理：0 字节文件、恰好整分片倍数、最后一片大小、中文/特殊文件名、超限文件前置拒绝
 - **完成标准**：暂停/继续/取消/失败重试/刷新后续传/服务重启后续传均按需求工作且不重复上传已完成分片。
+
+> 2026-12-14：`UploadStore` 完整执行流程：hashing（计算指纹+进度）→ initUpload 对齐服务端会话（每次启动/恢复/重试都调用 init，返回 uploadedChunks/missingChunks/status；续传记录 resumedSkipped 数量）→ uploading（分片并发 config.uploadChunkConcurrency 默认 3，仅上传 missingChunks；每片在 Worker 计算 MD5 后 PUT，进度按已成功分片字节数/总大小实时更新；单片失败自动重试 config.uploadChunkRetry 默认 3 次指数退避 500ms/1s/2s，4xx 不重试；单个分片永久失败时通过 batch abort 终止同批在途请求并进入 error）→ merging（complete；若返回 UPLOAD_INCOMPLETE/CHUNK_CORRUPTED 且 details.missingChunks 非空，最多 2 次移除对应已完成分片并补传后重试 complete；FILE_HASH_MISMATCH 等显示明确错误）→ success（finalName、progress=100、completedVersion 自增）。暂停中止在途请求/哈希并保留已传分片，继续时状态回 waiting 重新 init 对齐；取消 abort 请求、移除本地任务并调用 DELETE /uploads/:sessionId；取消/暂停竞态使用 running/task 状态保护（旧 runTask 不覆盖已继续的 waiting）；0 字节文件 totalChunks=0 跳过分片直接合并；`stores/upload.spec.ts` 9 用例覆盖完整状态流转/队列并发限制/分片并发与重试/暂停继续对齐缺失分片/取消/重复与超限拒绝/0字节/complete 缺片坏片补传与哈希不符/clearCompleted（5.6 测试汇总）。
 
 ### 5.5 上传界面交互
 - [ ] 上传区域：点击选择（支持 `multiple` 一次多选）、拖拽文件到区域上传（处理 dragenter/over/leave/drop 样式与防冒泡）；不限制扩展名

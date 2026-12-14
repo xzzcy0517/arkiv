@@ -62,6 +62,22 @@ export interface UploadChunkResult {
   checksum: string;
 }
 
+export type UploadSessionStatus =
+  'ACTIVE' | 'MERGING' | 'COMPLETED' | 'CANCELED' | 'EXPIRED' | 'FAILED';
+
+export interface UploadSessionInfo {
+  sessionId: string;
+  status: UploadSessionStatus;
+  originalName: string;
+  totalSize: number;
+  chunkSize: number;
+  totalChunks: number;
+  fileHash: string;
+  uploadedChunks: number[];
+  missingChunks: number[];
+  expiresAt: string;
+}
+
 export interface ApiErrorBody {
   code: string;
   message: string;
