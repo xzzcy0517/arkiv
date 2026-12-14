@@ -12,7 +12,7 @@ export function listAdmins(): Promise<{ items: AdminUserItem[] }> {
 }
 
 export function createAdmin(payload: CreateAdminPayload): Promise<AdminUserItem> {
-  return post<AdminUserItem>('/admins', payload);
+  return post<AdminUserItem>('/admins', payload, { skipErrorToast: true });
 }
 
 export function updateAdminStatus(id: string, status: UserStatus): Promise<AdminUserItem> {
@@ -20,9 +20,11 @@ export function updateAdminStatus(id: string, status: UserStatus): Promise<Admin
 }
 
 export function resetAdminPassword(id: string, password: string): Promise<{ success: boolean }> {
-  return post<{ success: boolean }>(`/admins/${encodeURIComponent(id)}/reset-password`, {
-    password,
-  });
+  return post<{ success: boolean }>(
+    `/admins/${encodeURIComponent(id)}/reset-password`,
+    { password },
+    { skipErrorToast: true },
+  );
 }
 
 export function deleteAdmin(id: string): Promise<void> {
