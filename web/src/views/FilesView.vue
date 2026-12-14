@@ -2,13 +2,14 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRouter, LocationQueryRaw } from 'vue-router';
 import { ElMessage } from 'element-plus';
-import { deleteFile, getFileDownloadUrl, listFiles } from '../api/files';
+import { deleteFile, listFiles } from '../api/files';
 import { getErrorMessage } from '../api/http';
 import { useConfigStore } from '../stores/config';
 import { useUploadStore } from '../stores/upload';
 import type { FileCategory, FileItem } from '../types';
 import UploadDropZone from '../components/UploadDropZone.vue';
 import { confirmDeleteFile } from '../utils/confirm';
+import { downloadFile } from '../utils/download';
 import { formatDateTime } from '../utils/date';
 import {
   FILE_CATEGORY_BADGES,
@@ -129,7 +130,7 @@ function clearFilters(): void {
 }
 
 function handleDownload(item: FileItem): void {
-  window.location.assign(getFileDownloadUrl(item.id));
+  downloadFile(item.id);
 }
 
 async function handleDelete(item: FileItem): Promise<void> {
