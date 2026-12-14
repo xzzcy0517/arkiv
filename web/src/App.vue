@@ -3,7 +3,7 @@
 </template>
 
 <style>
-.placeholder-view {
+.state-view {
   display: flex;
   min-height: 60vh;
   flex-direction: column;

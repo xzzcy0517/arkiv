@@ -605,7 +605,7 @@
 - [x] 依赖审计（`npm audit`）与无高危问题/记录说明
 - **完成标准**：逐项核对通过，形成自查结论。
 
-> 2026-12-14 安全自查结论：① 接口鉴权：路由审计确认仅 `/api`、`/api/health`、`/api/config/public`、`/api/setup/*`、`POST /api/auth/login`、`POST /api/auth/logout` 标 `@Public()`，其余全局 SessionAuthGuard + `/api/admins` 类级 `@Roles("SUPER_ADMIN")`；上传/文件接口归属校验非本人 404（测试覆盖）。② 上传会话状态/参数/Content-Length/索引/MD5/文件哈希全部服务端校验；存储 key 由 storage-path 严格校验 UUID/index/根目录内并拒绝跨越；用户文件名仅用于展示/下载头。③ 原始文件名校验禁止 `/ \`、控制字符与 `..`；Content-Disposition 使用 ASCII 回退 + RFC 5987 编码并剔除控制字符防 CRLF；前端全站无 `v-html`/`innerHTML`（ESLint 禁 `vue/no-v-html`，grep 无匹配），Vue 默认转义；文件响应统一 CSP `sandbox; default-src 'none'; style-src 'unsafe-inline'` + nosniff，非预览类型 /content 强制 attachment + octet-stream。④ argon2id 哈希；pino 自定义序列化不记录 body/Cookie/Authorization，redact 覆盖 password/oldPassword/newPassword/initialPassword/token/tokenHash/cookie 并有 logging.spec 捕获测试；错误响应不返回密码/哈希/令牌；Cookie 安全属性单测（httpOnly/SameSite=Lax/path、COOKIE_SECURE=true 带 Secure）。⑤ 数据库访问全部 Prisma 参数化/Prisma.sql，搜索 LIKE 使用 `ESCAPE '!'` 转义 `! % _ \` 并有测试；生产代码无 `$queryRawUnsafe`（仅测试工具常量）。⑥ 初始化通过 setup_state 行锁 + 5 并发测试；停用/删除/改密/重置后会话立即失效均有测试。⑦ 静态托管仅映射 `web/dist` 且排除 `/api`，`data/` 不在静态目录；git ls-files 确认 `.env`/`data/`/构建产物未跟踪（仅 `.env.example`）。⑧ `npm audit --omit=dev` 报告 4 个 high，均来自 Prisma 6.19.3 CLI 的 @prisma/config 传递依赖 deepmerge-ts@7.1.5 与 effect@3.21.0（devOptional，仅 migrate/generate CLI 使用；服务运行时的 @prisma/client 查询引擎不加载 @prisma/config）；修复需升级 Prisma 7 大版本，记录风险接受并在升级时跟进；`npm audit` 全量另含 dev 工具链 glob/minimatch 等 moderate 项（ESLint/Jest/测试工具，不进入运行时）。无其它高危问题。验证：server 175 用例 + web 40 用例通过。
+> 2026-12-14 安全自查结论：① 接口鉴权：路由审计确认仅 `/api`、`/api/health`、`/api/config/public`、`/api/setup/*`、`POST /api/auth/login`、`POST /api/auth/logout` 标 `@Public()`，其余全局 SessionAuthGuard + `/api/admins` 类级 `@Roles("SUPER_ADMIN")`；上传/文件接口归属校验非本人 404（测试覆盖）。② 上传会话状态/参数/Content-Length/索引/MD5/文件哈希全部服务端校验；存储 key 由 storage-path 严格校验 UUID/index/根目录内并拒绝跨越；用户文件名仅用于展示/下载头。③ 原始文件名校验禁止 `/ \`、控制字符与 `..`；Content-Disposition 使用 ASCII 回退 + RFC 5987 编码并剔除控制字符防 CRLF；前端全站无 `v-html`/`innerHTML`（ESLint 禁 `vue/no-v-html`，grep 无匹配），Vue 默认转义；文件响应统一 CSP `sandbox; default-src 'none'; style-src 'unsafe-inline'` + nosniff，非预览类型 /content 强制 attachment + octet-stream。④ argon2id 哈希；pino 自定义序列化不记录 body/Cookie/Authorization，redact 覆盖 password/oldPassword/newPassword/initialPassword/token/tokenHash/cookie 并有 logging.spec 捕获测试；错误响应不返回密码/哈希/令牌；Cookie 安全属性单测（httpOnly/SameSite=Lax/path、COOKIE_SECURE=true 带 Secure）。⑤ 数据库访问全部 Prisma 参数化/Prisma.sql，搜索 LIKE 使用 `ESCAPE '!'` 转义 `! % _ \` 并有测试；生产代码无 `$queryRawUnsafe`（仅测试工具常量）。⑥ 初始化通过 setup_state 行锁 + 5 并发测试；停用/删除/改密/重置后会话立即失效均有测试。⑦ 静态托管仅映射 `web/dist` 且排除 `/api`，`data/` 不在静态目录；git ls-files 确认 `.env`/`data/`/构建产物未跟踪（仅 `.env.example`）。⑧ `npm audit --omit=dev` 报告 4 个 high，均来自 Prisma 6.19.3 CLI 的 @prisma/config 传递依赖 deepmerge-ts@7.1.5 与 effect@3.21.0（devOptional，仅 migrate/generate CLI 使用；服务运行时的 @prisma/client 查询引擎不加载 @prisma/config）；修复需升级 Prisma 7 大版本，记录风险接受并在升级时跟进；`npm audit` 全量另含 dev 工具链 glob/minimatch 等 moderate 项（ESLint/Jest/测试工具，不进入运行时）。无其它高危问题。验证：server 176 用例 + web 40 用例通过。
 
 ### 7.2 性能与稳定性验证
 - [x] 大文件上传（≥1GB，可加测 5GB）：分片并发上传/合并/下载过程中服务端内存平稳（不随文件大小线性增长）
@@ -619,35 +619,41 @@
 > 2026-12-14 实测记录（测试库 arkiv_test + 独立临时 DATA_DIR，构建产物 node dist/main.js）：① 1GB（1,073,741,824 字节，205 片 = 204×5MB + 4MB）文件经 HTTP 分片并发 3 路流式上传耗时 2.535s，流式合并耗时 2.088s，整文件流式下载耗时 0.683s；服务端 RSS 基线 115.6MB，上传峰值 222.3MB，合并峰值 223.9MB，下载峰值 225.1MB，阶段结束 RSS 222.3→223.9→225.1MB，未随文件大小线性增长（流式 pipeline/逐片读取生效）。下载 1,073,741,824 字节 sha256 与原文件 5ac3aa07...75c6f7 完全一致；Range `bytes=-1024` 与中段 1024 字节均 206 且内容逐字节一致。上传期间并发查询 `/api/files` P95=22.4ms（7 次采样），并发登录（argon2id 校验）13.5–18ms，大文件上传不明显阻塞列表/登录。② 10,000 条文件数据 EXPLAIN 使用 `files_uploaded_at_id_idx` / `files_category_uploaded_at_id_idx`，40 次 API 请求 P95：默认 3.5ms、分类 2.9ms、关键字 2.7ms、组合 5.2ms、游标 3.1ms、pageSize=100 3.5ms（3.1 实测）。③ 稳定性：中途断开清理重传（uploads-security）、服务重启续传（uploads-restart）、过期/孤儿清理（tasks/cleanup、cleanup-cron）、优雅退出 SIGTERM 停止接收并断开 Prisma/退出（0.5 实测 + 本次 perf 服务 kill -TERM 后进程退出）均有自动化/实测证据。④ DB 连接池默认 DB_POOL_SIZE=10 注入 Prisma connection_limit，pool_timeout=10s；事务仅短事务（setup 初始化行锁、上传分片/合并状态行锁、同名去重事务），大文件处理在事务外流式进行。结论：满足性能与稳定性目标。
 
 ### 7.3 对照需求第 5 章逐条验收
-- [ ] 验收 1：首次初始化 → 登录 → 退出需重登 → 未登录无法访问列表/预览/下载
-- [ ] 验收 2：创建子管理员、登录、改密、停用不可登、重置密码可登、删除账号后其文件仍在列表且上传人保留
-- [ ] 验收 3：单个/批量/拖拽上传，进度/暂停继续/失败重试，同名自动重命名，超限提示
-- [ ] 验收 4：大文件（≥1GB）分片上传合并成功，内容/大小一致，并发分片可用，内存平稳
-- [ ] 验收 5：暂停继续只传剩余分片；断网/刷新/关闭重开浏览器重选同一文件续传；重启服务后续传；完成后/取消后过期清理生效
-- [ ] 验收 6：列表分页倒序、搜索、类型筛选、展示信息准确
-- [ ] 验收 7：PDF/图片/视频预览（视频拖动 Range）、音频播放、Office/压缩包信息+下载、无法预览提示
-- [ ] 验收 8：下载原文件，中文名/内容/大小一致，大文件流式
-- [ ] 验收 9：删除二次确认；删除后列表/搜索消失、原预览/下载地址失效、磁盘清理
-- [ ] 验收 10：重启服务后账号/文件/元数据保留；MySQL 8 + 迁移脚本建表
-- [ ] 验收 11：README 按文档可完成 MySQL 准备、迁移、启动、访问
+- [x] 验收 1：首次初始化 → 登录 → 退出需重登 → 未登录无法访问列表/预览/下载
+- [x] 验收 2：创建子管理员、登录、改密、停用不可登、重置密码可登、删除账号后其文件仍在列表且上传人保留
+- [x] 验收 3：单个/批量/拖拽上传，进度/暂停继续/失败重试，同名自动重命名，超限提示
+- [x] 验收 4：大文件（≥1GB）分片上传合并成功，内容/大小一致，并发分片可用，内存平稳
+- [x] 验收 5：暂停继续只传剩余分片；断网/刷新/关闭重开浏览器重选同一文件续传；重启服务后续传；完成后/取消后过期清理生效
+- [x] 验收 6：列表分页倒序、搜索、类型筛选、展示信息准确
+- [x] 验收 7：PDF/图片/视频预览（视频拖动 Range）、音频播放、Office/压缩包信息+下载、无法预览提示
+- [x] 验收 8：下载原文件，中文名/内容/大小一致，大文件流式
+- [x] 验收 9：删除二次确认；删除后列表/搜索消失、原预览/下载地址失效、磁盘清理
+- [x] 验收 10：重启服务后账号/文件/元数据保留；MySQL 8 + 迁移脚本建表
+- [x] 验收 11：README 按文档可完成 MySQL 准备、迁移、启动、访问
 - **完成标准**：11 条全部勾选通过。
 
+> 2026-12-14 验收记录（在干净主库 `arkiv` 上按生产构建 `npm run build && npm run start` 单端口实测，验收后已重置主库与 data/ 为空，便于用户从初始化开始验收）：① 生产浏览器访问 `/` → 未初始化重定向 `/setup` → 表单创建超管自动登录进入 `/files`；退出/登录流程在 4.7 浏览器实测通过；未登录访问 `/api/files` 与 `/api/files/1/content` 均 401（验收脚本断言）。② API 脚本实测创建子管理员→登录→改密（原密码失效、另一会话失效、新密码可登）→停用后无法登录且会话立即失效→启用→重置密码（旧密码失效新密码可登）→删除子管理员；删除前子管理员上传的文件在列表中保留，`uploaderUsername` 保留、`uploaderId` 置空。③ 生产浏览器拖拽 5MB+1 字节多分片文件上传成功（Web Worker 在构建产物下工作）并立即出现在列表；单/批量/拖拽选择、暂停/继续、失败重试、超限拒绝、去重由 upload.spec 9 用例覆盖；同名自动重命名 API 实测 `同名验收.txt` / `同名验收(1).txt`。④ 1GB 文件分片上传/合并/下载实测见 7.2：sha256 一致、RSS 峰值 225MB 平稳。⑤ 断点续传/暂停继续/刷新重选/重启续传/取消/过期清理/定时清理均通过自动化测试（upload.spec、uploads-init/chunks/session/restart、tasks/cleanup、cleanup-cron）。⑥ 列表分页倒序、搜索、类型筛选与组合由 API 验收脚本断言通过（分页无重复无遗漏、关键词「同名验收」2 条、category=PDF 正确），10k 性能测试见 3.1/7.2。⑦ 生产构建浏览器验证：PDF 渲染 canvas（1800×1200）、PNG/SVG 图片加载、WAV 音频 readyState=4 duration=1s、MP4 视频 readyState=4 320×240 duration=2s、DOCX 展示不支持卡片；视频 `Range: bytes=0-99` 返回 206 且 Content-Range 正确。⑧ 下载验收：中文文件名 RFC 5987 头正确、内容与 Content-Length 一致、Range 206 内容正确；2MB 与 1GB 流式下载测试通过。⑨ 列表与预览页删除均弹二次确认（含文件名与不可恢复提示）；API 验收删除后详情/content/download 均 404、搜索结果消失、磁盘文件已移除。⑩ 生产服务 kill -TERM 后重启：setup 状态仍为已初始化，管理员登录成功、文件列表 9 条保留、详情与 PDF 下载 200；MySQL 8 迁移表 `_prisma_migrations` 2 条记录。⑪ 按 README 步骤完成 MySQL 准备/检查、配置、安装、`npm run db:migrate`、构建、启动、访问与首次初始化。11 条全部通过。
+
 ### 7.4 README 与运行文档
-- [ ] 环境要求：Node.js ≥ 20、本机 MySQL 8.0（不使用 Docker）
-- [ ] 快速开始步骤：启动本机 MySQL 服务 → 创建数据库 `arkiv` 与应用账号 → 复制 `.env.example` 为 `.env` 并填写连接信息 → 安装依赖 → 一条命令迁移 → 一条命令启动（开发/生产分别说明）
-- [ ] 环境变量表（名称、说明、默认值）
-- [ ] 数据目录说明（files/chunks/tmp、备份注意、不要静态暴露）
-- [ ] 首次启动初始化超级管理员流程说明
-- [ ] 测试/代码检查/构建命令
-- [ ] 常见问题（端口冲突、MySQL 连接失败、未执行迁移、数据目录权限）
+- [x] 环境要求：Node.js ≥ 20、本机 MySQL 8.0（不使用 Docker）
+- [x] 快速开始步骤：启动本机 MySQL 服务 → 创建数据库 `arkiv` 与应用账号 → 复制 `.env.example` 为 `.env` 并填写连接信息 → 安装依赖 → 一条命令迁移 → 一条命令启动（开发/生产分别说明）
+- [x] 环境变量表（名称、说明、默认值）
+- [x] 数据目录说明（files/chunks/tmp、备份注意、不要静态暴露）
+- [x] 首次启动初始化超级管理员流程说明
+- [x] 测试/代码检查/构建命令
+- [x] 常见问题（端口冲突、MySQL 连接失败、未执行迁移、数据目录权限）
 - **完成标准**：按 README 从零可跑通全部流程。
 
+> 2026-12-14：重写 `README.md` 与更新 `.env.example`：包含环境要求（Node ≥20 LTS、本机 MySQL 8.0 不用 Docker）、快速开始（启动 MySQL → `scripts/init-mysql.sql` 创建 arkiv/arkiv_test 与账号 → 复制 `.env.example` 为 `.env` → 连通检查 → `npm install` → `npm run db:migrate` → `npm run dev` 或 `npm run build && npm run start` → 首次初始化超管）、完整环境变量表（17 项含默认值与说明）、数据目录说明（files/chunks/tmp、备份注意、不静态暴露）、首次初始化流程、测试/代码检查/构建/数据库命令（含测试库 arkiv_test 与 globalSetup 说明）、常见问题（端口冲突、MySQL 连接失败、未迁移、目录权限、测试库缺失、代理、401/Cookie Secure、大文件配置）、项目结构、Git 说明与文档索引。已按 README 流程在本地实际验证。
+
 ### 7.5 收尾检查
-- [ ] `.gitignore` 确认未提交 `.env`、`data/`、构建产物、测试文件
-- [ ] 全量 `lint`、`test`、`build` 通过
-- [ ] 代码中无 TODO 占位实现与调试日志；错误信息为中文且清晰
-- [ ] 按模块提交代码，提交信息简短精要（如 `feat: 上传会话与分片接口`、`feat: 断点续传上传面板`）
+- [x] `.gitignore` 确认未提交 `.env`、`data/`、构建产物、测试文件
+- [x] 全量 `lint`、`test`、`build` 通过
+- [x] 代码中无 TODO 占位实现与调试日志；错误信息为中文且清晰
+- [x] 按模块提交代码，提交信息简短精要（如 `feat: 上传会话与分片接口`、`feat: 断点续传上传面板`）
 - **完成标准**：仓库干净、构建测试通过、可直接本地演示。
+
+> 2026-12-14：收尾自查：`.gitignore` 覆盖 `.env`、`data/`、`dist/`、`node_modules/`、coverage/日志/tsbuildinfo；`git ls-files` 确认未跟踪 `.env`/`data/`/构建产物（仅 `.env.example`）；`git check-ignore` 验证 `.env`、`data`、`server/dist`、`web/dist`、`node_modules` 均被忽略。全量 `npm run lint`、`format:check`、`typecheck`、`test`（server Jest + web Vitest）、`build` 通过；代码源码无 TODO/FIXME/调试 `console.*`/占位页面，错误信息中文且统一错误体。按模块完成提交并推送至 origin/main；主库 `arkiv` 与 `data/` 已重置为空（保留迁移表与 setup_state 行），`npm run start` 或 `npm run dev` 后首次访问即进入 `/setup` 初始化页，可直接验收。
 
 ---
 
