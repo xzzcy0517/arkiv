@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { APP_FILTER, APP_GUARD, APP_PIPE } from '@nestjs/core';
+import { AdminsModule } from './admins/admins.module';
 import { AppController } from './app.controller';
 import { AuthModule } from './auth/auth.module';
 import { RolesGuard } from './auth/roles.guard';
@@ -18,6 +19,7 @@ import { StorageModule } from './storage/storage.module';
   imports: [
     AppConfigModule,
     AuthModule,
+    AdminsModule,
     LoggingModule,
     PrismaModule,
     StorageModule,

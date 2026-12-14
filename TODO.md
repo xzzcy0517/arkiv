@@ -171,13 +171,15 @@
 > 2026-12-14：新增 `AuthController`（`POST /api/auth/login` 200 + Cookie、`POST /api/auth/logout` 204 幂等且标 `@Public()` 手动删会话清 Cookie、`GET /api/auth/me`、`PUT /api/auth/password`）与 `AuthService`、`LoginDto`/`ChangePasswordDto`、`@CurrentUser()` 装饰器。登录对不存在/停用/密码错统一 401 `INVALID_CREDENTIALS`（不存在用户执行占位哈希校验）；原密码错误返回 400 `VALIDATION_ERROR`（details oldPassword）避免前端 401 拦截器误跳登录；改密事务更新哈希并删除该用户其他会话（保留当前 sessionId）。验证：16 套件 73 用例通过（统一错误、大小写不敏感/trim 登录、Cookie/SHA-256、/me、退出幂等、改密其他端失效当前端可用、新旧密码登录、中文校验），lint/format/typecheck/build 通过。
 
 ### 1.5 子管理员账号管理接口（仅超级管理员）
-- [ ] `GET /api/admins`：列出子管理员（用户名、显示名称、状态、创建时间），按创建时间倒序；不返回密码哈希
-- [ ] `POST /api/admins`：创建子管理员（用户名唯一、初始密码、可选显示名称）；用户名重复返回 409；角色固定 `SUB_ADMIN`
-- [ ] `PATCH /api/admins/:id/status`：启用/停用；目标只能是子管理员（不可操作超级管理员）；停用时删除该用户全部登录会话；档案不受影响
-- [ ] `POST /api/admins/:id/reset-password`：设置新密码并删除该用户全部登录会话
-- [ ] `DELETE /api/admins/:id`：删除子管理员（仅子管理员，禁止删除超级管理员）；删除时级联清除其登录会话，`files.uploader_id` 置空但 `uploader_username` 快照保留；历史文件不变
-- [ ] 所有接口校验角色，子管理员访问返回 403；不存在的 ID 返回 404
+- [x] `GET /api/admins`：列出子管理员（用户名、显示名称、状态、创建时间），按创建时间倒序；不返回密码哈希
+- [x] `POST /api/admins`：创建子管理员（用户名唯一、初始密码、可选显示名称）；用户名重复返回 409；角色固定 `SUB_ADMIN`
+- [x] `PATCH /api/admins/:id/status`：启用/停用；目标只能是子管理员（不可操作超级管理员）；停用时删除该用户全部登录会话；档案不受影响
+- [x] `POST /api/admins/:id/reset-password`：设置新密码并删除该用户全部登录会话
+- [x] `DELETE /api/admins/:id`：删除子管理员（仅子管理员，禁止删除超级管理员）；删除时级联清除其登录会话，`files.uploader_id` 置空但 `uploader_username` 快照保留；历史文件不变
+- [x] 所有接口校验角色，子管理员访问返回 403；不存在的 ID 返回 404
 - **完成标准**：覆盖启用/停用/重置密码/删除全流程；删除账号后其上传文件仍可列出且上传人显示原用户名。
+
+> 2026-12-14：新增 `AdminsModule`（`AdminsController` 类级 `@Roles('SUPER_ADMIN')` + `AdminsService` + DTO）：`GET /api/admins` 返回 `{ items: [{ id(string), username, displayName, status, createdAt(ISO) }] }`（仅 SUB_ADMIN，按 createdAt DESC, id DESC，显式 select 不含 passwordHash）；`POST /api/admins` 201（角色固定 SUB_ADMIN/ACTIVE，重复用户名大小写不敏感 409 `CONFLICT`「用户名已存在」）；`PATCH /api/admins/:id/status`（仅子管理员，停用事务内删除全部会话）；`POST /api/admins/:id/reset-password` 200（更新哈希+删除全部会话）；`DELETE /api/admins/:id` 204（仅子管理员；会话级联删除，files.uploader_id SET NULL、uploader_username 快照保留）；操作超管 403、不存在/非法 ID 404。验证：17 套件 79 用例通过（覆盖 401/403、创建/列表倒序/重名 409、启停与旧 Cookie 失效、重置密码、删除保留文件快照、超管保护与 404），lint/format/typecheck/build 通过。
 
 ### 1.6 认证与账号测试
 - [ ] 集成测试（真实 MySQL 测试库或独立 schema）：初始化只成功一次（含并发）、登录/退出/me、错误密码统一提示、停用后无法登录、改密后其他会话失效、重置密码后旧会话失效、删除子管理员保留文件、子管理员无法管理账号

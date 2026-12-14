@@ -1,17 +1,18 @@
 # arkiv 开发交接文档
 
 > 本文件是跨会话交接的唯一入口，用于避免长上下文幻觉。**每完成一个功能点（TODO 编号项）必须更新本文件**，并保证与代码、TODO 一致。
-> 最后更新：2026-12-14 ｜ 最近完成：1.4 ｜ 下一待办：1.5
+> 最后更新：2026-12-14 ｜ 最近完成：1.5 ｜ 下一待办：1.6
 
 ## 1. 当前进度
 
 - 当前阶段：阶段 0（工程初始化与基础设施）
-- 下一待办：**1.5 子管理员账号管理接口（仅超级管理员）**
+- 下一待办：**1.6 认证与账号测试**
 - 已完成功能点与提交记录（最新在上）：
 
 | 任务 | 提交 | 验证方式 |
 | --- | --- | --- |
-| 1.4 登录/退出/me/修改密码 | 见本提交 | 73 测试（统一登录错误/Cookie/退出幂等/改密多会话） |
+| 1.5 子管理员账号管理 | 见本提交 | 79 测试（401/403、CRUD、启停、重置密码、删除保留文件） |
+| 1.4 登录/退出/me/修改密码 | `acce027` | 73 测试（统一登录错误/Cookie/退出幂等/改密多会话） |
 | 1.3 登录会话与鉴权守卫 | `a5a04ca` | 67 测试（401/403/角色/过期/停用删除失效/会话清理） |
 | 1.2 首次初始化接口 | `44a17c4` | 60 测试（含 5 并发初始化、Cookie/会话、测试库集成）+ build |
 | 1.1 密码哈希与输入规则 | `30c5e55` | 55 测试（argon2id/密码与用户名规则/DTO 中文提示） |
@@ -184,16 +185,22 @@
 - `AuthService.login`：用户名 `normalizeUsername` + `findUnique`（MySQL 大小写不敏感）；用户不存在调用 `verifyPasswordOrDummy(password, null)` 后抛 401 `INVALID_CREDENTIALS`「用户名或密码错误」；用户停用/密码错同样统一 401（停用仍执行 verify 保持耗时）；登录前顺手删除该用户过期会话。
 - `AuthService.changePassword`：原密码错误返回 **400 `VALIDATION_ERROR`「原密码不正确」details `[{field:"oldPassword"}]`**（不可返回 401，否则前端 401 拦截器会误判登录过期跳转登录页）；新密码 argon2id 哈希后用 `$transaction([user.update, authSession.deleteMany({ userId, id: { not: currentSessionId } })])` 原子提交，保留当前会话。
 - 测试：`auth.spec.ts` 覆盖统一登录失败、大小写不敏感与 trim、密码不 trim、Cookie 属性/SHA-256、/me、退出幂等与 Cookie 清除、改密原密码错误/新密码规则/成功（其他端 401、当前端 200、旧密码 401、新密码 200）、参数中文校验。
-## 5. 下一步任务（1.5）要点
+### 1.5 子管理员账号管理接口（仅超级管理员）
 
-- 仅超级管理员可访问：`@Roles('SUPER_ADMIN')` 加在 AdminController 类或方法上（全局 RolesGuard 已就绪）。
-- `GET /api/admins`：列出子管理员（username、displayName、status、createdAt ISO），按 created_at 倒序；不返回密码哈希；建议返回 `{ items: [...] }` 或数组？需与前端 4.6 对齐；建议 `{ items: PublicAdminUser[] }` 或直接数组；保持文档一致。字段 id 字符串。
-- `POST /api/admins`：创建子管理员（username、password 初始密码、可选 displayName）；用户名重复返回 409（注意大小写不敏感唯一，Prisma P2002 捕获返回 `CONFLICT` 或 `ADMIN_USERNAME_TAKEN`？统一用 409 `{ code: 'CONFLICT', message: '用户名已存在' }` 或确认 TODO 文案；TODO 只说 409）；角色固定 SUB_ADMIN、状态 ACTIVE；返回创建的用户（不含 passwordHash）。
-- `PATCH /api/admins/:id/status`：body `{ status: 'ACTIVE' | 'DISABLED' }`；目标只能是子管理员（若 id 是超管或不存在？超管不可操作应返回 403/400；不存在 404）；停用时 `deleteAllSessions(userId)`；档案/文件不受影响。
-- `POST /api/admins/:id/reset-password`：body `{ password }`（规则同密码）；更新哈希并删除该用户全部会话；目标仅子管理员；返回成功。
-- `DELETE /api/admins/:id`：仅子管理员；禁止删除超管；删除账号（auth_sessions 级联删除；files.uploader_id SET NULL 保留 uploader_username 快照）；历史文件不变；返回 204 或成功体。
-- 不存在 ID 返回 404；非数字/非法 ID 返回 404 或 400（统一处理）；超管访问任意子管理员操作允许；子管理员访问所有 /admins 接口 403。
-- 测试：集成测试使用测试库：创建/重复 409/列表倒序/启用停用（停用后旧 Cookie 失效、无法登录、重新启用可登录）/重置密码（旧会话失效、新密码可登录）/删除（文件保留 uploader_username、uploader_id null）/禁止操作超管/子管理员 403/404。
+- 文件：`server/src/admins/{admins.module.ts, admins.controller.ts, admins.service.ts, admins.dto.ts, admins.spec.ts}`；AppModule 导入 `AdminsModule`。
+- 权限：`AdminsController` 类级 `@Roles('SUPER_ADMIN')`；全局 SessionAuthGuard + RolesGuard 生效：未登录 401、子管理员 403 `FORBIDDEN`。
+- 响应形状：`AdminUserItem = { id: string, username, displayName, status, createdAt: ISO 8601 }`；列表 `GET /api/admins` 返回 `{ items }`，仅 SUB_ADMIN，`orderBy [{createdAt: desc}, {id: desc}]`，Prisma 显式 `select` 不含 passwordHash。
+- `POST /api/admins`（201）：`CreateAdminDto`（1.1 用户名/密码/显示名称校验），固定 SUB_ADMIN/ACTIVE；Prisma P2002 捕获 → 409 `{ code: "CONFLICT", message: "用户名已存在", details? }`（用户名大小写不敏感由数据库排序规则保证）。
+- `PATCH /api/admins/:id/status`：`UpdateAdminStatusDto` status 只能 ACTIVE/DISABLED；`findSubAdmin` 找不到 404，目标为 SUPER_ADMIN 返回 403 `FORBIDDEN`；禁用时事务更新状态 + 删除该用户全部 auth_sessions。
+- `POST /api/admins/:id/reset-password`（200 `{ success: true }`）：`ResetAdminPasswordDto` password 使用 `@IsValidPassword()`；事务更新 passwordHash + 删除该用户全部会话。
+- `DELETE /api/admins/:id`（204）：仅子管理员，禁止删除超管；删除后 auth_sessions 级联清除，`files.uploader_id` 由外键 SET NULL、`uploader_username` 快照保留。
+- `parseAdminId`：非法/不存在 ID 统一 404「管理员不存在」。
+- 测试：`admins.spec.ts` 使用真实测试库与 HTTP 集成，覆盖权限矩阵、列表倒序/字段、重名 409、启停与旧 Cookie 失效/重登、重置密码、删除保留文件与快照、超管保护与 404。
+## 5. 下一步任务（1.6）要点
+
+- 1.2–1.5 已提供所需集成测试（真实 MySQL 测试库 `arkiv_test`、Jest globalSetup 迁移、maxWorkers 1）：初始化唯一性含 5 并发、登录/退出/me、统一错误、停用不可登录、改密其他会话失效、重置密码旧会话失效、删除子管理员保留文件、子管理员无法管理账号。
+- 1.6 补充：日志输出无密码/令牌明文的自动化验证（对 `buildPinoHttpOptions` 脱敏路径与 req 序列化器单测），在完成记录中汇总用例清单。
+
 ## 6. 交接模板（新建会话时把下一待办编号与验收要求写清楚）
 
 > 请先阅读 `AGENTS.md`、`TODO.md` 中「0.x」、`docs/HANDOFF.md`，然后按其中「每次新会话的固定流程」完成 **0.x**：实现、测试、更新 `TODO.md` 与 `docs/HANDOFF.md`、提交并推送。
