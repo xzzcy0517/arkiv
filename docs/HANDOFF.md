@@ -1,17 +1,18 @@
 # arkiv 开发交接文档
 
 > 本文件是跨会话交接的唯一入口，用于避免长上下文幻觉。**每完成一个功能点（TODO 编号项）必须更新本文件**，并保证与代码、TODO 一致。
-> 最后更新：2026-12-14 ｜ 最近完成：1.3 ｜ 下一待办：1.4
+> 最后更新：2026-12-14 ｜ 最近完成：1.4 ｜ 下一待办：1.5
 
 ## 1. 当前进度
 
 - 当前阶段：阶段 0（工程初始化与基础设施）
-- 下一待办：**1.4 登录 / 退出 / 当前用户 / 修改本人密码接口**
+- 下一待办：**1.5 子管理员账号管理接口（仅超级管理员）**
 - 已完成功能点与提交记录（最新在上）：
 
 | 任务 | 提交 | 验证方式 |
 | --- | --- | --- |
-| 1.3 登录会话与鉴权守卫 | 见本提交 | 67 测试（401/403/角色/过期/停用删除失效/会话清理） |
+| 1.4 登录/退出/me/修改密码 | 见本提交 | 73 测试（统一登录错误/Cookie/退出幂等/改密多会话） |
+| 1.3 登录会话与鉴权守卫 | `a5a04ca` | 67 测试（401/403/角色/过期/停用删除失效/会话清理） |
 | 1.2 首次初始化接口 | `44a17c4` | 60 测试（含 5 并发初始化、Cookie/会话、测试库集成）+ build |
 | 1.1 密码哈希与输入规则 | `30c5e55` | 55 测试（argon2id/密码与用户名规则/DTO 中文提示） |
 | 0.7 启动自检与公共配置接口 | `6642ef9` | 46 测试 + 实测 4 种启动失败场景与 `/api/config/public` |
@@ -173,13 +174,26 @@
 - `AuthSessionService.resolveSession(token)` 查询 auth_sessions + user；过期则 deleteMany 清理并返回 null；非 ACTIVE 返回 null。新增删除方法：`deleteSessionByToken`（1.4 logout）、`deleteSessionById`、`deleteOtherSessions(userId, keepSessionId)`（1.4 改密）、`deleteAllSessions(userId)`（1.5 停用/重置/删除）。
 - 已标注 `@Public()`：`AppController GET /api`、`HealthController`、`PublicConfigController`、`SetupController`。后续 1.4 的 login 也必须标 @Public；logout/me/password 需登录。
 - 测试：`auth-guard.spec.ts` 用测试专用 `DebugController`（/debug/protected、/debug/super、/debug/sub）集成验证 401/403、有效会话 req.user、过期清理、停用/删除失效、deleteOtherSessions/deleteAllSessions。注意：tests 使用真实 AppModule + arkiv_test，测试模块额外注册 DebugController。
-## 5. 下一步任务（1.4）要点
+### 1.4 登录 / 退出 / 当前用户 / 修改本人密码接口
 
-- `POST /api/auth/login`（@Public）：body `{ username, password }`（username trim；密码不 trim）；用户不存在/被停用/密码错误统一 401 `{ code: "INVALID_CREDENTIALS", message: "用户名或密码错误" }`；不存在的用户名必须调用 `verifyPasswordOrDummy(password, null)` 防时序枚举；成功创建会话（AuthSessionService.createSession）、设置 Cookie、返回 `PublicUser`（不含 passwordHash）。
-- `POST /api/auth/logout`（需登录）：按当前 req.user.sessionId 或 Cookie token 删除会话并清 Cookie，幂等（重复调用不应报 401？注意全局守卫会拦未登录；可考虑 logout 使用当前会话有效才可调用；"幂等"通常指已删除/无 Cookie 返回成功；可让 logout 标 @Public 并在有有效会话时删除、否则也清 Cookie 返回 204/成功；需权衡测试。建议 logout @Public 手动解析 Cookie 删除会话，确保幂等）。
-- `GET /api/auth/me`：返回当前用户 `PublicUser`。
-- `PUT /api/auth/password`：body `{ oldPassword, newPassword }`（newPassword 校验规则 6-128，不 trim）；校验原密码失败返回 400/401？建议 400 `INVALID_CREDENTIALS`? 需求未定；一般原密码错误返回 400 `VALIDATION_ERROR` 或 403；请在实现与文档明确。成功后 hash 更新，删除该用户其他会话（保留当前 sessionId），返回成功；不记录明文。
-- 退出/改密测试：登录成功/失败不泄露账号存在、退出后 Cookie 失效、改密后其他端失效当前端仍可用、旧密码不可登录、新密码可登录；日志无明文密码。
+- `server/src/auth/auth.controller.ts`：
+  - `POST /api/auth/login`（@Public，200）：`LoginDto`（username trim、非空 ≤128；password 非 trim、非空 ≤512）；成功调用 `AuthService.login` → `AuthSessionService.createSession` → setSessionCookie → 返回 `PublicUser`。
+  - `POST /api/auth/logout`（@Public，204）：为幂等设计为公开接口，手动读 Cookie 有 token 则 `deleteSessionByToken`，始终 `clearSessionCookie`；重复/无 Cookie/无效 token 均 204。
+  - `GET /api/auth/me`：需登录，`@CurrentUser()` 返回 `{ id, username, displayName, role }`（不含 sessionId/passwordHash）。
+  - `PUT /api/auth/password`（200 `{ success: true }`）：`ChangePasswordDto`（oldPassword 非空、newPassword 用 `@IsValidPassword()`）；通过 `parseBigIntId` 解析 userId/sessionId。
+- `AuthService.login`：用户名 `normalizeUsername` + `findUnique`（MySQL 大小写不敏感）；用户不存在调用 `verifyPasswordOrDummy(password, null)` 后抛 401 `INVALID_CREDENTIALS`「用户名或密码错误」；用户停用/密码错同样统一 401（停用仍执行 verify 保持耗时）；登录前顺手删除该用户过期会话。
+- `AuthService.changePassword`：原密码错误返回 **400 `VALIDATION_ERROR`「原密码不正确」details `[{field:"oldPassword"}]`**（不可返回 401，否则前端 401 拦截器会误判登录过期跳转登录页）；新密码 argon2id 哈希后用 `$transaction([user.update, authSession.deleteMany({ userId, id: { not: currentSessionId } })])` 原子提交，保留当前会话。
+- 测试：`auth.spec.ts` 覆盖统一登录失败、大小写不敏感与 trim、密码不 trim、Cookie 属性/SHA-256、/me、退出幂等与 Cookie 清除、改密原密码错误/新密码规则/成功（其他端 401、当前端 200、旧密码 401、新密码 200）、参数中文校验。
+## 5. 下一步任务（1.5）要点
+
+- 仅超级管理员可访问：`@Roles('SUPER_ADMIN')` 加在 AdminController 类或方法上（全局 RolesGuard 已就绪）。
+- `GET /api/admins`：列出子管理员（username、displayName、status、createdAt ISO），按 created_at 倒序；不返回密码哈希；建议返回 `{ items: [...] }` 或数组？需与前端 4.6 对齐；建议 `{ items: PublicAdminUser[] }` 或直接数组；保持文档一致。字段 id 字符串。
+- `POST /api/admins`：创建子管理员（username、password 初始密码、可选 displayName）；用户名重复返回 409（注意大小写不敏感唯一，Prisma P2002 捕获返回 `CONFLICT` 或 `ADMIN_USERNAME_TAKEN`？统一用 409 `{ code: 'CONFLICT', message: '用户名已存在' }` 或确认 TODO 文案；TODO 只说 409）；角色固定 SUB_ADMIN、状态 ACTIVE；返回创建的用户（不含 passwordHash）。
+- `PATCH /api/admins/:id/status`：body `{ status: 'ACTIVE' | 'DISABLED' }`；目标只能是子管理员（若 id 是超管或不存在？超管不可操作应返回 403/400；不存在 404）；停用时 `deleteAllSessions(userId)`；档案/文件不受影响。
+- `POST /api/admins/:id/reset-password`：body `{ password }`（规则同密码）；更新哈希并删除该用户全部会话；目标仅子管理员；返回成功。
+- `DELETE /api/admins/:id`：仅子管理员；禁止删除超管；删除账号（auth_sessions 级联删除；files.uploader_id SET NULL 保留 uploader_username 快照）；历史文件不变；返回 204 或成功体。
+- 不存在 ID 返回 404；非数字/非法 ID 返回 404 或 400（统一处理）；超管访问任意子管理员操作允许；子管理员访问所有 /admins 接口 403。
+- 测试：集成测试使用测试库：创建/重复 409/列表倒序/启用停用（停用后旧 Cookie 失效、无法登录、重新启用可登录）/重置密码（旧会话失效、新密码可登录）/删除（文件保留 uploader_username、uploader_id null）/禁止操作超管/子管理员 403/404。
 ## 6. 交接模板（新建会话时把下一待办编号与验收要求写清楚）
 
 > 请先阅读 `AGENTS.md`、`TODO.md` 中「0.x」、`docs/HANDOFF.md`，然后按其中「每次新会话的固定流程」完成 **0.x**：实现、测试、更新 `TODO.md` 与 `docs/HANDOFF.md`、提交并推送。

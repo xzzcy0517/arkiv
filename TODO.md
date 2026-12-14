@@ -162,11 +162,13 @@
 > 2026-12-14：新增 `SessionAuthGuard` 与 `RolesGuard`（均 APP_GUARD，按顺序注册，全局默认需登录）；`@Public()`/`@Roles()` 装饰器；`AuthSessionService` 增加 `resolveSession`（校验过期/用户 ACTIVE，过期顺手删除）、`deleteSessionByToken`/`deleteSessionById`/`deleteOtherSessions`/`deleteAllSessions`；已给 `GET /api`、`/api/health`、`/api/config/public`、`/api/setup/*` 标 `@Public()`。验证：15 套件 67 用例通过（匿名/无效 Cookie 401、公开接口匿名可访、有效会话 req.user、过期清理、停用/删除立即失效、角色 403、会话清理辅助方法），lint/format/typecheck/build 通过。
 
 ### 1.4 登录 / 退出 / 当前用户 / 修改本人密码接口
-- [ ] `POST /api/auth/login`：body `{ username, password }`；用户不存在、被停用、密码错误统一返回 401 `{ code: 'INVALID_CREDENTIALS', message: '用户名或密码错误' }`；成功创建会话、设置 Cookie、返回用户信息（不含密码哈希）
-- [ ] `POST /api/auth/logout`：删除当前会话记录并清除 Cookie，幂等
-- [ ] `GET /api/auth/me`：返回当前登录用户信息
-- [ ] `PUT /api/auth/password`：body `{ oldPassword, newPassword }`；校验原密码；新密码满足规则；更新哈希；删除该用户**其他**会话（保留当前会话）；不记录明文密码
+- [x] `POST /api/auth/login`：body `{ username, password }`；用户不存在、被停用、密码错误统一返回 401 `{ code: 'INVALID_CREDENTIALS', message: '用户名或密码错误' }`；成功创建会话、设置 Cookie、返回用户信息（不含密码哈希）
+- [x] `POST /api/auth/logout`：删除当前会话记录并清除 Cookie，幂等
+- [x] `GET /api/auth/me`：返回当前登录用户信息
+- [x] `PUT /api/auth/password`：body `{ oldPassword, newPassword }`；校验原密码；新密码满足规则；更新哈希；删除该用户**其他**会话（保留当前会话）；不记录明文密码
 - **完成标准**：登录失败提示不泄露账号是否存在；退出后旧 Cookie 失效；改密后其他端登录态失效、当前端仍可用。
+
+> 2026-12-14：新增 `AuthController`（`POST /api/auth/login` 200 + Cookie、`POST /api/auth/logout` 204 幂等且标 `@Public()` 手动删会话清 Cookie、`GET /api/auth/me`、`PUT /api/auth/password`）与 `AuthService`、`LoginDto`/`ChangePasswordDto`、`@CurrentUser()` 装饰器。登录对不存在/停用/密码错统一 401 `INVALID_CREDENTIALS`（不存在用户执行占位哈希校验）；原密码错误返回 400 `VALIDATION_ERROR`（details oldPassword）避免前端 401 拦截器误跳登录；改密事务更新哈希并删除该用户其他会话（保留当前 sessionId）。验证：16 套件 73 用例通过（统一错误、大小写不敏感/trim 登录、Cookie/SHA-256、/me、退出幂等、改密其他端失效当前端可用、新旧密码登录、中文校验），lint/format/typecheck/build 通过。
 
 ### 1.5 子管理员账号管理接口（仅超级管理员）
 - [ ] `GET /api/admins`：列出子管理员（用户名、显示名称、状态、创建时间），按创建时间倒序；不返回密码哈希
