@@ -1,4 +1,15 @@
-import { Body, Controller, HttpCode, HttpStatus, Param, Post, Put, Req } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Post,
+  Put,
+  Req,
+} from '@nestjs/common';
 import { Request } from 'express';
 import { parseBigIntId } from '../common/bigint';
 import { badRequest, unauthenticated } from '../common/errors/app.exception';
@@ -6,7 +17,12 @@ import { AuthenticatedUser } from '../auth/auth.types';
 import { FileItem } from '../files/file.types';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { InitUploadDto } from './uploads.dto';
-import { UploadChunkResult, UploadInitResult, UploadsService } from './uploads.service';
+import {
+  UploadChunkResult,
+  UploadInitResult,
+  UploadSessionQueryResult,
+  UploadsService,
+} from './uploads.service';
 
 function requireUserId(user: AuthenticatedUser): bigint {
   const userId = parseBigIntId(user.id);
@@ -38,6 +54,23 @@ export class UploadsController {
     @Body() dto: InitUploadDto,
   ): Promise<UploadInitResult> {
     return this.uploadsService.init(requireUserId(user), dto);
+  }
+
+  @Get(':sessionId')
+  async getSession(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('sessionId') sessionId: string,
+  ): Promise<UploadSessionQueryResult> {
+    return this.uploadsService.getSession(requireUserId(user), sessionId);
+  }
+
+  @Delete(':sessionId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async cancel(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('sessionId') sessionId: string,
+  ): Promise<void> {
+    await this.uploadsService.cancel(requireUserId(user), sessionId);
   }
 
   @Post(':sessionId/complete')

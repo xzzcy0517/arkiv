@@ -275,13 +275,15 @@
 > 2026-12-14：新增 `POST /api/uploads/:sessionId/complete`（200）与 `UploadsService.complete/performMerge`、`FileItem` mapper（`files/file.types.ts`）：状态幂等/409/410 分支；条件更新 `ACTIVE→MERGING` 防并发重复合并并维护 activeMerges；预检缺片/大小不符 → 回退 ACTIVE + 409 `UPLOAD_INCOMPLETE` details.missingChunks；async generator 按序流式读分片，逐片 MD5、整文件增量 SHA-256 与字节数，`storage.writeTempMerge` 流式落临时文件；坏片 → 删除该片记录与磁盘文件、回退 ACTIVE、422 `CHUNK_CORRUPTED` details.missingChunks；大小/哈希不符 → 删临时文件、回退 ACTIVE、保留分片、422 `FILE_HASH_MISMATCH`；成功后 `commitTempToFinal` 原子移动最终文件，事务（锁会话行）内唯一名检索（`报告(1).pdf` 规则）+ INSERT files + 更新会话 COMPLETED/completedFileId + 删除分片记录，P2002 冲突最多重试 10 次；任何失败删除最终/临时文件并回退 ACTIVE；成功提交后尽力删除磁盘分片目录与临时文件（失败仅日志）；`onApplicationBootstrap` 启动恢复超过 `MERGE_STALE_MINUTES` 且非活跃的 MERGING 会话为 ACTIVE 并清理 tmp（定时调用在 2.6 接入）。验证：22 套件 120 用例通过（普通/0字节/整倍数/缺片补传/坏片重传/哈希不符/同名顺序与并发去重/并发 complete/状态与归属/恢复 stale），lint/format/typecheck/build 通过。
 
 ### 2.5 会话查询与取消接口
-- [ ] `GET /api/uploads/:sessionId`（登录，仅创建者）：返回会话状态、`chunkSize`、`totalChunks`、`uploadedChunks`、`missingChunks`、`expiresAt`；核对磁盘分片存在性与大小，返回「实际缺失」列表
-- [ ] `DELETE /api/uploads/:sessionId`（登录，仅创建者）：
+- [x] `GET /api/uploads/:sessionId`（登录，仅创建者）：返回会话状态、`chunkSize`、`totalChunks`、`uploadedChunks`、`missingChunks`、`expiresAt`；核对磁盘分片存在性与大小，返回「实际缺失」列表
+- [x] `DELETE /api/uploads/:sessionId`（登录，仅创建者）：
   - `ACTIVE`：标记 `CANCELED`，删除分片记录与分片目录、清理可能的临时合并文件
   - `MERGING`：返回 409（合并进行中，稍后再试）
   - `COMPLETED`：拒绝（已生成文件需走文件删除接口）
   - 幂等：重复取消/已取消返回成功；非本人返回 404；取消后不可再续传或合并
 - **完成标准**：取消后磁盘分片与记录被清理；取消会话无法继续上传；查询返回缺失分片准确。
+
+> 2026-12-14：新增 `GET /api/uploads/:sessionId`（200，仅创建者，返回 `{ sessionId, status, originalName, totalSize, chunkSize, totalChunks, fileHash, uploadedChunks, missingChunks, expiresAt }`，ACTIVE 时复用 `getActualChunkState` 核对磁盘实际分片，非 ACTIVE 返回空分片列表）与 `DELETE /api/uploads/:sessionId`（204）：ACTIVE 事务条件更新 ACTIVE→CANCELED + 删除分片记录，提交后清理磁盘分片目录与临时合并文件（失败仅日志）；CANCELED 重复取消幂等并清理残留；MERGING 409 `UPLOAD_IN_PROGRESS`；COMPLETED 409 `CONFLICT` 提示需走文件删除；EXPIRED/FAILED 幂等 204 并清理记录/磁盘/临时文件；非本人/不存在 404。验证：24 套件 127 用例通过（查询实际缺失、磁盘删除反映缺失、归属 401/404、取消清理/幂等/后续拒绝、MERGING/COMPLETED 拒绝、EXPIRED/FAILED 清理），lint/format/typecheck/build 通过。
 
 ### 2.6 过期清理与服务重启恢复
 - [ ] 应用内定时任务（`@nestjs/schedule`，默认每小时，`CLEANUP_CRON` 可配）：

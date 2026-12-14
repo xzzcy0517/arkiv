@@ -48,6 +48,19 @@ export interface UploadChunkResult {
   checksum: string;
 }
 
+export interface UploadSessionQueryResult {
+  sessionId: string;
+  status: UploadSessionStatus;
+  originalName: string;
+  totalSize: number;
+  chunkSize: number;
+  totalChunks: number;
+  fileHash: string;
+  uploadedChunks: number[];
+  missingChunks: number[];
+  expiresAt: string;
+}
+
 const HASH_PATTERN = /^[0-9a-f]{64}$/;
 const CHECKSUM_PATTERN = /^[0-9a-f]{32}$/;
 const STAT_CONCURRENCY = 32;
@@ -466,6 +479,108 @@ export class UploadsService implements OnApplicationBootstrap {
 
       return { chunkIndex, size: expectedSize, checksum: expectedMd5 };
     });
+  }
+
+  /** 查询上传会话状态与实际已完成/缺失分片（仅创建者可见）。 */
+  async getSession(userId: bigint, sessionId: string): Promise<UploadSessionQueryResult> {
+    const session = await this.requireSessionForUser(sessionId, userId);
+    const chunkState =
+      session.status === UploadSessionStatus.ACTIVE
+        ? await this.getActualChunkState(session)
+        : { uploadedChunks: [], missingChunks: [] };
+    return {
+      sessionId: session.id,
+      status: session.status,
+      originalName: session.originalName,
+      totalSize: Number(session.totalSize),
+      chunkSize: session.chunkSize,
+      totalChunks: session.totalChunks,
+      fileHash: session.fileHash,
+      uploadedChunks: chunkState.uploadedChunks,
+      missingChunks: chunkState.missingChunks,
+      expiresAt: session.expiresAt.toISOString(),
+    };
+  }
+
+  /**
+   * 取消上传会话：
+   * - ACTIVE：条件更新为 CANCELED 并删除分片记录，提交后尽力清理磁盘分片与临时合并文件
+   * - CANCELED：幂等成功
+   * - MERGING：409 正在合并
+   * - COMPLETED：409 拒绝（需走文件删除接口）
+   * - EXPIRED/FAILED：幂等返回成功
+   */
+  async cancel(userId: bigint, sessionId: string): Promise<void> {
+    const session = await this.requireSessionForUser(sessionId, userId);
+
+    const cleanupDisk = async (): Promise<void> => {
+      await this.prisma.uploadChunk
+        .deleteMany({ where: { sessionId } })
+        .catch(() => ({ count: 0 }));
+      await this.storage.deleteSessionChunks(sessionId).catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        this.logger.warn({ sessionId, err: message }, '取消上传后清理磁盘分片失败');
+      });
+      await this.storage.deleteTempMergeFiles(sessionId).catch(() => 0);
+    };
+
+    if (session.status === UploadSessionStatus.CANCELED) {
+      await cleanupDisk();
+      return;
+    }
+    if (session.status === UploadSessionStatus.MERGING) {
+      throw new AppException(ErrorCode.UPLOAD_IN_PROGRESS, '文件正在合并中，请稍后再试', 409);
+    }
+    if (session.status === UploadSessionStatus.COMPLETED) {
+      throw new AppException(ErrorCode.CONFLICT, '上传已完成，如需删除请使用文件删除功能', 409);
+    }
+    if (
+      session.status === UploadSessionStatus.EXPIRED ||
+      session.status === UploadSessionStatus.FAILED
+    ) {
+      await cleanupDisk();
+      return;
+    }
+
+    type CancelOutcome = { kind: 'canceled' } | { kind: 'state'; current: UploadSession | null };
+
+    const outcome = await this.prisma.$transaction<CancelOutcome>(
+      async (tx) => {
+        const updated = await tx.uploadSession.updateMany({
+          where: { id: sessionId, userId, status: UploadSessionStatus.ACTIVE },
+          data: { status: UploadSessionStatus.CANCELED },
+        });
+        if (updated.count === 0) {
+          const current = await tx.uploadSession.findFirst({
+            where: { id: sessionId, userId },
+          });
+          return { kind: 'state', current };
+        }
+        await tx.uploadChunk.deleteMany({ where: { sessionId } });
+        return { kind: 'canceled' };
+      },
+      { timeout: 10_000, maxWait: 5_000 },
+    );
+
+    if (outcome.kind === 'state') {
+      if (!outcome.current) {
+        throw notFound('上传会话不存在');
+      }
+      if (outcome.current.status === UploadSessionStatus.CANCELED) {
+        await cleanupDisk();
+        return;
+      }
+      if (outcome.current.status === UploadSessionStatus.MERGING) {
+        throw new AppException(ErrorCode.UPLOAD_IN_PROGRESS, '文件正在合并中，请稍后再试', 409);
+      }
+      if (outcome.current.status === UploadSessionStatus.COMPLETED) {
+        throw new AppException(ErrorCode.CONFLICT, '上传已完成，如需删除请使用文件删除功能', 409);
+      }
+      await cleanupDisk();
+      return;
+    }
+
+    await cleanupDisk();
   }
 
   /** 获取当前正在合并中的会话 ID 集合（供清理任务跳过活跃合并）。 */
