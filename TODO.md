@@ -351,14 +351,16 @@
   - 错误：记录不存在 404；磁盘缺失 404/410 并记录错误日志；流中错误销毁响应
 - **完成标准**：Range（首段/中段/尾段/越界/HEAD）测试正确；大文件内存平稳；播放器可拖动。
 
-> 2026-12-14：新增 `files/range.ts`（严格单区间 Range 解析：`bytes=start-end`、`bytes=start-`、`bytes=-suffix`，end 超长按 RFC 截断，多区间/非法/越界/0 字节带 Range 返回 unsatisfiable）、`files/content-disposition.ts`（RFC 5987 编码 + ASCII 安全回退 + 去控制字符防头注入）、`files/file-stream.service.ts`（`FileStreamService`，已加入 FilesModule providers/exports）：按 ID 查记录 → storage.statFile 取真实大小（DB 大小不一致 warn 并按磁盘实际处理；磁盘缺失 error 日志 + 404）→ 设置 nosniff、`Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'`、`Cache-Control: private, no-store`、ETag（id-size-mtime）、Accept-Ranges；Range 合法 206 + Content-Range + Content-Length，无 Range 200，非法 416 + Content-Range bytes */size + JSON `RANGE_NOT_SATISFIABLE`（新增错误码）；HEAD 返回同等头无 body；支持 If-None-Match 304；`pipeline(createFileReadStream, res)` 背压并在客户端断开时销毁流。验证：35 套件 163 用例通过（range 全部边界、Content-Disposition 编码、HTTP 集成 200/206/416/HEAD/304/0 字节/大小不一致/磁盘缺失/未登录 401），lint/format/typecheck/build 通过。
+> 2026-12-14：新增 `files/range.ts`（严格单区间 Range 解析：`bytes=start-end`、`bytes=start-`、`bytes=-suffix`，end 超长按 RFC 截断，多区间/非法/越界/0 字节带 Range 返回 unsatisfiable）、`files/content-disposition.ts`（RFC 5987 编码 + ASCII 安全回退 + 去控制字符防头注入）、`files/file-stream.service.ts`（`FileStreamService`，已加入 FilesModule providers/exports）：按 ID 查记录 → storage.statFile 取真实大小（DB 大小不一致 warn 并按磁盘实际处理；磁盘缺失 error 日志 + 404）→ 设置 nosniff、`Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'`、`Cache-Control: private, no-store`、ETag（id-size-mtime）、Accept-Ranges；Range 合法 206 + Content-Range + Content-Length，无 Range 200，非法 416 + Content-Range bytes */size + JSON `RANGE_NOT_SATISFIABLE`（新增错误码）；HEAD 返回同等头无 body；支持 If-None-Match 304；`pipeline(createFileReadStream, res)` 背压并在客户端断开时销毁流。验证：34 套件 163 用例通过（range 全部边界、Content-Disposition 编码、HTTP 集成 200/206/416/HEAD/304/0 字节/大小不一致/磁盘缺失/未登录 401），lint/format/typecheck/build 通过。
 
 ### 3.3 下载与内联内容接口
-- [ ] `GET /api/files/:id/content`（登录）：用于预览的内联流式响应，复用 3.2；按分类决定是否 inline（仅 PDF/图片/视频/音频可内联；其他类型按附件或安全头处理）
-- [ ] `GET /api/files/:id/download`（登录）：附件下载，复用 3.2；`Content-Disposition` 正确编码中文与特殊字符：`filename="ascii-fallback"; filename*=UTF-8''<encodeURIComponent(originalName)>`，防止响应头注入
-- [ ] 两个接口均强制服务端登录校验；直链未登录返回 401（前端由路由/拦截器跳登录）
-- [ ] 集成测试：下载内容与原文件哈希一致、中文文件名正确、大小一致；Range 下载；未登录 401
+- [x] `GET /api/files/:id/content`（登录）：用于预览的内联流式响应，复用 3.2；按分类决定是否 inline（仅 PDF/图片/视频/音频可内联；其他类型按附件或安全头处理）
+- [x] `GET /api/files/:id/download`（登录）：附件下载，复用 3.2；`Content-Disposition` 正确编码中文与特殊字符：`filename="ascii-fallback"; filename*=UTF-8''<encodeURIComponent(originalName)>`，防止响应头注入
+- [x] 两个接口均强制服务端登录校验；直链未登录返回 401（前端由路由/拦截器跳登录）
+- [x] 集成测试：下载内容与原文件哈希一致、中文文件名正确、大小一致；Range 下载；未登录 401
 - **完成标准**：下载流式、支持 Range、文件名/内容完全还原。
+
+> 2026-12-14：`FilesController` 增加 `GET /api/files/:id/content` 与 `GET /api/files/:id/download`（复用 `FileStreamService`）：`/content` 仅 PDF/IMAGE/VIDEO/AUDIO（含 SVG，CSP sandbox 防护）内联 `inline` + 原 MIME，其余类别强制 `attachment` + `application/octet-stream`；`/download` 始终 `attachment` + 原 MIME，`Content-Disposition` 使用 `buildContentDisposition("attachment", originalName)`（ASCII 回退 + RFC 5987 UTF-8 编码中文/特殊字符，去控制字符防注入）；均支持 Range/HEAD/ETag；`FilesService.getFileRecord` 供详情/内容/下载复用。验证：35 套件 168 用例通过（PDF/图片/SVG/视频/音频 inline 与安全头、视频 Range 206/416、非预览类型强制附件 octet-stream、下载内容/大小/SHA-256 一致、中文文件名编码、Range/HEAD 下载、未登录 401/非法与不存在 404/磁盘缺失 404），lint/format/typecheck/build 通过。
 
 ### 3.4 文件删除接口
 - [ ] `DELETE /api/files/:id`（登录，超管/子管理员均可删任意文件）：

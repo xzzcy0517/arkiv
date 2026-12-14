@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { FileCategory, Prisma } from '@prisma/client';
+import { File, FileCategory, Prisma } from '@prisma/client';
 import { parseBigIntId } from '../common/bigint';
 import { notFound, validationError } from '../common/errors/app.exception';
 import { AppConfigService } from '../config/app-config.service';
@@ -99,7 +99,7 @@ export class FilesService {
     return { items, nextCursor, hasMore };
   }
 
-  async getById(rawId: string): Promise<FileItem> {
+  async getFileRecord(rawId: string): Promise<File> {
     const id = parseBigIntId(rawId);
     if (!id) {
       throw notFound('文件不存在');
@@ -108,6 +108,10 @@ export class FilesService {
     if (!file) {
       throw notFound('文件不存在');
     }
-    return toFileItem(file);
+    return file;
+  }
+
+  async getById(rawId: string): Promise<FileItem> {
+    return toFileItem(await this.getFileRecord(rawId));
   }
 }
