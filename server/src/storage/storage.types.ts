@@ -77,6 +77,12 @@ export abstract class StorageService {
   /** 删除整个上传会话的分片目录（幂等）。 */
   abstract deleteSessionChunks(sessionId: string): Promise<void>;
 
+  /** 列出 chunks 目录下的会话目录名（用于清理磁盘孤儿）。 */
+  abstract listChunkSessionDirs(): Promise<string[]>;
+
+  /** 按目录名删除 chunks 下的会话目录（校验路径安全，幂等）。 */
+  abstract deleteChunkSessionDir(name: string): Promise<void>;
+
   // ===== 临时合并文件 =====
 
   /** 将合并流写入临时目录中的唯一临时文件，失败自动清理。 */
@@ -90,6 +96,16 @@ export abstract class StorageService {
 
   /** 清理某上传会话遗留的所有临时合并文件，返回清理数量。 */
   abstract deleteTempMergeFiles(sessionId: string): Promise<number>;
+
+  /**
+   * 清理 tmp 目录中修改时间早于 cutoff 的残留文件（跳过 activeSessionIds 对应的合并临时文件）。
+   * 每次最多删除 maxDelete 个，返回实际删除数量。
+   */
+  abstract cleanupStaleTempFiles(
+    cutoff: Date,
+    activeSessionIds: ReadonlySet<string>,
+    maxDelete?: number,
+  ): Promise<number>;
 
   // ===== 最终文件 =====
 

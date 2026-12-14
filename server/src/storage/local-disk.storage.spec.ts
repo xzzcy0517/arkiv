@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm, writeFile, mkdir } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, writeFile, mkdir, utimes } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { Readable } from 'node:stream';
@@ -155,6 +155,61 @@ describe('LocalDiskStorage', () => {
       StorageError,
     );
     await expect(storage.deleteTemp('tmp/../files/x')).rejects.toThrow(StorageError);
+  });
+
+  it('列出并删除分片会话目录，拒绝非法目录名', async () => {
+    const otherSession = '223e4567-e89b-42d3-a456-426614174000';
+    await storage.writeChunk(sessionId, 0, Readable.from([Buffer.from('a')]));
+    await storage.writeChunk(otherSession, 0, Readable.from([Buffer.from('b')]));
+    const dirs = await storage.listChunkSessionDirs();
+    expect(dirs).toEqual(expect.arrayContaining([sessionId, otherSession]));
+    await storage.deleteChunkSessionDir(sessionId);
+    expect(await storage.statChunk(sessionId, 0)).toBeNull();
+    expect(await storage.listChunkSessionDirs()).not.toContain(sessionId);
+    await expect(storage.deleteChunkSessionDir('../files')).rejects.toThrow(StorageError);
+    await expect(storage.deleteChunkSessionDir('a/b')).rejects.toThrow(StorageError);
+    await expect(storage.deleteChunkSessionDir('..')).rejects.toThrow(StorageError);
+  });
+
+  it('清理超时临时文件，跳过活跃合并会话并支持限额', async () => {
+    const sessionB = '223e4567-e89b-42d3-a456-426614174000';
+    const a = await storage.writeTempMerge(sessionId, Readable.from([Buffer.from('a')]));
+    const b = await storage.writeTempMerge(sessionB, Readable.from([Buffer.from('b')]));
+    const fresh = await storage.writeTempMerge(
+      '323e4567-e89b-42d3-a456-426614174000',
+      Readable.from([Buffer.from('fresh')]),
+    );
+    const legacyName = '.writing-legacy.part';
+    const tmpDir = path.join(rootDir, 'tmp');
+    await writeFile(path.join(tmpDir, legacyName), 'legacy');
+    const oldDate = new Date(Date.now() - 60 * 60 * 1000);
+    await utimes(path.join(tmpDir, path.basename(a.storageKey)), oldDate, oldDate);
+    await utimes(path.join(tmpDir, path.basename(b.storageKey)), oldDate, oldDate);
+    await utimes(path.join(tmpDir, legacyName), oldDate, oldDate);
+
+    const cutoff = new Date(Date.now() - 30 * 60 * 1000);
+    const active = new Set([sessionB]);
+    const removed = await storage.cleanupStaleTempFiles(cutoff, active, 1000);
+    expect(removed).toBe(2);
+    const entries = await readdir(tmpDir);
+    expect(entries).not.toContain(path.basename(a.storageKey));
+    expect(entries).not.toContain(legacyName);
+    expect(entries).toContain(path.basename(b.storageKey));
+    expect(entries).toContain(path.basename(fresh.storageKey));
+
+    // 限额：每次最多删除指定数量
+    const c = await storage.writeTempMerge(
+      '423e4567-e89b-42d3-a456-426614174000',
+      Readable.from([Buffer.from('c')]),
+    );
+    const d = await storage.writeTempMerge(
+      '523e4567-e89b-42d3-a456-426614174000',
+      Readable.from([Buffer.from('d')]),
+    );
+    await utimes(path.join(tmpDir, path.basename(c.storageKey)), oldDate, oldDate);
+    await utimes(path.join(tmpDir, path.basename(d.storageKey)), oldDate, oldDate);
+    const limited = await storage.cleanupStaleTempFiles(cutoff, new Set(), 1);
+    expect(limited).toBe(1);
   });
 
   it('statChunk 遇到非普通文件报 IO 错误，文件不存在返回 null', async () => {

@@ -286,16 +286,18 @@
 > 2026-12-14：新增 `GET /api/uploads/:sessionId`（200，仅创建者，返回 `{ sessionId, status, originalName, totalSize, chunkSize, totalChunks, fileHash, uploadedChunks, missingChunks, expiresAt }`，ACTIVE 时复用 `getActualChunkState` 核对磁盘实际分片，非 ACTIVE 返回空分片列表）与 `DELETE /api/uploads/:sessionId`（204）：ACTIVE 事务条件更新 ACTIVE→CANCELED + 删除分片记录，提交后清理磁盘分片目录与临时合并文件（失败仅日志）；CANCELED 重复取消幂等并清理残留；MERGING 409 `UPLOAD_IN_PROGRESS`；COMPLETED 409 `CONFLICT` 提示需走文件删除；EXPIRED/FAILED 幂等 204 并清理记录/磁盘/临时文件；非本人/不存在 404。验证：24 套件 127 用例通过（查询实际缺失、磁盘删除反映缺失、归属 401/404、取消清理/幂等/后续拒绝、MERGING/COMPLETED 拒绝、EXPIRED/FAILED 清理），lint/format/typecheck/build 通过。
 
 ### 2.6 过期清理与服务重启恢复
-- [ ] 应用内定时任务（`@nestjs/schedule`，默认每小时，`CLEANUP_CRON` 可配）：
-  - [ ] 清理超过 `expires_at` 的 `ACTIVE` 上传会话：标记 `EXPIRED`（或直接删除），删除对应 `upload_chunks` 记录、磁盘分片目录、临时合并文件
-  - [ ] 清理长时间卡在 `MERGING` 的会话（回退 `ACTIVE` 或按恢复逻辑处理，清理残留 tmp）
-  - [ ] 清理已结束（`COMPLETED/CANCELED/EXPIRED/FAILED`）且超过保留期的会话记录
-  - [ ] 清理磁盘孤儿：无对应会话的分片目录、超过阈值的 `tmp` 残留文件；可限额扫描并记录日志
-  - [ ] 顺手清理过期的 `auth_sessions`
-  - [ ] 任务单飞（防重叠执行）、单项失败不中断整体、记录清理统计日志、优雅退出时停止
-- [ ] 服务重启恢复：上传会话/分片全在 MySQL 与磁盘，无内存态依赖；重启后 `init`/`GET` 能返回已完成分片继续上传
-- [ ] 测试：将 TTL 调短验证自动清理；重启进程后继续会话成功
+- [x] 应用内定时任务（`@nestjs/schedule`，默认每小时，`CLEANUP_CRON` 可配）：
+  - [x] 清理超过 `expires_at` 的 `ACTIVE` 上传会话：标记 `EXPIRED`（或直接删除），删除对应 `upload_chunks` 记录、磁盘分片目录、临时合并文件
+  - [x] 清理长时间卡在 `MERGING` 的会话（回退 `ACTIVE` 或按恢复逻辑处理，清理残留 tmp）
+  - [x] 清理已结束（`COMPLETED/CANCELED/EXPIRED/FAILED`）且超过保留期的会话记录
+  - [x] 清理磁盘孤儿：无对应会话的分片目录、超过阈值的 `tmp` 残留文件；可限额扫描并记录日志
+  - [x] 顺手清理过期的 `auth_sessions`
+  - [x] 任务单飞（防重叠执行）、单项失败不中断整体、记录清理统计日志、优雅退出时停止
+- [x] 服务重启恢复：上传会话/分片全在 MySQL 与磁盘，无内存态依赖；重启后 `init`/`GET` 能返回已完成分片继续上传
+- [x] 测试：将 TTL 调短验证自动清理；重启进程后继续会话成功
 - **完成标准**：过期会话与临时分片按配置自动清理且不误删活跃会话；重启后续传正常。
+
+> 2026-12-14：新增 `@nestjs/schedule@6.1.3` + `cron@4.4.0`，AppModule 导入 `ScheduleModule.forRoot()` 与 `TasksModule`；`CleanupService`（`tasks/cleanup.service.ts`）在 `onApplicationBootstrap` 用 `CronJob.from` 注册按 `CLEANUP_CRON`（UTC 时区、waitForCompletion）的定时任务并注册到 SchedulerRegistry，`onModuleDestroy` 停止/移除；`runCleanup` 单飞（并发触发返回 null）、每步 try/catch 失败不中断、记录 CleanupStats 日志。清理步骤：过期 ACTIVE→EXPIRED 并删 chunk 记录/磁盘分片/临时合并文件；调用 `UploadsService.recoverStaleMergingSessions()` 恢复卡住 MERGING；删除超过 UPLOAD_SESSION_TTL_DAYS 保留期的已结束会话；扫描并删除无会话或已结束会话的 chunks 目录（单次最多 1000，UUID 校验，保留 ACTIVE/MERGING）；清理超时 tmp 残留（跳过 activeMerges 对应文件，单次最多 1000）；清理过期 auth_sessions。StorageService/LocalDiskStorage 新增 `listChunkSessionDirs`、`deleteChunkSessionDir`、`cleanupStaleTempFiles`。验证：27 套件 142 用例通过（过期清理/孤儿目录/过期 tmp/auth 清理、stale MERGING 恢复、单飞与失败隔离、CronJob 已注册、每秒 cron 自动清理实测、重启新 app 实例后 GET/init 返回已上传分片并成功合并），lint/format/typecheck/build 通过。
 
 ### 2.7 上传接口安全与异常处理
 - [ ] 所有上传接口校验登录态与会话归属；非本人统一 404（不暴露存在性）

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { createReadStream, createWriteStream } from 'node:fs';
+import { createReadStream, createWriteStream, Dirent } from 'node:fs';
 import { mkdir, readdir, rename, rm, stat, statfs, unlink, writeFile } from 'node:fs/promises';
 import * as path from 'node:path';
 import { Readable } from 'node:stream';
@@ -234,6 +234,40 @@ export class LocalDiskStorage extends StorageService implements OnModuleInit {
     }
   }
 
+  async listChunkSessionDirs(): Promise<string[]> {
+    const chunksDir = this.dir(CHUNKS_DIR);
+    let entries: Dirent[];
+    try {
+      entries = await readdir(chunksDir, { withFileTypes: true });
+    } catch (error) {
+      if (isNotFound(error)) {
+        return [];
+      }
+      throw new StorageError('IO_ERROR', '读取分片目录失败', { cause: error });
+    }
+    return entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+  }
+
+  async deleteChunkSessionDir(name: string): Promise<void> {
+    if (
+      typeof name !== 'string' ||
+      name.length === 0 ||
+      name === '.' ||
+      name === '..' ||
+      name.includes('/') ||
+      name.includes('\\') ||
+      name.includes('\0')
+    ) {
+      throw new StorageError('INVALID_PATH', '非法的分片目录名');
+    }
+    const dir = resolveWithinRoot(this.rootDir, `${CHUNKS_DIR}/${name}`);
+    try {
+      await rm(dir, { recursive: true, force: true });
+    } catch (error) {
+      throw new StorageError('IO_ERROR', '删除分片目录失败', { cause: error });
+    }
+  }
+
   private tempPath(tempKey: string): string {
     const safeKey = assertTempMergeKey(tempKey);
     return resolveWithinRoot(this.rootDir, safeKey);
@@ -315,6 +349,55 @@ export class LocalDiskStorage extends StorageService implements OnModuleInit {
         if (!isNotFound(error)) {
           throw new StorageError('IO_ERROR', '清理临时文件失败', { cause: error });
         }
+      }
+    }
+    return removed;
+  }
+
+  async cleanupStaleTempFiles(
+    cutoff: Date,
+    activeSessionIds: ReadonlySet<string>,
+    maxDelete = 1000,
+  ): Promise<number> {
+    const tmpDir = this.dir(TMP_DIR);
+    let entries: Dirent[];
+    try {
+      entries = await readdir(tmpDir, { withFileTypes: true });
+    } catch (error) {
+      if (isNotFound(error)) {
+        return 0;
+      }
+      throw new StorageError('IO_ERROR', '读取临时目录失败', { cause: error });
+    }
+
+    const cutoffMs = cutoff.getTime();
+    const mergePattern =
+      /^merge-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-[0-9a-f]{16}\.part$/i;
+    let removed = 0;
+    for (const entry of entries) {
+      if (removed >= maxDelete) {
+        break;
+      }
+      if (!entry.isFile()) {
+        continue;
+      }
+      const match = mergePattern.exec(entry.name);
+      if (match?.[1] && activeSessionIds.has(match[1].toLowerCase())) {
+        continue;
+      }
+      const filePath = path.join(tmpDir, entry.name);
+      try {
+        const info = await stat(filePath);
+        if (!info.isFile() || info.mtimeMs > cutoffMs) {
+          continue;
+        }
+        await unlink(filePath);
+        removed += 1;
+      } catch (error) {
+        if (isNotFound(error)) {
+          continue;
+        }
+        throw new StorageError('IO_ERROR', '清理临时文件失败', { cause: error });
       }
     }
     return removed;
