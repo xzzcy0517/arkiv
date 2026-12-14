@@ -14,6 +14,7 @@ import { StartupCheckModule } from './common/startup/startup-check.module';
 import { PublicConfigController } from './config/public-config.controller';
 import { PrismaModule } from './prisma/prisma.module';
 import { StorageModule } from './storage/storage.module';
+import { UploadsModule } from './uploads/uploads.module';
 
 @Module({
   imports: [
@@ -23,6 +24,7 @@ import { StorageModule } from './storage/storage.module';
     LoggingModule,
     PrismaModule,
     StorageModule,
+    UploadsModule,
     StartupCheckModule,
     HealthModule,
   ],

@@ -1,17 +1,18 @@
 # arkiv 开发交接文档
 
 > 本文件是跨会话交接的唯一入口，用于避免长上下文幻觉。**每完成一个功能点（TODO 编号项）必须更新本文件**，并保证与代码、TODO 一致。
-> 最后更新：2026-12-14 ｜ 最近完成：2.1 ｜ 下一待办：2.2
+> 最后更新：2026-12-14 ｜ 最近完成：2.2 ｜ 下一待办：2.3
 
 ## 1. 当前进度
 
 - 当前阶段：阶段 0（工程初始化与基础设施）
-- 下一待办：**2.2 上传会话创建 / 恢复接口**
+- 下一待办：**2.3 分片上传接口（幂等、流式、校验）**
 - 已完成功能点与提交记录（最新在上）：
 
 | 任务 | 提交 | 验证方式 |
 | --- | --- | --- |
-| 2.1 文件元数据与命名工具 | 见本提交 | 88 测试（分类/MIME/文件名校验/同名重命名/分片计算） |
+| 2.2 上传会话创建/恢复 | 见本提交 | 96 测试（init 分支/磁盘核对/并发/校验） |
+| 2.1 文件元数据与命名工具 | `cbca680` | 88 测试（分类/MIME/文件名校验/同名重命名/分片计算） |
 | 1.6 认证与账号测试 | `bad2267` | 81 测试（真实测试库全量 + 日志脱敏单测） |
 | 1.5 子管理员账号管理 | `cce96cd` | 79 测试（401/403、CRUD、启停、重置密码、删除保留文件） |
 | 1.4 登录/退出/me/修改密码 | `acce027` | 73 测试（统一登录错误/Cookie/退出幂等/改密多会话） |
@@ -43,6 +44,7 @@
 - 本机 MySQL 8.0.46 已启动（Homebrew `/opt/homebrew/opt/mysql@8.0`，端口 3306，root 免密本地登录）。
   - 数据库：`arkiv`（utf8mb4 / utf8mb4_0900_ai_ci / InnoDB）
   - 应用账号：`arkiv` / `arkiv_dev_password`（仅本地开发）
+  - 测试数据目录：`DATA_DIR=/tmp/arkiv-test-data`（`server/src/test-setup.ts` 设置）；上传测试在 `beforeEach` 调用 `resetTestStorage(storage)` 清空；helper 在 `server/src/test-utils/{app,auth,database,storage}.ts`。
   - 初始化脚本：`scripts/init-mysql.sql`（创建 `arkiv` 与测试库 `arkiv_test`，并授予本地 `arkiv` 账号全部权限以支持 Prisma shadow DB；生产应使用最小权限账号，见 7.x）；连通性检查：`bash scripts/check-mysql.sh`
   - 测试库：`arkiv_test`；Jest 配置 `setupFiles: src/test-setup.ts`（强制 `DATABASE_URL` 指向测试库）与 `globalSetup: server/test/global-setup.js`（自动 `prisma migrate deploy`）；集成测试在 `beforeEach` 调用 `resetTestDatabase(prisma)`；Jest `maxWorkers: 1` 串行避免 DB 测试交叉污染。
   - 根目录 `.env` 已配置（被 git 忽略），示例见 `.env.example`。
@@ -209,6 +211,29 @@
 - 阶段 2 开始（所有上传含小文件统一分片流程）。先读 `TODO.md` 2.1 与需求文档 3.3、3.4。
 - 实现工具函数并单测：扩展名提取（小写去点）+ 文件分类映射（PDF: pdf；WORD: doc/docx；EXCEL: xls/xlsx；PPT: ppt/pptx；IMAGE: jpg/jpeg/png/gif/webp/bmp/svg；VIDEO: mp4/webm/mov 等常见浏览器格式；AUDIO: mp3/wav/m4a 等；其余 OTHER）；MIME 映射（mime-types 依赖或维护表，未知回退 application/octet-stream）；原始文件名安全处理（空名/控制字符/非法路径字符禁止、≤255 字符、中文空格保持、下载响应头防 CRLF）；同名自动重命名 `报告.pdf` → `报告(1).pdf`（正确处理无扩展名、多点文件名 a.tar.gz 按最后一个点拆分）；分片数计算（totalSize=0 时 0，否则 ceil(totalSize/chunkSize)，最后一片大小公式）。
 - 计划放在 `server/src/files/`（或 uploads 公共工具），供 2.2–3.x 复用；测试放同目录 *.spec.ts。
+
+## 6. 交接模板（新建会话时把下一待办编号与验收要求写清楚）
+
+> 请先阅读 `AGENTS.md`、`TODO.md` 中「0.x」、`docs/HANDOFF.md`，然后按其中「每次新会话的固定流程」完成 **0.x**：实现、测试、更新 `TODO.md` 与 `docs/HANDOFF.md`、提交并推送。### 2.1 文件元数据与命名工具
+
+- 依赖：`mime-types@3.0.2`（生产）+ `@types/mime-types`（开发）。
+- `server/src/files/file-utils.ts`：extractExtension（≤32 字符）、categoryForExtension（包含需求列出的全部扩展名，视频含 mp4/webm/mov/m4v/ogv/avi/mkv，音频含 mp3/wav/m4a/ogg/flac/aac/opus）、mimeTypeForExtension（lookup 未知回退 application/octet-stream）、validateOriginalFileName（禁止空/全空白、控制字符 0x00-0x1f/0x7f、`/` `\`、`.`/`..`；≤255 Unicode 码点；不修改原文件名）、splitFileName/dedupeFileName/findAvailableFileName、calculateTotalChunks、getExpectedChunkSize。
+- 注意：`validateOriginalFileName` 中控制字符检测用 charCodeAt 循环，避免 ESLint `no-control-regex`。
+### 2.2 上传会话创建 / 恢复接口
+
+- 文件：`server/src/uploads/{uploads.module.ts, uploads.controller.ts, uploads.service.ts, uploads.dto.ts, uploads-init.spec.ts}`、`server/src/files/file-validators.ts`（`@IsValidFileName`）；AppModule 已导入 `UploadsModule`。
+- `POST /api/uploads/init`（需登录，200）：DTO `InitUploadDto`（fileName 不 trim、`@IsValidFileName`；totalSize `@Type(Number)` + IsInt + Min(0) + Max(MAX_SAFE_INTEGER)；fingerprint/fileHash `@Matches(/^[0-9a-fA-F]{64}$/)`）。服务端再校验：总大小 > `MAX_FILE_SIZE` → 400 `FILE_TOO_LARGE`（details.maxFileSize）；hash 小写规范化；chunkSize 用配置值，totalChunks 由 `calculateTotalChunks` 得出。
+- 会话并发与复用：`$transaction` 内 `SELECT id FROM users WHERE id = ${userId} FOR UPDATE` 串行同一用户 init；先把该用户+指纹下已过期仍 ACTIVE 的会话批量标 `EXPIRED`；查 `(userId, fingerprint, ACTIVE, expiresAt > now)`；存在时校验 `totalSize` 与 `originalName` 一致，否则 409 `CONFLICT`；一致则刷新 `expiresAt` 并返回 `resumed`；不存在则创建 UUID(id)、`expiresAt = now + UPLOAD_SESSION_TTL_DAYS`，返回 `created`。已完成/已取消/已过期会话不复用（不做秒传）。
+- 响应：`{ sessionId, chunkSize, totalChunks, uploadedChunks, missingChunks, status: "created"|"resumed", expiresAt(ISO) }`；`getActualChunkState(session)` 查分片记录并批量（并发 32）`statChunk` 校验磁盘存在与大小，按索引返回真实 uploaded/missing；记录 index/size/checksum/storageKey 异常时删除损坏记录与磁盘文件；磁盘缺失保留记录以便 2.3 重传修复。
+- 指纹约定：`fingerprint = sha256(fileName + "\n" + totalSize + "\n" + lastModified + "\n" + fileHash)`（fileName 原样、lastModified 毫秒整数、fileHash 小写 64 hex）；服务端只校验 64 hex 并小写存储。
+- 测试：uploads-init.spec.ts（401、中文校验/未知字段拒绝/FILE_TOO_LARGE、创建落库、0 字节、resume 刷新/磁盘缺失/大小不符/损坏记录、参数不一致 409、completed/canceled/expired 不复用、4 并发 init 唯一、多用户隔离）。
+## 5. 下一步任务（2.3）要点
+
+- 实现 `PUT /api/uploads/:sessionId/chunks/:index`（需登录）：校验会话归属（非本人 404 NOT_FOUND）、状态 ACTIVE 且未过期（过期 410 SESSION_EXPIRED，MERGING 409 UPLOAD_IN_PROGRESS，其他状态 409 CONFLICT）；index 范围 0..totalChunks-1；校验 `Content-Type: application/octet-stream`、`Content-Length` 等于该片预期大小、`X-Chunk-MD5` 32 位 hex，缺失/不符 400 提前拒绝（不读取 body）。
+- 原始二进制流：controller 用 `@Req()` 获取 request 流，不能用 body parser/`@Body`；用 Transform 边读边计算 MD5、限制字节数（超过预期立即报错），`pipeline` 背压写入；校验失败/中断立即销毁流、storage 清理临时文件；成功则 storage.writeChunk 原子 rename；注意修复 `local-disk.storage.ts` 的 `isNodeFsError`（目前把 AppException 的字符串 code 当作 Node FS 错误，需仅识别 `/^E[A-Z0-9]+$/` 或 `syscall`），保留业务异常。
+- 幂等与并发：已存在同 `(sessionId, chunkIndex)`：先查记录，校验值/大小一致且磁盘存在且大小匹配 → 消费/丢弃请求流后直接返回成功；校验值/大小不同 → 409 CONFLICT（不覆盖、不更新记录）；磁盘缺失/大小不符但记录一致 → 重新写入修复磁盘；不存在 → 流式校验写盘后 `uploadChunk.create`，捕获 P2002 唯一冲突后重查：相同则成功，不同则清理本次文件并 409；成功后滑动续期 `expiresAt = now + TTL` 并返回 `{ chunkIndex, size, checksum }`。
+- 状态在写入后再次检查（会话可能已被并发取消/合并）；非本人统一 404。存储路径只用 storage 生成的 `chunks/<sessionId>/<index>.part`，不用客户端文件名。
+- 集成测试：重复上传幂等、错误 MD5/错误大小/缺失头/非法 index、磁盘丢失重传修复、并发同片（含不同 checksum 冲突）、归属 404、过期/取消/合并状态拒绝、超 5MB 不整文件入内存（至少用 5MB 分片测试流式路径）；测试放在 uploads-chunks.spec.ts。
 
 ## 6. 交接模板（新建会话时把下一待办编号与验收要求写清楚）
 

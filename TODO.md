@@ -214,7 +214,7 @@
 > 2026-12-14：新增 `server/src/files/file-utils.ts`：`extractExtension`（最后一点、小写、≤32）、`categoryForExtension`（PDF/WORD/EXCEL/PPT/IMAGE/VIDEO/AUDIO/OTHER）、`mimeTypeForExtension`（`mime-types@3.0.2` + `@types/mime-types`，未知回退 `application/octet-stream`）、`validateOriginalFileName`（空名/空白/控制字符 CR LF NUL/斜杠反斜杠/`.`/`..` 拒绝，≤255 Unicode 字符，保留中文与空格原样）、`splitFileName`/`dedupeFileName`/`findAvailableFileName`（`报告.pdf`→`报告(1).pdf`，`a.tar.gz`→`a.tar(1).gz`，无扩展名/隐藏文件按最后一点规则）、`calculateTotalChunks`（0 字节为 0，ceil）、`getExpectedChunkSize`（最后一片余数，整倍数时最后一片等于 chunkSize）。验证：19 套件 88 用例通过（覆盖上述全部边界），lint/format/typecheck/build 通过。
 
 ### 2.2 上传会话创建 / 恢复接口
-- [ ] `POST /api/uploads/init`（登录）：
+- [x] `POST /api/uploads/init`（登录）：
   - 请求体：`{ fileName, totalSize, fingerprint, fileHash }`（`fileHash` 为整文件 SHA-256；`fingerprint` 由客户端按约定公式计算）
   - 校验：`totalSize` 在 `0..MAX_FILE_SIZE`（超限返回明确 `FILE_TOO_LARGE`）；文件名合法；`fingerprint` 格式合法；`fileHash` 为 64 位 hex
   - 服务端决定 `chunkSize`（配置值）与 `totalChunks`；忽略/拒绝客户端提交的不一致分片大小
@@ -224,8 +224,10 @@
   - 并发安全：同一用户同一指纹同时 init 只保留一个有效会话（事务/锁或冲突重查）
   - 已完成/已取消/已过期会话不复用（不做秒传，同一文件完成后再次上传产生新文件）
   - `totalSize = 0` 时 `totalChunks = 0`，允许直接进入合并
-- [ ] 关键约定：客户端指纹公式与字段写入文档（建议 `fingerprint = sha256(fileName + '\n' + size + '\n' + lastModified + '\n' + fileHash)`），本地文件变化时指纹变化，不会误续传
+- [x] 关键约定：客户端指纹公式与字段写入文档（建议 `fingerprint = sha256(fileName + '\n' + size + '\n' + lastModified + '\n' + fileHash)`），本地文件变化时指纹变化，不会误续传
 - **完成标准**：新建/恢复两种分支返回正确；已完成会话不返回旧分片；超限与非法参数被拒；单测/集成测试覆盖。
+
+> 2026-12-14：新增 `UploadsModule`/`UploadsController`（`POST /api/uploads/init`，200）与 `UploadsService.init`；`InitUploadDto` 使用 `@IsValidFileName` + 64 hex 校验（未知字段如 chunkSize 被拒绝）；服务端计算 chunkSize/totalChunks；事务内 `SELECT id FROM users WHERE id=? FOR UPDATE` 串行同一用户 init，查找 ACTIVE 未过期会话并校验 totalSize/originalName（不一致 409 CONFLICT），命中则刷新 expiresAt 返回 `status: resumed` + 实际 uploaded/missing（核对记录与磁盘存在/大小，损坏记录清理），否则创建 UUID 会话 `status: created`；过期 ACTIVE 会话顺手标 EXPIRED 且不复用；已完成/已取消不复用；totalSize=0 → totalChunks=0；指纹公式 `sha256(fileName + "\n" + totalSize + "\n" + lastModified + "\n" + fileHash)` 已确定。测试环境 DATA_DIR 指向 `/tmp/arkiv-test-data`（test-setup.ts），新增 `test-utils/auth.ts`、`test-utils/storage.ts`。验证：20 套件 96 用例通过（创建/恢复/磁盘缺失/损坏记录/参数不一致/已完成取消过期不复用/0 字节/4 并发 init 唯一/多用户隔离/中文校验/超限），lint/format/typecheck/build 通过。
 
 ### 2.3 分片上传接口（幂等、流式、校验）
 - [ ] `PUT /api/uploads/:sessionId/chunks/:index`（登录）：
