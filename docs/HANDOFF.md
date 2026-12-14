@@ -1,23 +1,24 @@
 # arkiv 开发交接文档
 
 > 本文件是跨会话交接的唯一入口，用于避免长上下文幻觉。**每完成一个功能点（TODO 编号项）必须更新本文件**，并保证与代码、TODO 一致。
-> 最后更新：2026-12-14 ｜ 最近完成：0.6 ｜ 下一待办：0.7
+> 最后更新：2026-12-14 ｜ 最近完成：0.7 ｜ 下一待办：1.1
 
 ## 1. 当前进度
 
 - 当前阶段：阶段 0（工程初始化与基础设施）
-- 下一待办：**0.7 启动自检与公共配置接口**
+- 下一待办：**1.1 密码哈希与输入规则**（阶段 0 已完成）
 - 已完成功能点与提交记录（最新在上）：
 
 | 任务 | 提交 | 验证方式 |
 | --- | --- | --- |
-| 0.6 存储层抽象与本地磁盘实现 | 见本提交 | 41 测试（路径穿越/原子写/Range/清理）+ lint/typecheck/build/启动健康检查 |
+| 0.7 启动自检与公共配置接口 | 见本提交 | 46 测试 + 实测 4 种启动失败场景与 `/api/config/public` |
+| 0.6 存储层抽象与本地磁盘实现 | `47a5ba8` | 41 测试（路径穿越/原子写/Range/清理）+ lint/typecheck/build/启动健康检查 |
 | 0.5 通用后端基础设施 | `e0e9257` | 28 测试（异常过滤器/健康检查/ValidationPipe/HTTP 集成）+ 实测日志与 SIGTERM |
 | 0.4 Prisma 接入与表结构迁移 | `8c6af01` | 空库 `db:migrate`×2、`db:status`、排序规则/UTC 核验、lint/typecheck/test(16)/build |
 | 0.3 后端 NestJS 脚手架与配置模块 | `908da60` | lint / format:check / typecheck / test（11 用例）/ build / 启动与异常配置实测 |
 | 0.2 本地 MySQL 8 环境 | 见对应提交 | `bash scripts/check-mysql.sh` 输出 OK |
 
-> 0.1 中「根脚本」一项：0.3 已补齐 server 侧转发（`dev`、`build`、`start`、`lint`、`test`、`typecheck`、`format:check`）；0.4 已补 `db:migrate`/`db:generate`/`db:migrate:dev`/`db:status`；前端并行 `dev` 待 4.1，因此暂不勾选。
+> 0.1 中「根脚本」一项：0.3 已补齐 server 侧转发（`dev`、`build`、`start`、`lint`、`test`、`typecheck`、`format:check`）；0.4 已补 `db:migrate`/`db:generate`/`db:migrate:dev`/`db:status`；前端并行 `dev`/web build 待 4.1，因此暂不勾选。
 
 ## 2. 每次新会话的固定流程
 
@@ -134,12 +135,19 @@
 - `data/` 无任何静态服务暴露；后续托管前端 `web/dist` 时注意排除 `data/`。
 - 测试：storage-path.spec.ts（key/扩展名/路径穿越）+ local-disk.storage.spec.ts（分片读写删、失败清理临时文件、临时合并→最终文件、Range 首/中/尾/越界、清理会话临时文件、非法 key、非普通文件 IO 错误）。
 
-## 5. 下一步任务（0.7）要点
+### 0.7 启动自检与公共配置接口
 
-- 启动自检：DB 连通性 + 必要表存在（未迁移提示执行 `npm run db:migrate`）；数据目录可写（StorageService.init）；失败快速退出并输出可读错误。
-- 启动日志输出版本、监听地址、数据目录、关键限制（不输出敏感配置）。
-- `GET /api/config/public`（无需登录）返回 `maxFileSize`、`chunkSize`、`uploadMaxFiles`、`uploadChunkConcurrency`、`uploadChunkRetry`、`pageSize`。
-- 完成标准：DB 未启动/未迁移/目录不可写时启动有明确提示；公共配置接口返回正确值且无敏感字段。
+- `server/src/common/startup/startup-check.service.ts`：`StartupCheckService.assertReady()` 顺序检查：DB `SELECT 1`（失败提示启动 MySQL 与检查 DATABASE_URL，不含配置值）→ 查询 `information_schema.TABLES` 确认 `users/auth_sessions/files/upload_sessions/upload_chunks` 5 张表（缺失提示执行 `npm run db:migrate`）→ `StorageService.init()` 创建目录并检查可写。`REQUIRED_TABLES` 常量导出。`StartupCheckError` 只带 message。
+- `server/src/prisma/prisma.service.ts`：移除 `OnModuleInit` 的 `$connect()`（Prisma 惰性连接），使 DB 不可用错误由 StartupCheckService 统一包装；保留 `onModuleDestroy` 的 `$disconnect` + 日志。
+- `server/src/main.ts`：`app.get(StartupCheckService).assertReady()` 在 `app.listen` 之前执行；成功后输出 `arkiv v<版本>`、监听地址、数据目录、关键限制（不含 DATABASE_URL 等敏感值）；版本读取 `server/package.json`（`config/version.ts`）。启动失败 catch 使用 `process.stderr.write` 同步输出中文错误（之前的 pino 异步日志会被 `process.exit(1)` 丢弃导致空日志，已修复），对未知错误保留脱敏 stack，并 `app?.close()` 后退出码 1。
+- `server/src/config/public-config.controller.ts`：`GET /api/config/public` 返回仅 6 个字段：`maxFileSize/chunkSize/uploadMaxFiles/uploadChunkConcurrency/uploadChunkRetry/pageSize`（当前 1.3 尚未有全局守卫，公开访问；1.3 需标 `@Public()`）。
+- 验证：11 套件 46 用例；实测正常启动、DB 端口不可用、数据库未迁移、缺 DATABASE_URL、DATA_DIR=/dev/null/arkiv 均得到清晰中文报错并退出码 1；`GET /api/config/public` 返回正确 JSON 且无敏感字段。
+
+## 5. 下一步任务（1.1）要点
+
+- 阶段 1 开始。先读 `TODO.md` 1.1：密码哈希 `hashPassword`/`verifyPassword`（argon2id 推荐），密码 6-128 位不过度限制字符集、不 trim；用户名规则（去首尾空格、3-32 位字母/数字/下划线/连字符，注意 MySQL 默认不区分大小写唯一）；显示名称可选 ≤50 字符；登录时不存在用户名执行 dummy 哈希校验防时序枚举；DTO 中文校验；日志不泄露密码/哈希。
+- 建议依赖：`argon2`（需检查 native 安装；若编译困难可用 `@node-rs/argon2` 或 bcrypt cost≥12，但需在交接文档记录选型）。
+- 完成标准：哈希/校验单测、DTO 校验中文提示。
 
 ## 6. 交接模板（新建会话时把下一待办编号与验收要求写清楚）
 

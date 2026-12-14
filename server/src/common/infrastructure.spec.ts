@@ -34,6 +34,30 @@ describe('后端基础设施集成', () => {
     expect(res.headers['x-powered-by']).toBeUndefined();
   });
 
+  it('GET /api/config/public 返回前端运行时配置且不含敏感字段', async () => {
+    const res = await request(app.getHttpServer()).get('/api/config/public');
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      maxFileSize: 10737418240,
+      chunkSize: 5242880,
+      uploadMaxFiles: 3,
+      uploadChunkConcurrency: 3,
+      uploadChunkRetry: 3,
+      pageSize: 20,
+    });
+    expect(Object.keys(res.body as object).sort()).toEqual(
+      [
+        'chunkSize',
+        'maxFileSize',
+        'pageSize',
+        'uploadChunkConcurrency',
+        'uploadChunkRetry',
+        'uploadMaxFiles',
+      ].sort(),
+    );
+    expect(JSON.stringify(res.body)).not.toMatch(/DATABASE_URL|password|arkiv:/);
+  });
+
   it('未知接口返回统一 404 JSON', async () => {
     const res = await request(app.getHttpServer()).get('/api/not-exists');
     expect(res.status).toBe(404);

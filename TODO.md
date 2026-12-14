@@ -118,10 +118,12 @@
 > 2026-12-14：新增 `server/src/storage/`：`StorageService` 抽象、`LocalDiskStorage`、路径安全工具 `storage-path.ts`、全局 `StorageModule`；启动自动创建 `data/{files,chunks,tmp}` 并探测可写；分片路径 `chunks/<uuid>/<index>.part`、临时合并 `tmp/merge-<uuid>-<random>.part`、最终文件 `files/<sha256前缀2位>/<uuid>.<清洗扩展名>`；`pipeline` 流式读写 + 临时文件原子 rename + 失败清理；Range 闭区间读取；ENOENT 与 IO 错误分类；健康检查改为调用 `StorageService.checkWritable()`。验证：10 套件 41 用例通过，lint/format/typecheck/build 通过，启动后健康检查 200 且目录创建成功。
 
 ### 0.7 启动自检与公共配置接口
-- [ ] 启动时检查 DB 连通性与必要表存在（未迁移时提示执行 `npm run db:migrate`），检查数据目录可写；失败即快速退出并输出可读错误
-- [ ] 启动日志输出版本、监听地址、数据目录、关键限制（不输出敏感配置）
-- [ ] `GET /api/config/public`（无需登录）返回前端需要的运行时配置：`maxFileSize`、`chunkSize`、`uploadMaxFiles`、`uploadChunkConcurrency`、`uploadChunkRetry`、`pageSize`
+- [x] 启动时检查 DB 连通性与必要表存在（未迁移时提示执行 `npm run db:migrate`），检查数据目录可写；失败即快速退出并输出可读错误
+- [x] 启动日志输出版本、监听地址、数据目录、关键限制（不输出敏感配置）
+- [x] `GET /api/config/public`（无需登录）返回前端需要的运行时配置：`maxFileSize`、`chunkSize`、`uploadMaxFiles`、`uploadChunkConcurrency`、`uploadChunkRetry`、`pageSize`
 - **完成标准**：DB 未启动/未迁移/目录不可写时启动有明确提示；公共配置接口返回正确值且无敏感字段。
+
+> 2026-12-14：新增 `StartupCheckService`（`common/startup`）：启动前检查 DB `SELECT 1`、5 张业务表是否存在（缺失提示执行 `npm run db:migrate`）、调用 `StorageService.init()` 检查数据目录；`PrismaService` 改为惰性连接以便统一包装启动错误；`main.ts` 启动自检通过后才监听端口并输出版本/地址/数据目录/关键限制，启动失败用同步 stderr 输出可读中文错误（避免 pino 异步缓冲丢失）并以退出码 1 退出；新增 `GET /api/config/public` 仅返回 6 个前端配置字段。验证：lint/format/typecheck/test（11 套件 46 用例）/build 通过；实测正常启动日志完整、DB 不可用/缺表/缺 DATABASE_URL/DATA_DIR 不可写均退出码 1 且有明确中文提示。
 
 ---
 

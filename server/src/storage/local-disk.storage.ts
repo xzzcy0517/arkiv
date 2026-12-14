@@ -90,7 +90,9 @@ export class LocalDiskStorage extends StorageService implements OnModuleInit {
         mkdir(this.dir(TMP_DIR), { recursive: true }),
       ]);
     } catch (error) {
-      throw new StorageError('IO_ERROR', '初始化数据目录失败', { cause: error });
+      throw new StorageError('IO_ERROR', '初始化数据目录失败，请检查 DATA_DIR 配置与目录权限', {
+        cause: error,
+      });
     }
     await this.checkWritable();
   }
