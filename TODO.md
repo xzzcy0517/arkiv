@@ -338,10 +338,10 @@
 - [x] 单测/集成测试：分页无重复无遗漏、新数据插入时游标稳定、中文搜索、组合筛选、空结果
 - **完成标准**：列表/筛选/搜索/游标分页行为正确且有索引依据。
 
-> 2026-12-14：新增 `FilesModule`/`FilesService`/`FilesController`、`ListFilesQueryDto`、游标工具 `file-cursor.ts`、`escapeLikePattern`；`GET /api/files` 使用 `$queryRaw` + `Prisma.sql` 参数化查询：`(uploaded_at, id) < (?, ?)` keyset 游标（base64url JSON `{t,i}`）、`ORDER BY uploaded_at DESC, id DESC LIMIT pageSize+1`、分类筛选、中文关键字模糊搜索（`LIKE ? ESCAPE '!'` 并转义 `%` `_` `\`，utf8mb4_0900_ai_ci 不区分大小写）、pageSize 默认配置 20 最大 100；返回 `{ items: FileItem[], nextCursor, hasMore }`，上传人取快照；`GET /api/files/:id` 返回 FileItem，非法/不存在 404。验证：30 套件 146 用例通过（分页无重复无遗漏、同时间 id 倒序、新数据插入游标稳定、默认 20/上限 100、中文搜索与通配符转义、分类组合、空结果、详情 404/401）；实测 10,000 条数据 EXPLAIN：无筛选/游标走 `files_uploaded_at_id_idx`，分类/分类+游标走 `files_category_uploaded_at_id_idx`（Backward index scan / ref）；API 40 次请求 P95：默认 3.5ms、分类 2.9ms、关键字 2.7ms、组合 5.2ms、深度游标 3.1ms、pageSize=100 3.5ms，全部远低于 500ms。lint/format/typecheck/build 通过。
+> 2026-12-14：新增 `FilesModule`/`FilesService`/`FilesController`、`ListFilesQueryDto`、游标工具 `file-cursor.ts`、`escapeLikePattern`；`GET /api/files` 使用 `$queryRaw` + `Prisma.sql` 参数化查询：`(uploaded_at, id) < (?, ?)` keyset 游标（base64url JSON `{t,i}`）、`ORDER BY uploaded_at DESC, id DESC LIMIT pageSize+1`、分类筛选、中文关键字模糊搜索（`LIKE ? ESCAPE '!'` 并转义 `%` `_` `\`，utf8mb4_0900_ai_ci 不区分大小写）、pageSize 默认配置 20 最大 100；返回 `{ items: FileItem[], nextCursor, hasMore }`，上传人取快照；`GET /api/files/:id` 返回 FileItem，非法/不存在 404。验证：31 套件 149 用例通过（后续 3.2 增至 35 套件 163 用例）（分页无重复无遗漏、同时间 id 倒序、新数据插入游标稳定、默认 20/上限 100、中文搜索与通配符转义、分类组合、空结果、详情 404/401）；实测 10,000 条数据 EXPLAIN：无筛选/游标走 `files_uploaded_at_id_idx`，分类/分类+游标走 `files_category_uploaded_at_id_idx`（Backward index scan / ref）；API 40 次请求 P95：默认 3.5ms、分类 2.9ms、关键字 2.7ms、组合 5.2ms、深度游标 3.1ms、pageSize=100 3.5ms，全部远低于 500ms。lint/format/typecheck/build 通过。
 
 ### 3.2 流式文件读取服务（Range / HEAD）
-- [ ] 公共流式读取服务（供 `/content` 与 `/download` 复用）：
+- [x] 公共流式读取服务（供 `/content` 与 `/download` 复用）：
   - 按文件记录查 `storage_key`，磁盘 stat 获取真实大小（与 DB 大小不一致时记录告警/按实际安全处理）
   - 支持 `Range` 请求：单区间 `bytes=start-end`、`bytes=start-`、`bytes=-suffix`；非法/越界/多区间返回 `416` + `Content-Range: bytes */size`；正常返回 `206` + `Content-Range` + 准确 `Content-Length` + `Accept-Ranges: bytes`
   - 支持 `HEAD` 请求返回同等响应头无 body
@@ -350,6 +350,8 @@
   - 安全：所有文件响应加 `Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'` 或等效隔离策略，避免上传的 SVG/HTML 等在同源直接打开造成 XSS；不支持预览的类型可强制 `application/octet-stream`/附件
   - 错误：记录不存在 404；磁盘缺失 404/410 并记录错误日志；流中错误销毁响应
 - **完成标准**：Range（首段/中段/尾段/越界/HEAD）测试正确；大文件内存平稳；播放器可拖动。
+
+> 2026-12-14：新增 `files/range.ts`（严格单区间 Range 解析：`bytes=start-end`、`bytes=start-`、`bytes=-suffix`，end 超长按 RFC 截断，多区间/非法/越界/0 字节带 Range 返回 unsatisfiable）、`files/content-disposition.ts`（RFC 5987 编码 + ASCII 安全回退 + 去控制字符防头注入）、`files/file-stream.service.ts`（`FileStreamService`，已加入 FilesModule providers/exports）：按 ID 查记录 → storage.statFile 取真实大小（DB 大小不一致 warn 并按磁盘实际处理；磁盘缺失 error 日志 + 404）→ 设置 nosniff、`Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'`、`Cache-Control: private, no-store`、ETag（id-size-mtime）、Accept-Ranges；Range 合法 206 + Content-Range + Content-Length，无 Range 200，非法 416 + Content-Range bytes */size + JSON `RANGE_NOT_SATISFIABLE`（新增错误码）；HEAD 返回同等头无 body；支持 If-None-Match 304；`pipeline(createFileReadStream, res)` 背压并在客户端断开时销毁流。验证：35 套件 163 用例通过（range 全部边界、Content-Disposition 编码、HTTP 集成 200/206/416/HEAD/304/0 字节/大小不一致/磁盘缺失/未登录 401），lint/format/typecheck/build 通过。
 
 ### 3.3 下载与内联内容接口
 - [ ] `GET /api/files/:id/content`（登录）：用于预览的内联流式响应，复用 3.2；按分类决定是否 inline（仅 PDF/图片/视频/音频可内联；其他类型按附件或安全头处理）
