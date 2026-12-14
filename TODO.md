@@ -420,10 +420,12 @@
 > 2026-12-14：新增 `stores/setup.ts`（setup 状态缓存+并发共享 ensure/setInitialized/reset）、`router/guards.ts`（`routes` 与 `installRouteGuards`）、`router/index.ts`（createAppRouter + createWebHistory 默认 router）、占位视图 Setup/Login/Files/Preview/Admins/NotFound 与 `layouts/MainLayout.vue`；路由：`/setup`、`/login`、`/`→`/files`、`/files`、`/files/:id/preview`、`/admins`（meta.requiresSuperAdmin）、`/:pathMatch(.*)*` 404。守卫逻辑：拉取/缓存 setup/status（失败提示并阻止）→ 未初始化非 /setup 全部重定向 /setup → 已初始化访问 /setup 按登录态跳 /files 或 /login → /login 已登录跳 /files → 404 匿名可访问 → 业务路由首次 fetchMe（userStore.checked 避免重复请求）未登录跳 `/login?redirect=<fullPath>` → /admins 子管理员提示无权限跳 /files。`App.vue` 改 `<router-view/>`；`main.ts` 接入 router 并将 401 处理器改为 router.replace 跳登录携带 redirect。验证：web lint/typecheck/build 通过；Vitest 5 文件 15 用例（新增 guard.spec 6 用例覆盖初始化前后、登录前后、子管理员访问管理页、404、状态接口失败）。
 
 ### 4.4 首次初始化页面
-- [ ] 表单：用户名、密码、确认密码（可选显示名称），前端校验与后端规则一致
-- [ ] 提交 `POST /api/setup/init`；成功自动登录并进入 `/files`；若返回 409 提示并跳转登录
-- [ ] 错误提示明确、提交按钮 loading 防重复提交
+- [x] 表单：用户名、密码、确认密码（可选显示名称），前端校验与后端规则一致
+- [x] 提交 `POST /api/setup/init`；成功自动登录并进入 `/files`；若返回 409 提示并跳转登录
+- [x] 错误提示明确、提交按钮 loading 防重复提交
 - **完成标准**：首次访问自动进入初始化页，创建成功后可直接进入系统。
+
+> 2026-12-14：实现 `web/src/views/SetupView.vue`：居中卡片表单（用户名、密码、确认密码、可选显示名称），前端校验规则与后端一致（用户名 trim 后 3-32 位字母数字下划线连字符；密码按 Unicode 码点数 6-128 且禁止全空白、不 trim；确认密码一致；显示名称 ≤50）；`@keyup.enter` 与按钮 loading 防重复提交；`setupInit` 调用配置 skipErrorToast，组件内展示错误 alert；409 `SETUP_ALREADY_DONE` 时标记已初始化并跳转 `/login`；成功后设置 userStore 用户、setupStore.setInitialized(true) 并 `router.replace("/files")`。验证：web lint/typecheck/build 通过。
 
 ### 4.5 登录、退出与修改本人密码
 - [ ] 登录页：用户名/密码、回车提交、loading；失败展示统一错误「用户名或密码错误」；成功后更新用户状态并按 `redirect` 回跳

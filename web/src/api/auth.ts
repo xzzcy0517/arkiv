@@ -22,7 +22,7 @@ export function fetchSetupStatus(): Promise<{ initialized: boolean }> {
 }
 
 export function setupInit(payload: SetupInitPayload): Promise<PublicUser> {
-  return post<PublicUser>('/setup/init', payload);
+  return post<PublicUser>('/setup/init', payload, { skipErrorToast: true });
 }
 
 export function login(payload: LoginPayload): Promise<PublicUser> {
