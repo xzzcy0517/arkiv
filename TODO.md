@@ -536,34 +536,44 @@
 ## 阶段 6：文件预览、下载与删除（前端）
 
 ### 6.1 预览页面框架
-- [ ] 路由 `/files/:id/preview` 需要登录；进入时请求 `GET /api/files/:id`，加载中/404（已删除或不存在）状态处理
-- [ ] 顶部信息区：文件名、类型、大小、上传人、上传时间；操作：下载源文件、删除（带确认）、关闭/返回列表
-- [ ] 按分类渲染对应预览组件；不支持预览类型展示信息卡 + 下载入口 + 提示文案
-- [ ] 预览加载失败统一兜底提示「无法预览，请下载查看」并给下载按钮
+- [x] 路由 `/files/:id/preview` 需要登录；进入时请求 `GET /api/files/:id`，加载中/404（已删除或不存在）状态处理
+- [x] 顶部信息区：文件名、类型、大小、上传人、上传时间；操作：下载源文件、删除（带确认）、关闭/返回列表
+- [x] 按分类渲染对应预览组件；不支持预览类型展示信息卡 + 下载入口 + 提示文案
+- [x] 预览加载失败统一兜底提示「无法预览，请下载查看」并给下载按钮
 - **完成标准**：预览页信息完整，返回/关闭回到列表并保留原筛选现场（若从列表进入）。
 
+> 2026-12-14：实现 `web/src/views/PreviewView.vue`：`/files/:id/preview` 通过 `getFile` 加载（loading 骨架/404 或加载失败 el-result + 返回列表）；顶部信息区展示返回按钮、类型标签、文件名、上传人、上传时间、类型；操作「下载源文件」（`utils/download.ts` `downloadFile` 同源 `/api/files/:id/download`）与「删除」（`confirmDeleteFile` 二次确认 → `deleteFile` → 成功提示 → `goBackToList`：history.back 为 `/files` 则 `router.back()` 保留列表 query 现场，否则 `router.push("/files")`）；按 category 分发 PdfPreview/ImagePreview/MediaPreview/UnsupportedPreview；`watch(route.params.id)` 支持同路由切换文件；`utils/download.ts` 新增。浏览器实测：从带 keyword query 的列表进入预览点返回，列表 URL query 与搜索结果保留；预览页删除确认后返回 /files 且文件从列表消失。
+
 ### 6.2 PDF 预览
-- [ ] 集成 `pdfjs-dist`：配置 worker（Vite 适配），加载 `/api/files/:id/content`（同源 Cookie 鉴权，利用服务端 Range 按需加载）
-- [ ] 页面渲染按需/懒加载（IntersectionObserver 或分页渲染 + 虚拟化），大 PDF 不一次性渲染/加载全部页
-- [ ] 工具栏：上一页/下一页、页码输入/总页数、放大/缩小/适应宽度、全屏
-- [ ] 加载进度/错误处理（损坏、加密 PDF 给出提示与下载引导）；离开页面释放 pdf.js 资源
+- [x] 集成 `pdfjs-dist`：配置 worker（Vite 适配），加载 `/api/files/:id/content`（同源 Cookie 鉴权，利用服务端 Range 按需加载）
+- [x] 页面渲染按需/懒加载（IntersectionObserver 或分页渲染 + 虚拟化），大 PDF 不一次性渲染/加载全部页
+- [x] 工具栏：上一页/下一页、页码输入/总页数、放大/缩小/适应宽度、全屏
+- [x] 加载进度/错误处理（损坏、加密 PDF 给出提示与下载引导）；离开页面释放 pdf.js 资源
 - **完成标准**：翻页、缩放、全屏可用；大 PDF 首屏加载快、Range 请求正常。
 
+> 2026-12-14：实现 `PdfPreview.vue`：`pdfjs-dist@6.5.438` + Vite `?url` 引入 `pdf.worker.min.mjs` 配置 `GlobalWorkerOptions.workerSrc`；`getDocument({ url: /api/files/:id/content, withCredentials: true })` 利用服务端 Range 加载；工具栏上一页/下一页/页码输入/总页数/缩小/放大/适应宽度/全屏；仅渲染当前页（分页懒渲染，不一次性渲染全部页）；canvas 按 devicePixelRatio 输出清晰渲染、适应宽度根据容器宽度计算 scale；加载进度通过 onProgress 进度条；加密 PDF（PasswordException）与损坏/解析失败分别给出中文提示 + 下载引导；离开页面取消渲染任务并 destroy loadingTask。浏览器实测预览文档.pdf 成功渲染 canvas（900×600）且工具栏可用。
+
 ### 6.3 图片预览
-- [ ] 支持 jpg/jpeg/png/gif/webp/bmp/svg；使用 `<img>` 加载 `/content`（避免 SVG 脚本执行风险）
-- [ ] 自适应显示；放大/缩小/重置缩放；全屏查看；加载失败提示并引导下载
+- [x] 支持 jpg/jpeg/png/gif/webp/bmp/svg；使用 `<img>` 加载 `/content`（避免 SVG 脚本执行风险）
+- [x] 自适应显示；放大/缩小/重置缩放；全屏查看；加载失败提示并引导下载
 - **完成标准**：各图片格式正常显示，缩放与全屏可用。
 
+> 2026-12-14：实现 `ImagePreview.vue`：支持 jpg/jpeg/png/gif/webp/bmp/svg 通过 `<img :src="/api/files/:id/content">` 展示（SVG 不使用 innerHTML/v-html，避免脚本执行）；自适应显示（max-width/max-height）、缩小/重置缩放/放大（25%-500% 宽度缩放、舞台可滚动）、全屏（Fullscreen API + fullscreenchange 同步）、加载中 v-loading、加载失败 `PreviewFallback` 提示「图片加载失败，无法预览，请下载查看」+ 下载按钮。浏览器实测 PNG 与 SVG 均正确加载（naturalWidth 320×200 / 200×120）。
+
 ### 6.4 视频与音频预览
-- [ ] 视频：HTML5 `<video controls preload="metadata">`，src 指向 `/content`；支持播放/暂停、拖动进度、音量、全屏（原生控件）；依赖服务端 Range 实现边下边播与拖动定位
-- [ ] 音频：HTML5 `<audio controls>`，播放/暂停、进度、音量
-- [ ] 监听 `error` 事件：浏览器不支持格式/编码失败时展示「当前格式无法在线预览，请下载查看」+ 下载按钮
-- [ ] 元数据加载中状态；离开页面暂停并释放资源
+- [x] 视频：HTML5 `<video controls preload="metadata">`，src 指向 `/content`；支持播放/暂停、拖动进度、音量、全屏（原生控件）；依赖服务端 Range 实现边下边播与拖动定位
+- [x] 音频：HTML5 `<audio controls>`，播放/暂停、进度、音量
+- [x] 监听 `error` 事件：浏览器不支持格式/编码失败时展示「当前格式无法在线预览，请下载查看」+ 下载按钮
+- [x] 元数据加载中状态；离开页面暂停并释放资源
 - **完成标准**：mp4/webm 等可播放且拖动正常；mp3/wav/m4a 可播放；不支持格式有明确提示。
 
+> 2026-12-14：实现 `MediaPreview.vue`：视频使用 `<video controls preload="metadata" :src="/api/files/:id/content">`、音频使用 `<audio controls preload="metadata">`，依赖服务端 Range 边下边播/拖动；未加载完成显示「正在加载媒体信息...」；`error` 事件显示 `PreviewFallback`「当前格式无法在线预览，请下载查看」+ 下载按钮；离开页面 pause + 移除 src + load 释放资源。浏览器实测 WAV（duration 1s, readyState 4）与 MP4（duration 2s, 320×240, readyState 4）正常加载播放。
+
 ### 6.5 不支持站内预览的类型
-- [ ] Word/Excel/PPT、压缩包及其他类型：展示文件信息、提示不支持在线预览、下载源文件按钮
+- [x] Word/Excel/PPT、压缩包及其他类型：展示文件信息、提示不支持在线预览、下载源文件按钮
 - **完成标准**：符合 3.5 表格要求，不出现空白页。
+
+> 2026-12-14：实现 `UnsupportedPreview.vue`：Word/Excel/PPT/OTHER 展示类型徽标、文件名、类型与格式化大小、提示「该文件类型暂不支持在线预览，请下载源文件后在本地软件中查看。」与「下载源文件」按钮；浏览器实测 DOCX 信息卡正常展示且无空白页。
 
 ### 6.6 下载与删除交互
 - [ ] 列表与预览页均有下载入口；下载走 `/api/files/:id/download`，保留原始中文文件名，大文件流式不占内存
