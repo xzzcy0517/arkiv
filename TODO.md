@@ -398,12 +398,14 @@
 > 2026-12-14：初始化 `web/`：Vue 3.5.47 + Vite 7.3.8 + TypeScript 5.9 strict + Element Plus 2.14.9（`zh-cn` locale 全量引入）+ Pinia 3.0.4 + Vue Router 4.6.5 + Axios 1.22 + pdfjs-dist 6.5.438 + hash-wasm 4.13.0；ESLint 9 flat config（typescript-eslint + eslint-plugin-vue + prettier）、Prettier、Vitest 5.1.2 + @vue/test-utils + jsdom；`vite.config.ts` 开发服务器 127.0.0.1:5173、`/api` 代理到 `VITE_API_TARGET`（默认 http://127.0.0.1:3000）；全局样式与 Element Plus 中文 locale；根脚本已补 `dev`（concurrently 并行 server+web）、`build`、`start`、`lint`、`format:check`、`typecheck`、`test`；NestJS 通过 `@nestjs/serve-static@5.0.5` 在生产构建存在 `web/dist/index.html` 时托管前端（`ServeStaticModule` `exclude: ["/api", "/api/*path"]`，SPA fallback，不暴露 data/）。验证：`npm run lint/format:check/typecheck/test/build` 通过；实测 `npm run dev` 页面 200 且 `http://127.0.0.1:5173/api/health` 代理返回 200；生产构建后 Nest 服务 `/` 与 `/files/...` 返回 index.html、`/api/health` JSON、`/api/not-exists` 统一 404；`npm run build` 成功。
 
 ### 4.2 请求层与全局状态
-- [ ] Axios 实例：`baseURL: '/api'`、`withCredentials: true`、超时设置、统一错误处理（解析 `{ code, message }`、消息提示去重）
-- [ ] 401 统一处理：清除用户状态并跳转登录页（携带当前路径作为登录后回跳）
-- [ ] Pinia 用户 store：`user`、`isSuperAdmin`、`fetchMe()`、`logout()`
-- [ ] Pinia 配置 store：启动拉取 `/api/config/public` 并缓存（文件大小上限、分片配置等）
-- [ ] 通用工具：日期本地化格式化、文件大小 KB/MB/GB 格式化、文件类型图标/标签映射、确认弹窗封装
+- [x] Axios 实例：`baseURL: '/api'`、`withCredentials: true`、超时设置、统一错误处理（解析 `{ code, message }`、消息提示去重）
+- [x] 401 统一处理：清除用户状态并跳转登录页（携带当前路径作为登录后回跳）
+- [x] Pinia 用户 store：`user`、`isSuperAdmin`、`fetchMe()`、`logout()`
+- [x] Pinia 配置 store：启动拉取 `/api/config/public` 并缓存（文件大小上限、分片配置等）
+- [x] 通用工具：日期本地化格式化、文件大小 KB/MB/GB 格式化、文件类型图标/标签映射、确认弹窗封装
 - **完成标准**：请求错误有统一中文提示；登录过期自动跳登录；配置可被各页面读取。
+
+> 2026-12-14：新增 `web/src/types.ts`（UserRole/FileCategory/PublicUser/PublicConfig/FileItem/AdminUserItem/UploadInitResponse 等）、`api/http.ts`（Axios 实例 baseURL `/api`、withCredentials、timeout 30s；响应拦截器解析 `{code,message,details}` 为 `ApiError`，网络/超时中文提示，`ElMessage grouping` 去重，401 调用可注入 `setUnauthorizedHandler` 统一处理，`skipErrorToast`/`skipAuthRedirect` 可关闭；导出 get/post/put/patch/del/isApiError/getErrorMessage）、`api/auth.ts`/`api/config.ts`/`api/admins.ts`；`stores/user.ts`（user/loading/isLoggedIn/isSuperAdmin/setUser/reset/fetchMe/login/logout）、`stores/config.ts`（load(force) 缓存+并发共享请求+reset）；`utils/date.ts`、`utils/file.ts`（分类标签与筛选项、1024 进制大小格式化）、`utils/confirm.ts`（统一确认/删除二次确认）；`main.ts` 接入 Pinia、预加载公共配置、注册 401 处理器（清用户状态并按当前路径 redirect 跳登录，4.3 接 router 后改为 router 导航）；Avatar App.vue 占位页保留。验证：web lint/typecheck/build 通过；Vitest 4 文件 9 用例通过（date/file 工具、config store 缓存/并发/强制刷新、http 错误映射/401 处理器/跳过选项/网络与超时中文提示）。
 
 ### 4.3 路由与路由守卫
 - [ ] 路由规划：`/setup`、`/login`、`/files`（首页重定向）、`/files/:id/preview`、`/admins`、404
