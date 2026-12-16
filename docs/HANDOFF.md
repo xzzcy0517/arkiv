@@ -1,22 +1,25 @@
 # arkiv 开发交接文档
 
 > 本文件是跨会话交接的唯一入口，用于避免长上下文幻觉。**每完成一个功能点（TODO 编号项）必须更新本文件**，并保证与代码、TODO 一致。
-> 最后更新：2026-12-17 ｜ 最近完成：生产部署文档（docs/DEPLOYMENT.md） ｜ 状态：阶段 0–7 开发完成，阶段 8 部署尚未执行
+> 最后更新：2026-12-17 ｜ 最近完成：生产部署（MySQL 8.0 / Nginx / HTTPS / systemd / 备份） ｜ 状态：已部署可访问，待首次初始化超级管理员与完整业务验收
 
-## 0. 最新交接（2026-12-17：已生成生产部署文档，尚未部署）
+## 0. 最新交接（2026-12-17：生产部署已完成，待首次初始化）
 
 - **当前工作目录**：`/opt/arkiv`（Ubuntu 22.04.5 LTS 云服务器），分支 `main`，与 `origin/main` 同步；远端 `git@github.com:xzzcy0517/arkiv.git`（SSH 密钥可用）。
-- **代码状态**：阶段 0–7 功能开发全部完成并通过本地验收；服务器上**尚未** `npm ci`、未构建 `dist`、未安装 MySQL/Nginx/Certbot、未配置生产 `.env`、未启动服务。
-- **本次新增/更新**：
-  - `docs/DEPLOYMENT.md`：完整生产部署与运维文档（环境盘点与缺口、MySQL/Nginx/Certbot/systemd 部署步骤、DNS/HTTPS、首次初始化、验收、备份恢复、日常维护、升级回滚、故障排查、灾难恢复）。
-  - 同步更新 `AGENTS.md`、`README.md`、`TODO.md`（阶段 8 清单）与本文件顶部摘要。
-- **服务器环境摘要（2026-12-17 实测）**：
-  - Ubuntu 22.04.5 LTS，2 vCPU / 1.7 GiB RAM / 40 GB 磁盘（可用约 34 GB），**无 Swap**；公网 IP `120.76.43.51`，内网 `172.25.220.149`。
-  - 已有：Node.js v24.24.0、npm 11.21.3、Git/GitHub SSH、gcc/g++/make/python3/openssl/rsync/systemd/ufw/logrotate 等；80/443/3306/3000 端口空闲。
-  - 缺失：MySQL 8.0 服务端/客户端（apt 可装 8.0.46）、Nginx（1.18.0）、Certbot（1.21.0）；UFW 未启用；`arkiv.iwujiang.cc` 与 `iwujiang.cc` 当前无 DNS 解析。
-- **目标访问地址**：`https://arkiv.iwujiang.cc`（需先在 DNS 添加 A 记录指向 `120.76.43.51`，并放行云安全组/UFW 的 80、443；仅放行 22 建议限制来源 IP，禁止放行 3000/3306）。
-- **下一步**：如需实际部署，请严格按照 `docs/DEPLOYMENT.md` 第 12 章 checklist 执行；**除非用户明确要求，否则不要自动执行部署、安装软件或修改服务器配置**。部署后立即完成 `/setup` 超级管理员初始化，配置备份定时器并做恢复演练。
-- **说明**：本文件下方 `## 1` 及之后内容为 2026-12-14 本地开发阶段的历史记录与实现细节，其中出现的 macOS 路径与本机 MySQL 状态属于历史环境；当前服务器环境以本节和 `docs/DEPLOYMENT.md` 为准。
+- **功能状态**：阶段 0–7 开发完成；阶段 8 已按 `docs/DEPLOYMENT.md` 在本服务器完成部署，访问地址 <https://arkiv.iwujiang.cc>。
+- **已部署内容**：
+  - 系统：创建 2 GiB Swap、设置 UTC、启用 UFW（仅放行 22/80/443，默认拒绝入站）。
+  - MySQL：安装 `mysql-server 8.0.46` 并运行，仅监听 `127.0.0.1:3306/33060`，UTC/utf8mb4，`arkiv` 库与 `'arkiv'@'127.0.0.1'` 最小权限账号已创建。
+  - 应用：生产 `/opt/arkiv/.env`（`root:arkiv 640`，`NODE_ENV=production`、`COOKIE_SECURE=true`、`DATA_DIR=/opt/arkiv/data`、强密码）；已完成 `npm ci`、`npm run db:generate`、`npm run db:migrate`（2 个迁移）、`npm run build`；`arkiv.service` 以 `arkiv` 用户运行（数据目录归属 `arkiv:arkiv` 750），`http://127.0.0.1:3000/api/health` 返回 ok。
+  - Nginx/Certbot：已配置代理（关闭缓冲、300s 超时、`client_max_body_size 16m`）与 `/api/auth/login` 限流（10r/m）；Let's Encrypt 证书已签发（有效期至 2027-03-16），HTTP→HTTPS 301，`certbot.timer` 已启用，`certbot renew --dry-run --no-random-sleep-on-renew` 通过。
+  - 备份：`/usr/local/sbin/arkiv-backup` 与 `arkiv-backup.timer`（每日 UTC 03:30）已启用；手动备份成功（`/var/backups/arkiv/20261216T173838Z/`），已在临时库 `arkiv_restore_test` 完成恢复演练后清理临时库。
+- **当前状态**：`https://arkiv.iwujiang.cc/api/health` 正常；前端 `/`、`/files` 返回 200；未登录 `/api/files` 返回 401；**`/api/setup/status` 仍为 `{"initialized":false}`，超级管理员尚未创建**。
+- **重要待办**：
+  1. **立即**用浏览器打开 <https://arkiv.iwujiang.cc/setup> 创建超级管理员（强密码），完成后确认入口关闭；
+  2. 按 `docs/DEPLOYMENT.md` 6.2 完成登录、上传（含大文件与断点续传）、预览、下载、删除、账号管理、重启持久化验收；
+  3. 复核阿里云安全组实际规则：用户反馈暂未放行，但 Certbot HTTP-01 校验成功且公网 HTTP/HTTPS 可达，说明当前 80 实际可达（可能默认规则或回环），上线前确认最终仅放行 22/80/443、禁止 3000/3306；
+  4. 配置异机/对象存储备份或 ECS 自动快照、监控告警（可选 fail2ban/SSH 加固）。
+- **说明**：本文件下方 `## 1` 及之后内容为 2026-12-14 本地开发阶段的历史记录与实现细节，其中出现的 macOS 路径与本机 MySQL 状态属于历史环境；当前服务器环境与部署状态以本节及 `docs/DEPLOYMENT.md`（含 1.4 实际部署记录、第 12 章 checklist）为准。
 
 ## 1. 当前进度
 

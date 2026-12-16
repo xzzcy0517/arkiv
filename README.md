@@ -2,7 +2,7 @@
 
 内部使用的**文档资源管理系统**（简体中文、PC 端浏览器）：超级管理员与子管理员登录后，可上传任意类型文件、集中管理、在线预览常见文件、下载源文件并删除文件；超级管理员可管理子管理员账号。
 
-> 当前已完成 `TODO.md` 中的全部开发任务（阶段 0–7），前后端可在本地完整运行；生产部署与运维方案见 [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md)（目标地址 `https://arkiv.iwujiang.cc`，**截至 2026-12-17 仅完成部署文档，尚未在服务器执行部署**）。技术实现按生产可用标准建设：MySQL 8 + NestJS + Prisma + Vue 3 + Vite，大文件分片上传、断点续传、流式合并/下载/Range、Web Worker 哈希、过期清理定时任务等。
+> 当前已完成 `TODO.md` 中的全部开发任务（阶段 0–7），并已于 2026-12-17 在本服务器完成生产部署：可通过 <https://arkiv.iwujiang.cc> 访问（MySQL 8.0、Nginx、Certbot/HTTPS、systemd、每日备份定时器均已就绪；**首次超级管理员尚未初始化，请立即打开 `/setup` 创建**）。部署与运维文档见 [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md)。技术实现按生产可用标准建设：MySQL 8 + NestJS + Prisma + Vue 3 + Vite，大文件分片上传、断点续传、流式合并/下载/Range、Web Worker 哈希、过期清理定时任务等。
 
 ## 功能概览
 
@@ -115,7 +115,9 @@ npm run start          # 启动 NestJS（默认端口 3000，同时托管前端�
 
 ## 生产部署
 
-生产环境（Ubuntu 22.04 + 本机 MySQL 8.0 + Nginx + Certbot + systemd，单端口同源部署）的完整步骤、服务器环境盘点、HTTPS/域名配置、备份恢复、升级回滚与故障排查见 **[docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md)**。
+生产环境（Ubuntu 22.04 + 本机 MySQL 8.0 + Nginx + Certbot + systemd，单端口同源部署）的完整步骤、服务器环境盘点、实际部署记录、HTTPS/域名配置、备份恢复、升级回滚与故障排查见 **[docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md)**。
+
+> 部署状态（2026-12-17）：已部署并可通过 <https://arkiv.iwujiang.cc> 访问；`/api/health` 正常，证书有效（Let's Encrypt，有效期至 2027-03-16），每日冷备份与临时库恢复演练已完成；待用户在 `/setup` 完成首次超级管理员初始化后做完整业务验收。
 
 部署要点摘要：
 

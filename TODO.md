@@ -657,42 +657,44 @@
 
 ---
 
-## 阶段 8：生产部署与运维（独立文档，尚未执行）
+## 阶段 8：生产部署与运维（2026-12-17 基础设施/应用/HTTPS/本机备份已部署，首次初始化与完整验收待完成）
 
 > 部署目标：Ubuntu 22.04 + 本机 MySQL 8.0 + Nginx + Certbot + systemd，访问地址 `https://arkiv.iwujiang.cc`。
-> 完整步骤、环境盘点、备份恢复、升级回滚与排障见 `docs/DEPLOYMENT.md`。
-> 2026-12-17：本阶段仅完成部署文档编写与服务器环境盘点，**未执行任何实际部署操作**。
+> 完整步骤、环境盘点、实际部署记录、备份恢复、升级回滚与排障见 `docs/DEPLOYMENT.md`（1.4 为实际部署记录，第 12 章为更新后的 checklist）。
+> 2026-12-17：已按文档完成服务器部署并通过 HTTPS 访问；**待用户立即在 `/setup` 创建超级管理员并完成业务验收**。
 
 ### 8.1 部署文档与交接
-- [x] 生成 `docs/DEPLOYMENT.md`：当前服务器环境盘点与缺口、部署架构、系统/MySQL/Nginx/HTTPS/systemd 步骤、首次初始化与验收、备份恢复、日常维护、升级回滚、排障与灾难恢复
-- [x] 同步更新 `README.md`、`AGENTS.md`、`docs/HANDOFF.md`、`TODO.md` 与本检查清单
+- [x] 生成 `docs/DEPLOYMENT.md`：服务器环境盘点与缺口、部署架构、系统/MySQL/Nginx/HTTPS/systemd 步骤、首次初始化与验收、备份恢复、日常维护、升级回滚、排障与灾难恢复
+- [x] 部署后同步更新 `docs/DEPLOYMENT.md`（1.4 实际部署记录、第 12 章检查清单）、`README.md`、`AGENTS.md`、`docs/HANDOFF.md`、`TODO.md`
 - **完成标准**：文档内容与当前仓库代码/服务器实际环境一致，下一次 Agent 可据此直接接手。
 
-### 8.2 服务器基础设施准备（待执行）
-- [ ] 云控制台：确认固定公网 IP `120.76.43.51`；安全组仅放行 22/80/443；添加 DNS A 记录 `arkiv.iwujiang.cc → 120.76.43.51`
-- [ ] 服务器：创建 2 GB Swap、设置 UTC、安装 `mysql-server`、`nginx`、`certbot`、`python3-certbot-nginx`、`ufw`、`rsync`
-- [ ] 配置 UFW 与云安全组，验证公网无法访问 3000/3306
-- [ ] 配置 MySQL 8.0（仅 127.0.0.1、UTC、utf8mb4、内存限制），创建 `arkiv` 库与 `'arkiv'@'127.0.0.1'` 最小权限账号（不使用本地开发脚本的弱密码/`*.*` 授权）
-- **完成标准**：MySQL 本地可连接、端口监听与防火墙符合 `docs/DEPLOYMENT.md` 第 2–3 章。
+### 8.2 服务器基础设施准备（已执行）
+- [x] 域名服务商：添加 DNS A 记录 `arkiv.iwujiang.cc → 120.76.43.51` 并验证生效
+- [ ] 云控制台：确认固定公网 IP/安全组规则（用户反馈暂未放行；实际 Certbot HTTP-01 校验成功、公网 HTTP/HTTPS 可达，说明 80 实际可达；上线前复核最终仅放行 22/80/443、禁止 3000/3306；如需观察“不放行”效果可临时调整后从外部测试）
+- [x] 服务器：创建 2 GB Swap、设置 UTC、安装 `mysql-server`、`nginx`、`certbot`、`python3-certbot-nginx`、`ufw`、`rsync`、`dnsutils`、`jq`
+- [x] 配置 UFW（仅放行 22/80/443，默认拒绝入站），公网 3000/3306 测试不可达
+- [x] 配置 MySQL 8.0（仅 127.0.0.1、UTC、utf8mb4、内存限制），创建 `arkiv` 库与 `'arkiv'@'127.0.0.1'` 最小权限账号（不使用本地开发脚本的弱密码/`*.*` 授权）
+- **完成标准**：MySQL 本地可连接、端口监听与防火墙符合 `docs/DEPLOYMENT.md` 第 2–3 章。（已验证）
 
-### 8.3 应用部署（待执行）
-- [ ] 创建系统用户 `arkiv`（仅运行服务）；创建 `/opt/arkiv/data` 并归属 `arkiv:arkiv`（750）；代码目录保持 root 持有可读
-- [ ] 创建生产 `/opt/arkiv/.env`（`NODE_ENV=production`、`COOKIE_SECURE=true`、绝对路径 `DATA_DIR`、强密码 `DATABASE_URL`，`root:arkiv` 权限 640）
-- [ ] 以 root 执行 `npm ci`、`npm run db:generate`、`npm run db:migrate`、`npm run build`，并确认 `server/dist`、`web/dist` 对 `arkiv` 可读
-- [ ] 创建并启用 `/etc/systemd/system/arkiv.service`，启动服务，本机 `/api/health` 返回 200
-- **完成标准**：`systemctl is-active arkiv mysql nginx` 均为 active，应用启动日志无错误。
+### 8.3 应用部署（已执行）
+- [x] 创建系统用户 `arkiv`（仅运行服务）；创建 `/opt/arkiv/data` 并归属 `arkiv:arkiv`（750）；代码目录保持 root 持有可读
+- [x] 创建生产 `/opt/arkiv/.env`（`NODE_ENV=production`、`COOKIE_SECURE=true`、绝对路径 `DATA_DIR`、强密码 `DATABASE_URL`，`root:arkiv` 权限 640）
+- [x] 以 root 执行 `npm ci`、`npm run db:generate`、`npm run db:migrate`（2 个迁移）、`npm run build`，并确认 `server/dist`、`web/dist` 对 `arkiv` 可读
+- [x] 创建并启用 `/etc/systemd/system/arkiv.service`，启动服务，本机 `/api/health` 返回 200
+- **完成标准**：`systemctl is-active arkiv mysql nginx` 均为 active，应用启动日志无错误。（已验证）
 
-### 8.4 HTTPS 与上线验收（待执行）
-- [ ] 配置 Nginx 代理片段与站点，Certbot 申请证书，切换 HTTPS 并启用 HTTP→HTTPS 301
-- [ ] 验证 `certbot renew --dry-run` 与 `certbot.timer`；可选配置 `/api/auth/login` 限流
-- [ ] 立即完成 `/setup` 超级管理员初始化，确认入口关闭
-- [ ] 按 `docs/DEPLOYMENT.md` 6.2 完成登录/上传（含大文件与断点续传）/预览/下载/删除/账号管理/重启持久化验收；确认公网 3000/3306 不可达
+### 8.4 HTTPS 与上线验收（HTTPS 已执行；初始化与完整验收待完成）
+- [x] 配置 Nginx 代理片段与站点，Certbot 申请证书（Let's Encrypt，有效期至 2027-03-16），切换 HTTPS 并启用 HTTP→HTTPS 301
+- [x] 验证 `certbot renew --dry-run --no-random-sleep-on-renew` 与 `certbot.timer`；已启用 `/api/auth/login` 限流（10r/m，burst 5）
+- [ ] **立即**完成 `/setup` 超级管理员初始化，确认入口关闭（当前 `/api/setup/status` 为 `initialized:false`）
+- [ ] 按 `docs/DEPLOYMENT.md` 6.2 完成登录/上传（含大文件与断点续传）/预览/下载/删除/账号管理/重启持久化验收；公网 3000/3306 已确认不可达
 - **完成标准**：`https://arkiv.iwujiang.cc` 全流程验收通过。
 
-### 8.5 备份、监控与维护（待执行）
-- [ ] 安装 `/usr/local/sbin/arkiv-backup` 与 `arkiv-backup.timer`，手动执行一次并确认成功
-- [ ] 配置异机/对象存储备份或 ECS 自动快照，并完成一次恢复演练
-- [ ] 配置健康检查/磁盘/内存/证书到期监控告警与 UFW/SSH 加固
+### 8.5 备份、监控与维护（本机备份已执行，异机/监控待完成）
+- [x] 安装 `/usr/local/sbin/arkiv-backup` 与 `arkiv-backup.timer`（每日 UTC 03:30），手动执行一次成功（`/var/backups/arkiv/20261216T173838Z/`）
+- [x] 使用该备份在临时库 `arkiv_restore_test` 导入验证（7 张表、2 条迁移记录）后清理临时库，恢复演练通过
+- [ ] 配置异机/对象存储备份或 ECS 自动快照，并按计划定期演练
+- [ ] 配置健康检查/磁盘/内存/证书到期监控告警；可选安装 fail2ban 与 SSH 加固
 - **完成标准**：备份可恢复、监控告警可用、维护清单明确。
 
 ---

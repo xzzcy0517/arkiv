@@ -12,10 +12,10 @@
 
 ## 2. 当前仓库状态（重要）
 
-- 当前处于**功能开发已完成、待生产部署阶段**：`TODO.md` 阶段 0–7 已全部完成并在本地验收通过；前后端可本地完整运行，生产构建可用。
+- 当前处于**功能开发已完成、生产部署已完成（待首次初始化与完整业务验收）阶段**：`TODO.md` 阶段 0–7 已全部完成；服务器已完成 MySQL 8.0 / Nginx / Certbot HTTPS / systemd / 备份定时器部署，`https://arkiv.iwujiang.cc` 可访问。
 - 仓库现阶段包含：
   - `需求文档.md`：完整需求、数据结构建议、非功能要求与验收标准（**需求唯一事实来源**）。
-  - `TODO.md`：按阶段/模块拆解的实现任务清单与接口总表（**实现进度唯一事实来源**，阶段 8 部署运维待执行）。
+  - `TODO.md`：按阶段/模块拆解的实现任务清单与接口总表（**实现进度唯一事实来源**，阶段 8 基础设施/应用/HTTPS/本机备份已部署，首次初始化与业务验收待完成）。
   - `AGENTS.md`：本文件。
   - `README.md`：项目功能、本地开发、命令、环境变量与 Git 仓库说明。
   - `docs/DEPLOYMENT.md`：**生产部署与运维文档**（Ubuntu 22.04 + 本机 MySQL 8 + Nginx + Certbot + systemd，目标地址 `https://arkiv.iwujiang.cc`，含环境盘点、服务器准备、部署、HTTPS、备份恢复、升级回滚与排障）。
@@ -23,9 +23,9 @@
   - 根配置：`package.json`（npm workspaces）、`.gitignore`、`.env.example`。
   - `server/`、`web/`：完整 NestJS 后端与 Vue 3 前端源码、测试与构建配置。
   - `data/`：运行时数据目录（`files/`、`chunks/`、`tmp/`），仅本地/服务器运行生成，已被 `.gitignore` 忽略，不提交。
-- 当前云端服务器（工作目录 `/opt/arkiv`，Ubuntu 22.04，2026-12-17 盘点）**尚未执行部署**：已完成环境盘点并生成 `docs/DEPLOYMENT.md`，但尚未安装 MySQL/Nginx/Certbot、未配置 DNS/HTTPS、未创建生产 `.env`、未安装依赖/构建/启动服务。
-- **除非用户明确要求，否则不要执行实际部署、安装软件或修改服务器配置，也不要提前编写未请求的业务代码或引入依赖。**
-- 功能实现以 `TODO.md` 中对应任务为准，逐项完成并勾选复选框；部署/运维操作以 `docs/DEPLOYMENT.md` 为准。
+- 当前云端服务器（工作目录 `/opt/arkiv`，Ubuntu 22.04，2026-12-17 部署）：MySQL 8.0（仅 127.0.0.1）、Nginx、Certbot/HTTPS、systemd `arkiv.service`、UFW、备份脚本与定时器均已部署并运行；**待办：用户立即在 `https://arkiv.iwujiang.cc/setup` 首次初始化超级管理员，然后完成完整业务验收、异机/云快照备份与监控告警配置（详见 `docs/DEPLOYMENT.md` 1.2/1.4）**。
+- 生产服务器上的 `/opt/arkiv/.env`（`root:arkiv 640`）、`/opt/arkiv/data`（`arkiv:arkiv 750`）、`node_modules`、`dist` 均为本地运行所需且被 `.gitignore` 忽略；不要删除、泄露或提交这些内容。
+- **除非用户明确要求，否则不要修改已部署服务器配置、执行破坏性操作（删除数据/数据库/证书/备份）或提前编写未请求的业务代码；功能实现以 `TODO.md` 为准，部署/运维操作以 `docs/DEPLOYMENT.md` 为准。**
 
 ## 3. 技术栈与硬性约束
 
