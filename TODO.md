@@ -657,6 +657,46 @@
 
 ---
 
+## 阶段 8：生产部署与运维（独立文档，尚未执行）
+
+> 部署目标：Ubuntu 22.04 + 本机 MySQL 8.0 + Nginx + Certbot + systemd，访问地址 `https://arkiv.iwujiang.cc`。
+> 完整步骤、环境盘点、备份恢复、升级回滚与排障见 `docs/DEPLOYMENT.md`。
+> 2026-12-17：本阶段仅完成部署文档编写与服务器环境盘点，**未执行任何实际部署操作**。
+
+### 8.1 部署文档与交接
+- [x] 生成 `docs/DEPLOYMENT.md`：当前服务器环境盘点与缺口、部署架构、系统/MySQL/Nginx/HTTPS/systemd 步骤、首次初始化与验收、备份恢复、日常维护、升级回滚、排障与灾难恢复
+- [x] 同步更新 `README.md`、`AGENTS.md`、`docs/HANDOFF.md`、`TODO.md` 与本检查清单
+- **完成标准**：文档内容与当前仓库代码/服务器实际环境一致，下一次 Agent 可据此直接接手。
+
+### 8.2 服务器基础设施准备（待执行）
+- [ ] 云控制台：确认固定公网 IP `120.76.43.51`；安全组仅放行 22/80/443；添加 DNS A 记录 `arkiv.iwujiang.cc → 120.76.43.51`
+- [ ] 服务器：创建 2 GB Swap、设置 UTC、安装 `mysql-server`、`nginx`、`certbot`、`python3-certbot-nginx`、`ufw`、`rsync`
+- [ ] 配置 UFW 与云安全组，验证公网无法访问 3000/3306
+- [ ] 配置 MySQL 8.0（仅 127.0.0.1、UTC、utf8mb4、内存限制），创建 `arkiv` 库与 `'arkiv'@'127.0.0.1'` 最小权限账号（不使用本地开发脚本的弱密码/`*.*` 授权）
+- **完成标准**：MySQL 本地可连接、端口监听与防火墙符合 `docs/DEPLOYMENT.md` 第 2–3 章。
+
+### 8.3 应用部署（待执行）
+- [ ] 创建系统用户 `arkiv`（仅运行服务）；创建 `/opt/arkiv/data` 并归属 `arkiv:arkiv`（750）；代码目录保持 root 持有可读
+- [ ] 创建生产 `/opt/arkiv/.env`（`NODE_ENV=production`、`COOKIE_SECURE=true`、绝对路径 `DATA_DIR`、强密码 `DATABASE_URL`，`root:arkiv` 权限 640）
+- [ ] 以 root 执行 `npm ci`、`npm run db:generate`、`npm run db:migrate`、`npm run build`，并确认 `server/dist`、`web/dist` 对 `arkiv` 可读
+- [ ] 创建并启用 `/etc/systemd/system/arkiv.service`，启动服务，本机 `/api/health` 返回 200
+- **完成标准**：`systemctl is-active arkiv mysql nginx` 均为 active，应用启动日志无错误。
+
+### 8.4 HTTPS 与上线验收（待执行）
+- [ ] 配置 Nginx 代理片段与站点，Certbot 申请证书，切换 HTTPS 并启用 HTTP→HTTPS 301
+- [ ] 验证 `certbot renew --dry-run` 与 `certbot.timer`；可选配置 `/api/auth/login` 限流
+- [ ] 立即完成 `/setup` 超级管理员初始化，确认入口关闭
+- [ ] 按 `docs/DEPLOYMENT.md` 6.2 完成登录/上传（含大文件与断点续传）/预览/下载/删除/账号管理/重启持久化验收；确认公网 3000/3306 不可达
+- **完成标准**：`https://arkiv.iwujiang.cc` 全流程验收通过。
+
+### 8.5 备份、监控与维护（待执行）
+- [ ] 安装 `/usr/local/sbin/arkiv-backup` 与 `arkiv-backup.timer`，手动执行一次并确认成功
+- [ ] 配置异机/对象存储备份或 ECS 自动快照，并完成一次恢复演练
+- [ ] 配置健康检查/磁盘/内存/证书到期监控告警与 UFW/SSH 加固
+- **完成标准**：备份可恢复、监控告警可用、维护清单明确。
+
+---
+
 ## 附录 A：接口总表（实现对照）
 
 | 模块 | 方法 | 路径 | 权限 | 说明 |

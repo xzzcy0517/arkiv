@@ -2,7 +2,7 @@
 
 内部使用的**文档资源管理系统**（简体中文、PC 端浏览器）：超级管理员与子管理员登录后，可上传任意类型文件、集中管理、在线预览常见文件、下载源文件并删除文件；超级管理员可管理子管理员账号。
 
-> 当前已完成 `TODO.md` 中的全部开发任务（阶段 0–7），前后端可在本地完整运行。技术实现按生产可用标准建设：MySQL 8 + NestJS + Prisma + Vue 3 + Vite，大文件分片上传、断点续传、流式合并/下载/Range、Web Worker 哈希、过期清理定时任务等。
+> 当前已完成 `TODO.md` 中的全部开发任务（阶段 0–7），前后端可在本地完整运行；生产部署与运维方案见 [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md)（目标地址 `https://arkiv.iwujiang.cc`，**截至 2026-12-17 仅完成部署文档，尚未在服务器执行部署**）。技术实现按生产可用标准建设：MySQL 8 + NestJS + Prisma + Vue 3 + Vite，大文件分片上传、断点续传、流式合并/下载/Range、Web Worker 哈希、过期清理定时任务等。
 
 ## 功能概览
 
@@ -53,6 +53,7 @@
 - **Node.js ≥ 20 LTS** 与 npm（建议 npm ≥ 10）。
 - **本机已安装并启动的 MySQL 8.0**（不使用 Docker）。需具备 root（或管理员）权限以执行一次初始化脚本创建数据库与账号。
 - 无需其他外部服务（不依赖 Redis、对象存储、FFmpeg、LibreOffice）。
+- 生产部署额外需要 Nginx、Certbot（HTTPS）与 systemd；完整步骤见 [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md)。
 
 ## 快速开始
 
@@ -111,6 +112,18 @@ npm run start          # 启动 NestJS（默认端口 3000，同时托管前端�
 ### 5. 首次初始化超级管理员
 
 首次打开页面会进入初始化页，填写超级管理员用户名、密码（可选显示名称）提交后自动登录并进入文件管理页；初始化完成后入口永久关闭，后续访问进入登录页。
+
+## 生产部署
+
+生产环境（Ubuntu 22.04 + 本机 MySQL 8.0 + Nginx + Certbot + systemd，单端口同源部署）的完整步骤、服务器环境盘点、HTTPS/域名配置、备份恢复、升级回滚与故障排查见 **[docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md)**。
+
+部署要点摘要：
+
+- 应用由 `npm run build` 生成 `server/dist` 与 `web/dist`，通过 `node server/dist/main.js` 运行，由 systemd 托管；NestJS 同源托管前端与 `/api`。
+- Nginx 负责 TLS 终止与反向代理到 `127.0.0.1:3000`（关闭代理缓冲、放宽超时以支持分片上传/流式下载），Certbot 签发并自动续期证书。
+- 生产 `.env` 必须设置 `NODE_ENV=production`、`COOKIE_SECURE=true`、绝对路径 `DATA_DIR` 与独立强密码数据库账号；不要直接在生产使用本地开发脚本 `scripts/init-mysql.sql`。
+- 使用专用系统用户 `arkiv` 运行，MySQL 仅监听 `127.0.0.1`，云安全组/UFW 仅放行 22/80/443，禁止公网访问 3000/3306。
+- 首次可访问后立即完成 `/setup` 超级管理员初始化；配置每日冷备份、异机/云快照与证书续期检查。
 
 ## 环境变量
 
@@ -188,7 +201,8 @@ arkiv/
 ├── TODO.md              # 任务拆解与进度清单（已完成）
 ├── AGENTS.md            # Agent 协作说明
 ├── README.md            # 本文件
-├── docs/HANDOFF.md      # 开发交接文档（功能点/约定/验证记录）
+├── docs/DEPLOYMENT.md   # 生产部署与运维文档（环境盘点/部署/HTTPS/备份/排障）
+├── docs/HANDOFF.md      # 开发交接文档（顶部含最新部署交接摘要）
 ├── scripts/             # init-mysql.sql、check-mysql.sh
 ├── package.json         # 根包，npm workspaces（server、web）
 ├── server/              # NestJS 后端
@@ -234,11 +248,12 @@ arkiv/
 - [需求文档.md](./需求文档.md)：功能需求、权限矩阵、分片上传与断点续传流程、数据库设计、性能/安全/验收标准。
 - [TODO.md](./TODO.md)：按阶段拆解的实现任务清单与完成记录（阶段 0–7）、接口总表、关键边界与易错点备忘。
 - [AGENTS.md](./AGENTS.md)：项目约束、协作规范与工作流程。
-- [docs/HANDOFF.md](./docs/HANDOFF.md)：开发交接文档（每个功能点的实现要点、验证记录与历史决策）。
+- [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md)：生产部署与运维文档（当前服务器环境盘点、缺口、部署步骤、Nginx/HTTPS、首次初始化、备份恢复、升级回滚、日常维护与排障）。
+- [docs/HANDOFF.md](./docs/HANDOFF.md)：开发交接文档（顶部为最新部署交接摘要，下方为每个功能点的实现要点、验证记录与历史决策）。
 
 ## Git 仓库说明
 
 - **仓库名称**：arkiv；**默认分支**：`main`；**远端地址**：`git@github.com:xzzcy0517/arkiv.git`
 - **提交规范**：简短约定式前缀（`feat:` / `fix:` / `docs:` / `test:` / `chore:`）。
 - **不应提交的内容**：`.env`、`data/`（上传文件与分片）、`node_modules/`、构建产物（`dist/`）、日志与测试临时数据（已在 `.gitignore` 中忽略）。
-- **需求边界**：部署/域名/HTTPS、回收站、文件夹/分类、Office 在线预览、秒传/去重、操作日志等本期不做，详见 `需求文档.md` 第 6 章。
+- **需求边界**：功能范围仍以 `需求文档.md` 第 6 章为准（回收站、文件夹/分类、Office 在线预览、秒传/去重、操作日志等不做）；部署/域名/HTTPS/备份已单独形成运维文档 [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md)，实际部署尚未执行。

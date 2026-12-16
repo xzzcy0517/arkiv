@@ -12,30 +12,33 @@
 
 ## 2. 当前仓库状态（重要）
 
-- 当前处于**目录骨架已初始化、业务代码尚未编写阶段**。
-- 仓库现阶段包含文档与基础骨架：
+- 当前处于**功能开发已完成、待生产部署阶段**：`TODO.md` 阶段 0–7 已全部完成并在本地验收通过；前后端可本地完整运行，生产构建可用。
+- 仓库现阶段包含：
   - `需求文档.md`：完整需求、数据结构建议、非功能要求与验收标准（**需求唯一事实来源**）。
-  - `TODO.md`：按阶段/模块拆解的实现任务清单与接口总表（**实现进度唯一事实来源**）。
+  - `TODO.md`：按阶段/模块拆解的实现任务清单与接口总表（**实现进度唯一事实来源**，阶段 8 部署运维待执行）。
   - `AGENTS.md`：本文件。
-  - `README.md`：项目与 Git 仓库说明。
+  - `README.md`：项目功能、本地开发、命令、环境变量与 Git 仓库说明。
+  - `docs/DEPLOYMENT.md`：**生产部署与运维文档**（Ubuntu 22.04 + 本机 MySQL 8 + Nginx + Certbot + systemd，目标地址 `https://arkiv.iwujiang.cc`，含环境盘点、服务器准备、部署、HTTPS、备份恢复、升级回滚与排障）。
+  - `docs/HANDOFF.md`：开发交接文档（顶部含 2026-12-17 部署交接摘要，下方为历史开发记录）。
   - 根配置：`package.json`（npm workspaces）、`.gitignore`、`.env.example`。
-  - `server/`、`web/`：已创建目录骨架与占位 `package.json`，尚未初始化框架与源码。
-  - `data/`：运行时数据目录，仅本地生成，已被 `.gitignore` 忽略，不提交。
-- **除非用户明确要求开始实现某个功能点，否则不要提前编写业务代码或引入依赖。**
-- 实现某项功能时，以 `TODO.md` 中对应任务为准，逐项完成并勾选复选框。
+  - `server/`、`web/`：完整 NestJS 后端与 Vue 3 前端源码、测试与构建配置。
+  - `data/`：运行时数据目录（`files/`、`chunks/`、`tmp/`），仅本地/服务器运行生成，已被 `.gitignore` 忽略，不提交。
+- 当前云端服务器（工作目录 `/opt/arkiv`，Ubuntu 22.04，2026-12-17 盘点）**尚未执行部署**：已完成环境盘点并生成 `docs/DEPLOYMENT.md`，但尚未安装 MySQL/Nginx/Certbot、未配置 DNS/HTTPS、未创建生产 `.env`、未安装依赖/构建/启动服务。
+- **除非用户明确要求，否则不要执行实际部署、安装软件或修改服务器配置，也不要提前编写未请求的业务代码或引入依赖。**
+- 功能实现以 `TODO.md` 中对应任务为准，逐项完成并勾选复选框；部署/运维操作以 `docs/DEPLOYMENT.md` 为准。
 
 ## 3. 技术栈与硬性约束
 
 以下约束来自需求文档与用户明确要求，不得擅自更改：
 
 - **运行时**：Node.js ≥ 20 LTS，全栈 TypeScript（strict）。
-- **后端**：NestJS（Express 适配器）；ORM 在 Prisma / TypeORM 中二选一（推荐 Prisma，开工前在 TODO 0.1 确认后全项目保持一致，不混用）。
+- **后端**：NestJS（Express 适配器）；ORM 统一使用 **Prisma**（`prisma migrate deploy` 管理迁移），不混用其他 ORM。
 - **数据库**：**MySQL 8.0**（InnoDB、utf8mb4），所有业务数据、登录会话、上传会话、分片记录均存 MySQL；**不使用 SQLite**。
 - **本地环境**：**直接使用本机安装并启动的 MySQL 8.0，不使用 Docker / Docker Compose**。
 - **前端**：Vue 3 + TypeScript + Vite + Element Plus + Pinia + Vue Router + Axios；PDF 预览使用 pdf.js；视频/音频使用浏览器原生播放器。
 - **文件存储**：本地磁盘（存储层做接口抽象，便于后续替换对象存储）；原始文件与分片放在可配置的 `DATA_DIR` 下，**不得放入静态资源目录直接暴露**。
 - **任务调度**：单体应用 + 应用内定时任务（`@nestjs/schedule`），不强制依赖 Redis / 消息队列。
-- **密码哈希**：bcrypt 或 argon2（推荐 argon2id）。
+- **密码哈希**：argon2id（`@node-rs/argon2`）。
 - **哈希计算**：大文件指纹/哈希在浏览器 Web Worker 中计算（如 `hash-wasm`），不得阻塞页面交互。
 
 ### 关键技术约定
@@ -50,9 +53,9 @@
 
 ## 4. 需求边界（本期明确不做）
 
-不要实现以下内容，除非需求文档更新：
+不要实现以下内容，除非需求文档更新或用户明确要求：
 
-- 云服务器部署、域名、HTTPS、反向代理、备份脚本
+- 云服务器部署、域名、HTTPS、反向代理、备份脚本（部署与运维方案已单列在 `docs/DEPLOYMENT.md`；实际执行需用户明确要求，不得擅自部署或修改服务器）
 - 访客/普通用户、自助注册、免登录分享链接
 - 回收站与文件恢复
 - 文件夹/多级目录、分类、标签、重命名、移动、覆盖更新、版本历史
@@ -74,16 +77,17 @@
 
 ## 6. 工作流程与协作规范
 
-1. **先读文档**：改动前阅读 `需求文档.md` 相关章节与 `TODO.md` 对应任务。
+1. **先读文档**：改动前阅读 `需求文档.md` 相关章节、`TODO.md` 对应任务与 `docs/HANDOFF.md` 顶部交接摘要；涉及部署/运维时阅读 `docs/DEPLOYMENT.md`。
 2. **按 TODO 推进**：按阶段顺序实现，一次聚焦一个功能点；完成后勾选 `TODO.md` 中的复选框并同步「完成标准」的验证结果。
 3. **需求变更**：如需调整需求或关键技术决策，先与用户确认；更新 `需求文档.md` 时同步修改版本号和修订记录，并同步调整 `TODO.md`。
 4. **文档优先于猜测**：文档未明确的细节，按需求文档的原则选择生产级默认方案，并在实现中保持与 `TODO.md` 一致。
 5. **Git 提交**：提交信息简短精要（如 `feat: 分片上传接口`、`docs: 补充启动说明`）；只提交与当前任务相关的内容，不提交忽略项。
-6. **目录规划**（实现阶段参考 `TODO.md`）：
-   - `server/src/`：NestJS 后端，已建模块目录 `config/`、`prisma/`、`common/`、`auth/`、`admins/`、`files/`、`uploads/`、`storage/`、`tasks/`
-   - `web/src/`：Vue 3 前端，已建目录 `api/`、`assets/`、`components/`、`layouts/`、`router/`、`stores/`、`utils/`、`views/`、`workers/`
+6. **目录规划**（当前实际结构，详见 `README.md`）：
+   - `server/src/`：NestJS 后端模块 `config/`、`prisma/`、`common/`、`auth/`、`admins/`、`files/`、`uploads/`、`storage/`、`tasks/`
+   - `web/src/`：Vue 3 前端目录 `api/`、`assets/`、`components/`、`layouts/`、`router/`、`stores/`、`utils/`、`views/`、`workers/`
+   - `docs/`：`DEPLOYMENT.md`（部署运维）、`HANDOFF.md`（交接记录）
    - `data/`：运行时数据（`files/`、`chunks/`、`tmp/`，git 忽略）
-7. 脚手架/命令/测试方式在代码初始化后补充到 `README.md` 与 `TODO.md`，不要臆造尚不存在的脚本。
+7. 命令/测试方式以 `README.md` 与 `package.json` 实际脚本为准，不要臆造尚不存在的脚本。
 
 ## 7. 常用核对清单
 

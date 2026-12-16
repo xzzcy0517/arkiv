@@ -1,7 +1,22 @@
 # arkiv 开发交接文档
 
 > 本文件是跨会话交接的唯一入口，用于避免长上下文幻觉。**每完成一个功能点（TODO 编号项）必须更新本文件**，并保证与代码、TODO 一致。
-> 最后更新：2026-12-14 ｜ 最近完成：7.5 ｜ 状态：全部 TODO 已完成，可本地验收
+> 最后更新：2026-12-17 ｜ 最近完成：生产部署文档（docs/DEPLOYMENT.md） ｜ 状态：阶段 0–7 开发完成，阶段 8 部署尚未执行
+
+## 0. 最新交接（2026-12-17：已生成生产部署文档，尚未部署）
+
+- **当前工作目录**：`/opt/arkiv`（Ubuntu 22.04.5 LTS 云服务器），分支 `main`，与 `origin/main` 同步；远端 `git@github.com:xzzcy0517/arkiv.git`（SSH 密钥可用）。
+- **代码状态**：阶段 0–7 功能开发全部完成并通过本地验收；服务器上**尚未** `npm ci`、未构建 `dist`、未安装 MySQL/Nginx/Certbot、未配置生产 `.env`、未启动服务。
+- **本次新增/更新**：
+  - `docs/DEPLOYMENT.md`：完整生产部署与运维文档（环境盘点与缺口、MySQL/Nginx/Certbot/systemd 部署步骤、DNS/HTTPS、首次初始化、验收、备份恢复、日常维护、升级回滚、故障排查、灾难恢复）。
+  - 同步更新 `AGENTS.md`、`README.md`、`TODO.md`（阶段 8 清单）与本文件顶部摘要。
+- **服务器环境摘要（2026-12-17 实测）**：
+  - Ubuntu 22.04.5 LTS，2 vCPU / 1.7 GiB RAM / 40 GB 磁盘（可用约 34 GB），**无 Swap**；公网 IP `120.76.43.51`，内网 `172.25.220.149`。
+  - 已有：Node.js v24.24.0、npm 11.21.3、Git/GitHub SSH、gcc/g++/make/python3/openssl/rsync/systemd/ufw/logrotate 等；80/443/3306/3000 端口空闲。
+  - 缺失：MySQL 8.0 服务端/客户端（apt 可装 8.0.46）、Nginx（1.18.0）、Certbot（1.21.0）；UFW 未启用；`arkiv.iwujiang.cc` 与 `iwujiang.cc` 当前无 DNS 解析。
+- **目标访问地址**：`https://arkiv.iwujiang.cc`（需先在 DNS 添加 A 记录指向 `120.76.43.51`，并放行云安全组/UFW 的 80、443；仅放行 22 建议限制来源 IP，禁止放行 3000/3306）。
+- **下一步**：如需实际部署，请严格按照 `docs/DEPLOYMENT.md` 第 12 章 checklist 执行；**除非用户明确要求，否则不要自动执行部署、安装软件或修改服务器配置**。部署后立即完成 `/setup` 超级管理员初始化，配置备份定时器并做恢复演练。
+- **说明**：本文件下方 `## 1` 及之后内容为 2026-12-14 本地开发阶段的历史记录与实现细节，其中出现的 macOS 路径与本机 MySQL 状态属于历史环境；当前服务器环境以本节和 `docs/DEPLOYMENT.md` 为准。
 
 ## 1. 当前进度
 
@@ -67,7 +82,7 @@
 
 ## 3. 固定环境与约定
 
-- 工作目录：`/Users/admin/Desktop/code/arkiv`，分支 `main`，远端 `origin` = `git@github.com:xzzcy0517/arkiv.git`。
+- 工作目录（当前部署服务器）：`/opt/arkiv`；分支 `main`，远端 `origin` = `git@github.com:xzzcy0517/arkiv.git`。历史开发记录中的 `/Users/admin/Desktop/code/arkiv` 为早期 macOS 开发机路径。
 - Node.js：v24.20.0（要求 ≥ 20 LTS）；npm 11.19.0。
 - 本机 MySQL 8.0.46 已启动（Homebrew `/opt/homebrew/opt/mysql@8.0`，端口 3306，root 免密本地登录）。
   - 数据库：`arkiv`（utf8mb4 / utf8mb4_0900_ai_ci / InnoDB）
