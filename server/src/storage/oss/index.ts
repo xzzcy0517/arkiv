@@ -3,6 +3,7 @@ export * from './aliyun-sts.client';
 export * from './oss-client.errors';
 export * from './oss-client.types';
 export * from './oss-http.transport';
+export * from './oss-object-key';
 export * from './oss-protocol';
 export * from './oss-signed-url';
 export * from './oss.module';

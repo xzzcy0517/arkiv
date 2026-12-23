@@ -113,7 +113,8 @@ function readRawText(raw: RawEnv, key: string): string | undefined {
 
 /**
  * 规范化 OSS 对象键前缀：去掉开头 `/`、补齐结尾 `/`。
- * 拒绝路径穿越 `..`、控制字符/空字符以及规范化后为空的前缀。
+ * 拒绝路径穿越 `..`、控制字符/空字符、通配符/路径字符（`*`、`?`、`\`、`#`，
+ * 与 STS Session Policy 及 OSS 对象键规则一致）以及规范化后为空的前缀。
  */
 export function normalizeOssUploadPrefix(input: string): OssUploadPrefixResult {
   if (hasControlChars(input)) {
@@ -121,6 +122,9 @@ export function normalizeOssUploadPrefix(input: string): OssUploadPrefixResult {
   }
   if (input.includes('..')) {
     return { ok: false, rule: '不能包含路径穿越片段 ..' };
+  }
+  if (/[*?\\#]/.test(input)) {
+    return { ok: false, rule: '不能包含通配符或路径字符（*、?、\\、#）' };
   }
   const withoutLeadingSlash = input.replace(/^\/+/, '');
   if (withoutLeadingSlash.length === 0) {

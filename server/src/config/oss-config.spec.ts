@@ -190,15 +190,29 @@ describe('OSS 配置解析与校验', () => {
     expect(valid.complete).toBe(true);
   });
 
-  it('OSS_UPLOAD_PREFIX 规范化并拒绝路径穿越、控制字符与空前缀', () => {
+  it('OSS_UPLOAD_PREFIX 规范化并拒绝路径穿越、控制字符、通配符与空前缀', () => {
     expect(normalizeOssUploadPrefix('dev/')).toEqual({ ok: true, value: 'dev/' });
     expect(normalizeOssUploadPrefix('/dev')).toEqual({ ok: true, value: 'dev/' });
     expect(normalizeOssUploadPrefix('arkiv')).toEqual({ ok: true, value: 'arkiv/' });
     expect(normalizeOssUploadPrefix('///foo/bar/')).toEqual({ ok: true, value: 'foo/bar/' });
 
-    for (const bad of ['../dev', 'dev/../evil', 'dev/\u0000', 'dev/\n', '/']) {
+    for (const bad of [
+      '../dev',
+      'dev/../evil',
+      'dev/\u0000',
+      'dev/\n',
+      '/',
+      'dev*/',
+      'dev?x/',
+      'dev\\evil/',
+      'dev/#x/',
+    ]) {
       expect(normalizeOssUploadPrefix(bad).ok).toBe(false);
     }
+    expect(normalizeOssUploadPrefix('dev*/')).toEqual({
+      ok: false,
+      rule: '不能包含通配符或路径字符（*、?、\\、#）',
+    });
 
     const env = validateEnvironment(
       baseEnv({
