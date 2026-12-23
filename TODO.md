@@ -33,13 +33,14 @@
 - **依赖**：无
 - **功能目标**：配置模块支持需求 4.10.1 全部 OSS 变量、默认值、范围与条件校验，本地模式缺少 OSS 配置不阻止启动，错误信息不泄露配置值。
 - **实现清单**：
-  - [ ] 新增/接入变量：`OSS_REGION`、`OSS_BUCKET`、`OSS_ENDPOINT`、`OSS_INTERNAL_ENDPOINT`、`OSS_USE_INTERNAL_ENDPOINT`（默认 `false`）、`OSS_CUSTOM_DOMAIN`、`OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET`、`OSS_ROLE_ARN`、`OSS_UPLOAD_PREFIX`（默认本地开发 `dev/`；生产要求 `arkiv/`）、`OSS_STS_DURATION_SECONDS`（默认 `3600`，范围 `900–3600`）、`OSS_SIGNED_URL_TTL_SECONDS`（默认 `3600`，范围 `60–86400`）
-  - [ ] 配置校验规则：`OSS_UPLOAD_PREFIX` 规范化（去开头 `/`、补结尾 `/`、拒绝 `..`/控制字符/空字符）；`OSS_CUSTOM_DOMAIN` 必须 HTTPS 且不带结尾 `/`；URL、Bucket 命名、数字范围校验；`OSS_USE_INTERNAL_ENDPOINT=true` 时校验内网 Endpoint 配置
-  - [ ] 本地模式下 OSS 变量可缺省；若提供则校验格式但不阻止启动；OSS 模式缺必填项/格式非法时允许应用启动（由后续启动/健康检查与上传接口体现不可用），校验错误只输出变量名与规则
-  - [ ] 提供类型安全的配置访问 getter（内部/外网 Endpoint 选择由配置决定；浏览器/签名始终使用自定义域名）；同步 `.env.example` 增加新变量占位符与注释（不含真实密钥）
+  - [x] 新增/接入变量：`OSS_REGION`、`OSS_BUCKET`、`OSS_ENDPOINT`、`OSS_INTERNAL_ENDPOINT`、`OSS_USE_INTERNAL_ENDPOINT`（默认 `false`）、`OSS_CUSTOM_DOMAIN`、`OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET`、`OSS_ROLE_ARN`、`OSS_UPLOAD_PREFIX`（默认本地开发 `dev/`；生产要求 `arkiv/`）、`OSS_STS_DURATION_SECONDS`（默认 `3600`，范围 `900–3600`）、`OSS_SIGNED_URL_TTL_SECONDS`（默认 `3600`，范围 `60–86400`）
+  - [x] 配置校验规则：`OSS_UPLOAD_PREFIX` 规范化（去开头 `/`、补结尾 `/`、拒绝 `..`/控制字符/空字符）；`OSS_CUSTOM_DOMAIN` 必须 HTTPS 且不带结尾 `/`；URL、Bucket 命名、数字范围校验；`OSS_USE_INTERNAL_ENDPOINT=true` 时校验内网 Endpoint 配置
+  - [x] 本地模式下 OSS 变量可缺省；若提供则校验格式但不阻止启动；OSS 模式缺必填项/格式非法时允许应用启动（由后续启动/健康检查与上传接口体现不可用），校验错误只输出变量名与规则
+  - [x] 提供类型安全的配置访问 getter（内部/外网 Endpoint 选择由配置决定；浏览器/签名始终使用自定义域名）；同步 `.env.example` 增加新变量占位符与注释（不含真实密钥）
 - **独立交付测试 / 完成标准**：
-  - [ ] 单测覆盖：本地模式无 OSS 配置通过；合法 OSS 配置通过；缺必填项/非法 URL/非法前缀/非法范围/HTTPS 缺失被拒；错误输出不含任何配置值/密钥
-  - [ ] 现有配置与启动相关测试保持通过
+  - [x] 单测覆盖：本地模式无 OSS 配置通过；合法 OSS 配置通过；缺必填项/非法 URL/非法前缀/非法范围/HTTPS 缺失被拒；错误输出不含任何配置值/密钥
+  - [x] 现有配置与启动相关测试保持通过
+- **交付记录（2026-12-24）**：新增 `oss-config.ts` 与配置校验/getter 测试，更新 `AppConfigService`、`env.validation.ts` 与 `.env.example`；server 全量 38 套件 191 用例、typecheck、lint、format:check 通过。交接见 `docs/handoffs/0.1-oss-env-config.md`。
 
 ### 0.2 Prisma 数据模型与迁移
 - **依赖**：0.1

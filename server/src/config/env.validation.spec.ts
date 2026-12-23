@@ -9,6 +9,7 @@ import {
   ValidatedEnv,
   validateEnvironment,
 } from './env.validation';
+import { OSS_REQUIRED_VARIABLES } from './oss-config';
 
 const VALID_DATABASE_URL = 'mysql://arkiv:local_test_password@localhost:3306/arkiv';
 
@@ -50,6 +51,24 @@ describe('validateEnvironment', () => {
     expect(env.CLEANUP_CRON).toBe('0 * * * *');
     expect(env.MERGE_STALE_MINUTES).toBe(30);
     expect(env.PAGE_SIZE).toBe(20);
+    expect(env.OSS_REGION).toBeUndefined();
+    expect(env.OSS_BUCKET).toBeUndefined();
+    expect(env.OSS_ENDPOINT).toBeUndefined();
+    expect(env.OSS_INTERNAL_ENDPOINT).toBeUndefined();
+    expect(env.OSS_USE_INTERNAL_ENDPOINT).toBe(false);
+    expect(env.OSS_CUSTOM_DOMAIN).toBeUndefined();
+    expect(env.OSS_ACCESS_KEY_ID).toBeUndefined();
+    expect(env.OSS_ACCESS_KEY_SECRET).toBeUndefined();
+    expect(env.OSS_ROLE_ARN).toBeUndefined();
+    expect(env.OSS_UPLOAD_PREFIX).toBe('dev/');
+    expect(env.OSS_STS_DURATION_SECONDS).toBe(3600);
+    expect(env.OSS_SIGNED_URL_TTL_SECONDS).toBe(3600);
+    expect(env.OSS_CONFIG_VALIDATION).toEqual({
+      complete: false,
+      valid: true,
+      missingVariables: [...OSS_REQUIRED_VARIABLES],
+      issues: [],
+    });
   });
 
   it('将字符串配置转换为正确的类型并保留显式值', () => {
@@ -92,6 +111,24 @@ describe('validateEnvironment', () => {
       CLEANUP_CRON: '*/5 * * * *',
       MERGE_STALE_MINUTES: 15,
       PAGE_SIZE: 50,
+      OSS_REGION: undefined,
+      OSS_BUCKET: undefined,
+      OSS_ENDPOINT: undefined,
+      OSS_INTERNAL_ENDPOINT: undefined,
+      OSS_USE_INTERNAL_ENDPOINT: false,
+      OSS_CUSTOM_DOMAIN: undefined,
+      OSS_ACCESS_KEY_ID: undefined,
+      OSS_ACCESS_KEY_SECRET: undefined,
+      OSS_ROLE_ARN: undefined,
+      OSS_UPLOAD_PREFIX: 'arkiv/',
+      OSS_STS_DURATION_SECONDS: 3600,
+      OSS_SIGNED_URL_TTL_SECONDS: 3600,
+      OSS_CONFIG_VALIDATION: {
+        complete: false,
+        valid: true,
+        missingVariables: [...OSS_REQUIRED_VARIABLES],
+        issues: [],
+      },
     });
   });
 

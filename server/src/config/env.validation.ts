@@ -1,5 +1,6 @@
 import * as path from 'node:path';
 import { PROJECT_ROOT } from './config-paths';
+import { OssConfigValidation, parseOssConfig } from './oss-config';
 
 export const NODE_ENV_VALUES = ['development', 'test', 'production'] as const;
 export type NodeEnv = (typeof NODE_ENV_VALUES)[number];
@@ -31,6 +32,20 @@ export interface ValidatedEnv {
   CLEANUP_CRON: string;
   MERGE_STALE_MINUTES: number;
   PAGE_SIZE: number;
+  OSS_REGION: string | undefined;
+  OSS_BUCKET: string | undefined;
+  OSS_ENDPOINT: string | undefined;
+  OSS_INTERNAL_ENDPOINT: string | undefined;
+  OSS_USE_INTERNAL_ENDPOINT: boolean;
+  OSS_CUSTOM_DOMAIN: string | undefined;
+  OSS_ACCESS_KEY_ID: string | undefined;
+  OSS_ACCESS_KEY_SECRET: string | undefined;
+  OSS_ROLE_ARN: string | undefined;
+  OSS_UPLOAD_PREFIX: string;
+  OSS_STS_DURATION_SECONDS: number;
+  OSS_SIGNED_URL_TTL_SECONDS: number;
+  /** OSS 配置校验结果（仅变量名与规则，不含配置值）；缺失/非法不阻止应用启动。 */
+  OSS_CONFIG_VALIDATION: OssConfigValidation;
 }
 
 /**
@@ -262,6 +277,9 @@ export function validateEnvironment(raw: RawEnv): ValidatedEnv {
     throw new EnvironmentValidationError(issues);
   }
 
+  // OSS 配置允许缺失或格式非法：不阻止启动，问题记录在 validation 中供启动自检/健康检查/设置页使用
+  const { config: ossConfig, validation: ossValidation } = parseOssConfig(raw, { nodeEnv });
+
   return {
     NODE_ENV: nodeEnv,
     PORT: port,
@@ -280,5 +298,18 @@ export function validateEnvironment(raw: RawEnv): ValidatedEnv {
     CLEANUP_CRON: cleanupCron,
     MERGE_STALE_MINUTES: mergeStaleMinutes,
     PAGE_SIZE: pageSize,
+    OSS_REGION: ossConfig.region,
+    OSS_BUCKET: ossConfig.bucket,
+    OSS_ENDPOINT: ossConfig.endpoint,
+    OSS_INTERNAL_ENDPOINT: ossConfig.internalEndpoint,
+    OSS_USE_INTERNAL_ENDPOINT: ossConfig.useInternalEndpoint,
+    OSS_CUSTOM_DOMAIN: ossConfig.customDomain,
+    OSS_ACCESS_KEY_ID: ossConfig.accessKeyId,
+    OSS_ACCESS_KEY_SECRET: ossConfig.accessKeySecret,
+    OSS_ROLE_ARN: ossConfig.roleArn,
+    OSS_UPLOAD_PREFIX: ossConfig.uploadPrefix,
+    OSS_STS_DURATION_SECONDS: ossConfig.stsDurationSeconds,
+    OSS_SIGNED_URL_TTL_SECONDS: ossConfig.signedUrlTtlSeconds,
+    OSS_CONFIG_VALIDATION: ossValidation,
   };
 }
