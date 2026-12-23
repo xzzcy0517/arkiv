@@ -219,12 +219,13 @@
 - **依赖**：2.1
 - **功能目标**：新增 `/settings`（或 `/settings/storage`）系统设置入口，仅超级管理员可见可访问，子管理员不可见且直接访问被拒绝。
 - **实现清单**：
-  - [ ] 新增 `/settings/storage` 路由与页面占位；不影响现有 `/files`、`/admins`、预览等路由
-  - [ ] 顶部导航/管理菜单新增「系统设置」入口，仅 `isSuperAdmin` 可见
-  - [ ] 路由守卫限制：子管理员直接访问 `/settings/storage` 被重定向/提示无权限（与 `/admins` 风格一致）；未登录跳登录页
+  - [x] 新增 `/settings/storage` 路由与页面占位；不影响现有 `/files`、`/admins`、预览等路由
+  - [x] 顶部导航/管理菜单新增「系统设置」入口，仅 `isSuperAdmin` 可见
+  - [x] 路由守卫限制：子管理员直接访问 `/settings/storage` 被重定向/提示无权限（与 `/admins` 风格一致）；未登录跳登录页
 - **独立交付测试 / 完成标准**：
-  - [ ] 路由守卫单测：超管可进入、子管理员被拦截并提示、未登录跳登录并携带 redirect
-  - [ ] 组件/手工验证：子管理员菜单不显示入口；现有路由跳转行为无回归
+  - [x] 路由守卫单测：超管可进入、子管理员被拦截并提示、未登录跳登录并携带 redirect
+  - [x] 组件/手工验证：子管理员菜单不显示入口；现有路由跳转行为无回归
+- **交付记录（2026-12-24）**：新增 `/settings/storage` 路由与 `StorageSettingsView.vue` 占位页，MainLayout 菜单仅 `isSuperAdmin` 显示「系统设置」并正确高亮；守卫沿用 `/admins` 规则（子管理员重定向 `/files` 并提示，未登录跳登录携带 redirect）。web 13 套件 69 用例、typecheck、lint、format:check 通过。交接见 `docs/handoffs/2.2-settings-route-permission.md`。
 
 ### 2.3 存储设置页面展示
 - **依赖**：2.1、2.2
