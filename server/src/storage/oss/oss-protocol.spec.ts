@@ -4,7 +4,9 @@ import {
   buildOssQuery,
   buildOssRequestUrl,
   buildOssSignature,
+  buildOssUrlSignature,
   decodeXmlEntities,
+  encodeOssQueryComponent,
   escapeXmlText,
   extractXmlElement,
   extractXmlElements,
@@ -157,6 +159,53 @@ describe('OSS 协议工具', () => {
           objectKey: 'a',
         }),
       ).toThrow('OSS Endpoint 协议无效');
+    });
+  });
+
+  describe('V1 URL 签名', () => {
+    it('使用 Expires 与排序后的子资源原始值计算 CanonicalizedResource 与签名', () => {
+      const result = buildOssUrlSignature({
+        bucket: 'arkiv-files',
+        objectKey: 'dev/files/s 1/报告(1).pdf',
+        expires: 1798070400,
+        subresources: [
+          { key: 'response-content-type', value: 'application/pdf' },
+          {
+            key: 'response-content-disposition',
+            value: 'attachment; filename="report.pdf"',
+          },
+        ],
+        accessKeySecret: 'test-access-key-secret',
+      });
+
+      const expectedResource =
+        '/arkiv-files/dev/files/s 1/报告(1).pdf?response-content-disposition=attachment; filename="report.pdf"&response-content-type=application/pdf';
+      expect(result.stringToSign).toBe(`GET\n\n\n1798070400\n${expectedResource}`);
+      expect(result.signature).toBe(
+        createHmac('sha1', 'test-access-key-secret')
+          .update(result.stringToSign, 'utf8')
+          .digest('base64'),
+      );
+    });
+
+    it('非法 Expires 与查询参数 RFC 3986 编码', () => {
+      expect(() =>
+        buildOssUrlSignature({
+          bucket: 'b',
+          objectKey: 'a',
+          expires: -1,
+          accessKeySecret: 's',
+        }),
+      ).toThrow('OSS 签名 URL 过期时间无效');
+      expect(() =>
+        buildOssUrlSignature({
+          bucket: 'b',
+          objectKey: 'a',
+          expires: 1.5,
+          accessKeySecret: 's',
+        }),
+      ).toThrow('OSS 签名 URL 过期时间无效');
+      expect(encodeOssQueryComponent("a b!'()*~-._/+=")).toBe('a%20b%21%27%28%29%2A~-._%2F%2B%3D');
     });
   });
 

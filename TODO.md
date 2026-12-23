@@ -89,13 +89,14 @@
 - **依赖**：0.1、0.3
 - **功能目标**：封装 STS `AssumeRole` 与 OSS 签名 URL 生成能力，确保临时凭证与签名地址仅通过服务端生成、使用自定义域名并可被 mock。
 - **实现清单**：
-  - [ ] STS 客户端接口：用服务端 RAM 用户凭证调用 `AssumeRole`（角色 ARN、唯一会话名、有效期、Session Policy 入参），返回短期凭证与过期时间；错误转换为 `OSS_STS_FAILED` 且脱敏
-  - [ ] 签名 URL 接口：为指定 `objectKey` 生成短期签名 URL（HTTPS `OSS_CUSTOM_DOMAIN`），支持 `purpose=preview|download` 对应的 `response-content-disposition` / `response-content-type` 覆盖参数；默认有效期取 `OSS_SIGNED_URL_TTL_SECONDS`
-  - [ ] 定义可注入的测试替身；确保永久 AccessKey/Secret 仅从服务端配置读取，不出现在任何返回值、日志或异常中
+  - [x] STS 客户端接口：用服务端 RAM 用户凭证调用 `AssumeRole`（角色 ARN、唯一会话名、有效期、Session Policy 入参），返回短期凭证与过期时间；错误转换为 `OSS_STS_FAILED` 且脱敏
+  - [x] 签名 URL 接口：为指定 `objectKey` 生成短期签名 URL（HTTPS `OSS_CUSTOM_DOMAIN`），支持 `purpose=preview|download` 对应的 `response-content-disposition` / `response-content-type` 覆盖参数；默认有效期取 `OSS_SIGNED_URL_TTL_SECONDS`
+  - [x] 定义可注入的测试替身；确保永久 AccessKey/Secret 仅从服务端配置读取，不出现在任何返回值、日志或异常中
 - **独立交付测试 / 完成标准**：
-  - [ ] 单测验证签名 URL Host 为 `OSS_CUSTOM_DOMAIN`、包含过期时间与正确响应覆盖参数（含中文文件名编码由后续接口复用）、有效期使用配置值
-  - [ ] 单测验证 AssumeRole 入参透传与错误映射；mock 异常信息含敏感值时输出已脱敏
-  - [ ] 无真实密钥依赖；Fake STS/签名实现可供后续任务使用
+  - [x] 单测验证签名 URL Host 为 `OSS_CUSTOM_DOMAIN`、包含过期时间与正确响应覆盖参数（含中文文件名编码由后续接口复用）、有效期使用配置值
+  - [x] 单测验证 AssumeRole 入参透传与错误映射；mock 异常信息含敏感值时输出已脱敏
+  - [x] 无真实密钥依赖；Fake STS/签名实现可供后续任务使用
+- **交付记录（2026-12-24）**：实现阿里云 STS RPC 客户端与签名 URL 适配层；验收发现永久 AccessKeyId 暴露风险后，改用 STS 临时凭证签名（临时 OSSAccessKeyId + `security-token`、按 objectKey 精确 `oss:GetObject` Session Policy、不缓存），`policy` 强制必填。server 52 套件 336 用例、lint、typecheck、format:check 通过。**生产前置**：角色 `arkiv-oss-upload-role` 需补充最小权限 `oss:GetObject`（否则真实环境签名 URL 403，阶段 9 实测前须由用户确认处理）；签名 URL 实际有效期不超过 STS 凭证有效期。交接见 `docs/handoffs/0.5-sts-signed-url.md`。
 
 ### 0.6 日志脱敏与 OSS 可观测字段扩展
 - **依赖**：0.1、0.3

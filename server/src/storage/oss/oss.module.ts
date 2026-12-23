@@ -3,6 +3,13 @@ import { PinoLogger } from 'nestjs-pino';
 import { AppConfigService } from '../../config/app-config.service';
 import { AliyunOssClient, type AliyunOssClientOptions } from './aliyun-oss.client';
 import { OSS_CLIENT, type OssClient, type OssClientLogger } from './oss-client.types';
+import {
+  createOssSignedUrlSignerFromConfig,
+  OSS_SIGNED_URL_SIGNER,
+  type OssSignedUrlSigner,
+} from './oss-signed-url';
+import { STS_CLIENT, type StsClient } from './sts-client.types';
+import { StsModule } from './sts.module';
 
 export type CreateOssClientOptions = Omit<
   AliyunOssClientOptions,
@@ -42,6 +49,7 @@ export function createPinoOssClientLogger(logger: PinoLogger): OssClientLogger {
 
 @Global()
 @Module({
+  imports: [StsModule],
   providers: [
     {
       provide: OSS_CLIENT,
@@ -55,7 +63,13 @@ export function createPinoOssClientLogger(logger: PinoLogger): OssClientLogger {
         return createOssClientFromConfig(config, { logger });
       },
     },
+    {
+      provide: OSS_SIGNED_URL_SIGNER,
+      inject: [AppConfigService, STS_CLIENT],
+      useFactory: (config: AppConfigService, stsClient: StsClient): OssSignedUrlSigner =>
+        createOssSignedUrlSignerFromConfig(config, stsClient),
+    },
   ],
-  exports: [OSS_CLIENT],
+  exports: [OSS_CLIENT, OSS_SIGNED_URL_SIGNER],
 })
 export class OssModule {}

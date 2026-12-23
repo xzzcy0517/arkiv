@@ -95,6 +95,52 @@ export function buildOssSignature(input: BuildOssSignatureInput): OssSignatureRe
   };
 }
 
+export interface BuildOssUrlSignatureInput {
+  method?: 'GET' | 'HEAD';
+  bucket: string;
+  objectKey: string;
+  /** Unix 时间戳（秒），对应签名 URL 的 Expires 参数。 */
+  expires: number;
+  /** 参与签名的子资源（如 response-content-disposition/response-content-type），值为未编码原始值。 */
+  subresources?: readonly OssSignedSubresource[];
+  accessKeySecret: string;
+}
+
+export interface OssUrlSignatureResult {
+  stringToSign: string;
+  signature: string;
+}
+
+/**
+ * 计算 OSS V1 URL 签名：
+ * `Base64(HMAC-SHA1(AccessKeySecret, METHOD\n\n\nExpires\nCanonicalizedResource))`。
+ * response-* 等响应覆盖参数属于 SubResource，必须按字典序拼入 CanonicalizedResource（使用原始值）。
+ */
+export function buildOssUrlSignature(input: BuildOssUrlSignatureInput): OssUrlSignatureResult {
+  if (!Number.isSafeInteger(input.expires) || input.expires < 0) {
+    throw new RangeError('OSS 签名 URL 过期时间无效');
+  }
+  const method = input.method ?? 'GET';
+  const canonicalizedResource = buildCanonicalizedResource({
+    bucket: input.bucket,
+    objectKey: input.objectKey,
+    ...(input.subresources ? { subresources: input.subresources } : {}),
+  });
+  const stringToSign = `${method}\n\n\n${input.expires}\n${canonicalizedResource}`;
+  const signature = createHmac('sha1', input.accessKeySecret)
+    .update(stringToSign, 'utf8')
+    .digest('base64');
+  return { stringToSign, signature };
+}
+
+/** RFC 3986 查询参数编码（空格编码为 %20，额外编码 `!'()*`）。 */
+export function encodeOssQueryComponent(value: string): string {
+  return encodeURIComponent(value).replace(
+    /[!'()*]/g,
+    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+}
+
 /** RFC 3986 风格路径段编码（保留 `/` 分隔符，额外编码 `!'()*`）。 */
 export function encodeOssObjectKeyPath(objectKey: string): string {
   return objectKey
