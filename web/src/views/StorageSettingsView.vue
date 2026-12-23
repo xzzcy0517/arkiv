@@ -1,15 +1,330 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue';
+import { getErrorMessage } from '../api/http';
+import { useStorageStore } from '../stores/storage';
+import type { OssConfigIssue, StorageMode } from '../types';
+import { formatDateTime } from '../utils/date';
+
+const storageStore = useStorageStore();
+
+const MODE_LABELS: Record<StorageMode, string> = {
+  LOCAL: '本地磁盘',
+  OSS: '阿里云 OSS',
+};
+
+const loadError = ref('');
+/** 页面单选中选中的模式，初始与当前生效模式同步（保存切换交互由后续任务接入）。 */
+const selectedMode = ref<StorageMode>('LOCAL');
+
+const settings = computed(() => storageStore.settings);
+const loading = computed(
+  () => storageStore.settingsLoading || (!storageStore.settings && loadError.value === ''),
+);
+const loadFailed = computed(() => !loading.value && loadError.value !== '');
+
+watch(
+  () => storageStore.settings?.mode,
+  (mode) => {
+    if (mode) {
+      selectedMode.value = mode;
+    }
+  },
+  { immediate: true },
+);
+
+const ossConfigState = computed<{
+  type: 'success' | 'warning' | 'danger' | 'info';
+  label: string;
+}>(() => {
+  const status = storageStore.settings?.oss;
+  if (!status) {
+    return { type: 'info', label: '未知' };
+  }
+  if (status.complete) {
+    return { type: 'success', label: '配置完整' };
+  }
+  const hasMissing = status.missingVariables.length > 0;
+  const hasIssues = status.issues.length > 0;
+  if (hasMissing && hasIssues) {
+    return { type: 'danger', label: '不完整且存在非法项' };
+  }
+  if (hasIssues) {
+    return { type: 'danger', label: '存在非法配置' };
+  }
+  if (hasMissing) {
+    return { type: 'warning', label: '配置不完整' };
+  }
+  return { type: 'warning', label: '未就绪' };
+});
+
+/** 当前模式为 OSS 但配置不完整/非法时展示醒目错误与处理建议。 */
+const showOssBlockedAlert = computed(() => {
+  const current = storageStore.settings;
+  return current !== null && current.mode === 'OSS' && !current.ready;
+});
+
+const lastUpdatedBy = computed(() => {
+  const updater = settings.value?.updatedBy;
+  if (!updater) {
+    return '';
+  }
+  const displayName = updater.displayName?.trim();
+  return displayName ? `${displayName}（${updater.username}）` : updater.username;
+});
+
+const lastUpdatedText = computed(() => {
+  const current = settings.value;
+  if (!current?.updatedAt) {
+    return '尚未切换过存储模式（默认使用本地磁盘）';
+  }
+  const formatted = formatDateTime(current.updatedAt);
+  return lastUpdatedBy.value ? `${lastUpdatedBy.value} · ${formatted}` : formatted;
+});
+
+/** 服务端 Endpoint 使用情况说明（外网/内网、开关值与内网 Endpoint 配置状态）。 */
+const endpointUsageText = computed(() => {
+  const snap = storageStore.settings?.oss.snapshot;
+  if (!snap) {
+    return '';
+  }
+  const typeLabel = snap.useInternalEndpoint ? '内网' : '外网';
+  const switchValue = snap.useInternalEndpoint ? 'true' : 'false';
+  const internalLabel = snap.internalEndpointConfigured ? '已配置' : '未配置';
+  return `使用${typeLabel} Endpoint（OSS_USE_INTERNAL_ENDPOINT=${switchValue}）；内网 Endpoint ${internalLabel}`;
+});
+
+function formatIssues(list: OssConfigIssue[]): string {
+  return list.map((issue) => `${issue.variable}（${issue.rule}）`).join('；');
+}
+
+async function loadSettings(): Promise<void> {
+  loadError.value = '';
+  try {
+    await storageStore.loadSettings();
+  } catch (error) {
+    loadError.value = getErrorMessage(error, '加载存储设置失败，请稍后重试');
+  }
+}
+
+onMounted(() => {
+  void loadSettings();
+});
+</script>
+
 <template>
   <div class="storage-settings-page">
-    <header class="page-header">
-      <h1 class="page-title">系统设置</h1>
-      <p class="page-subtitle">存储设置</p>
-    </header>
-    <section class="placeholder-card">
-      <h2 class="placeholder-title">存储设置</h2>
-      <p class="placeholder-text">
-        存储设置页面正在完善中，后续将提供当前上传目标查看、OSS 配置就绪信息与存储模式切换功能。
-      </p>
-    </section>
+    <div class="page-toolbar">
+      <div>
+        <h2 class="page-title">系统设置</h2>
+        <p class="page-desc">存储设置 · 查看当前上传目标与 OSS 配置就绪信息</p>
+      </div>
+    </div>
+
+    <el-card v-if="loading" shadow="never" class="state-card page-loading">
+      <el-skeleton :rows="7" animated />
+    </el-card>
+
+    <el-card v-else-if="loadFailed" shadow="never" class="state-card page-load-error">
+      <el-result icon="error" title="加载存储设置失败" :sub-title="loadError">
+        <template #extra>
+          <el-button type="primary" :loading="storageStore.settingsLoading" @click="loadSettings">
+            重试
+          </el-button>
+        </template>
+      </el-result>
+    </el-card>
+
+    <template v-else-if="settings">
+      <el-alert
+        v-if="showOssBlockedAlert"
+        type="error"
+        show-icon
+        :closable="false"
+        class="oss-error-banner"
+        title="当前存储模式为阿里云 OSS，但 OSS 配置不完整或非法，上传功能暂不可用"
+      >
+        <div class="oss-error-content">
+          <p v-if="settings.oss.missingVariables.length > 0" class="oss-error-line">
+            <span class="oss-error-label">缺失的必填变量：</span>
+            <span>{{ settings.oss.missingVariables.join('、') }}</span>
+          </p>
+          <p v-if="settings.oss.issues.length > 0" class="oss-error-line">
+            <span class="oss-error-label">配置问题：</span>
+            <span>{{ formatIssues(settings.oss.issues) }}</span>
+          </p>
+          <p class="oss-error-advice">
+            处理建议：请在服务器 <code>.env</code> 中补全或修正上述 OSS
+            配置并重启服务，或将存储模式切换回「本地磁盘」。
+          </p>
+        </div>
+      </el-alert>
+
+      <el-card shadow="never" class="settings-card mode-card">
+        <template #header>
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">当前存储模式</h3>
+              <p class="card-desc">选择之后新建上传会话使用的存储目标。</p>
+            </div>
+            <el-tag
+              :type="settings.mode === 'OSS' ? 'warning' : 'success'"
+              effect="light"
+              class="effective-mode-tag"
+            >
+              当前生效：{{ MODE_LABELS[settings.mode] }}
+            </el-tag>
+          </div>
+        </template>
+
+        <div class="mode-content">
+          <el-radio-group v-model="selectedMode" class="mode-radio-group">
+            <el-radio value="LOCAL" border class="mode-radio">本地磁盘</el-radio>
+            <el-radio value="OSS" border class="mode-radio">阿里云 OSS</el-radio>
+          </el-radio-group>
+
+          <p class="mode-impact-note">
+            切换只影响之后新建的上传会话，已有文件与进行中上传不受影响，不会自动迁移或重新上传。
+          </p>
+
+          <div class="mode-meta">最后更新：{{ lastUpdatedText }}</div>
+        </div>
+      </el-card>
+
+      <el-card shadow="never" class="settings-card oss-config-card">
+        <template #header>
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">OSS 配置就绪信息</h3>
+              <p class="card-desc">
+                只读信息来自服务器环境变量，仅展示非敏感配置与就绪状态，不包含任何密钥值。
+              </p>
+            </div>
+            <el-tag :type="ossConfigState.type" effect="light" class="oss-config-state-tag">
+              OSS 配置：{{ ossConfigState.label }}
+            </el-tag>
+          </div>
+        </template>
+
+        <el-descriptions :column="1" border class="oss-descriptions">
+          <el-descriptions-item label="Region">
+            <span v-if="settings.oss.snapshot.region" class="config-value">
+              {{ settings.oss.snapshot.region }}
+            </span>
+            <span v-else class="config-empty">未配置</span>
+          </el-descriptions-item>
+
+          <el-descriptions-item label="Bucket">
+            <span v-if="settings.oss.snapshot.bucket" class="config-value">
+              {{ settings.oss.snapshot.bucket }}
+            </span>
+            <span v-else class="config-empty">未配置</span>
+          </el-descriptions-item>
+
+          <el-descriptions-item label="服务端 Endpoint">
+            <div class="config-inline endpoint-line">
+              <el-tag
+                size="small"
+                :type="settings.oss.snapshot.serverEndpointType === 'INTERNAL' ? 'warning' : 'info'"
+                effect="plain"
+              >
+                {{ settings.oss.snapshot.serverEndpointType === 'INTERNAL' ? '内网' : '外网' }}
+              </el-tag>
+              <span v-if="settings.oss.snapshot.serverEndpoint" class="config-value">
+                {{ settings.oss.snapshot.serverEndpoint }}
+              </span>
+              <span v-else class="config-empty">未配置</span>
+            </div>
+            <div class="field-hint">{{ endpointUsageText }}</div>
+            <div class="field-hint">
+              浏览器直传与签名 URL 始终使用自定义访问域名，不使用服务端 Endpoint。
+            </div>
+          </el-descriptions-item>
+
+          <el-descriptions-item label="自定义访问域名">
+            <span v-if="settings.oss.snapshot.customDomain" class="config-value">
+              {{ settings.oss.snapshot.customDomain }}
+            </span>
+            <span v-else class="config-empty">未配置</span>
+            <div class="field-hint">浏览器直传、预览与下载签名 URL 使用的 HTTPS 域名。</div>
+          </el-descriptions-item>
+
+          <el-descriptions-item label="上传前缀">
+            <code class="config-code">{{ settings.oss.snapshot.uploadPrefix }}</code>
+            <div class="field-hint">对象键前缀，本地开发与生产环境需保持隔离。</div>
+          </el-descriptions-item>
+
+          <el-descriptions-item label="AccessKey">
+            <div class="config-inline">
+              <el-tag
+                size="small"
+                :type="settings.oss.snapshot.accessKeyConfigured ? 'success' : 'warning'"
+                effect="plain"
+                class="access-key-status"
+              >
+                {{ settings.oss.snapshot.accessKeyConfigured ? '已配置' : '未配置' }}
+              </el-tag>
+              <span class="field-hint">仅显示配置状态，不展示 AccessKey ID / Secret 值。</span>
+            </div>
+          </el-descriptions-item>
+
+          <el-descriptions-item label="Role ARN">
+            <div class="config-inline">
+              <el-tag
+                size="small"
+                :type="
+                  settings.oss.snapshot.roleArnConfigured && settings.oss.snapshot.roleArn
+                    ? 'success'
+                    : 'warning'
+                "
+                effect="plain"
+                class="role-arn-status"
+              >
+                {{
+                  settings.oss.snapshot.roleArnConfigured && settings.oss.snapshot.roleArn
+                    ? '已配置'
+                    : '未配置'
+                }}
+              </el-tag>
+              <span v-if="settings.oss.snapshot.roleArn" class="config-value role-arn-value">
+                {{ settings.oss.snapshot.roleArn }}
+              </span>
+            </div>
+          </el-descriptions-item>
+
+          <el-descriptions-item label="缺失的必填变量">
+            <div class="variable-list missing-variables">
+              <el-tag
+                v-for="variable in settings.oss.missingVariables"
+                :key="variable"
+                size="small"
+                type="danger"
+                effect="plain"
+                class="variable-tag"
+              >
+                {{ variable }}
+              </el-tag>
+              <span v-if="settings.oss.missingVariables.length === 0" class="config-empty">
+                无
+              </span>
+            </div>
+          </el-descriptions-item>
+
+          <el-descriptions-item label="配置问题">
+            <div class="variable-list issue-list">
+              <div
+                v-for="issue in settings.oss.issues"
+                :key="`${issue.variable}:${issue.rule}`"
+                class="issue-item"
+              >
+                <el-tag size="small" type="warning" effect="plain">{{ issue.variable }}</el-tag>
+                <span class="issue-rule">{{ issue.rule }}</span>
+              </div>
+              <span v-if="settings.oss.issues.length === 0" class="config-empty">无</span>
+            </div>
+          </el-descriptions-item>
+        </el-descriptions>
+      </el-card>
+    </template>
   </div>
 </template>
 
@@ -20,40 +335,177 @@
   gap: 16px;
 }
 
-.page-header {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
 .page-title {
   margin: 0;
   font-size: 20px;
-  font-weight: 600;
   color: #1f2329;
 }
 
-.page-subtitle {
+.page-desc {
+  margin: 6px 0 0;
+  color: #909399;
+}
+
+.state-card {
+  border-radius: 8px;
+}
+
+.state-card :deep(.el-card__body) {
+  padding: 24px;
+}
+
+.settings-card {
+  border-radius: 8px;
+}
+
+.card-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.card-title {
   margin: 0;
-  color: #606266;
-}
-
-.placeholder-card {
-  padding: 20px 24px;
-  border-radius: 6px;
-  background: #ffffff;
-  box-shadow: 0 1px 4px rgba(31, 35, 41, 0.06);
-}
-
-.placeholder-title {
-  margin: 0 0 8px;
   font-size: 16px;
   font-weight: 600;
   color: #1f2329;
 }
 
-.placeholder-text {
+.card-desc {
+  margin: 4px 0 0;
+  color: #909399;
+  font-size: 13px;
+}
+
+.effective-mode-tag,
+.oss-config-state-tag {
+  flex-shrink: 0;
+}
+
+.oss-error-banner {
+  border-radius: 8px;
+}
+
+.oss-error-content {
+  line-height: 1.7;
+}
+
+.oss-error-line {
+  margin: 0 0 4px;
+}
+
+.oss-error-label {
+  font-weight: 600;
+}
+
+.oss-error-advice {
+  margin: 8px 0 0;
+}
+
+.oss-error-advice code,
+.config-code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #f5f7fa;
+  color: #303133;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
+.mode-content {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.mode-radio-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.mode-radio {
+  margin-right: 0;
+}
+
+.mode-impact-note {
   margin: 0;
+  padding: 10px 12px;
+  border-left: 3px solid #409eff;
+  border-radius: 4px;
+  background: #f2f8ff;
   color: #606266;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.mode-meta {
+  color: #909399;
+  font-size: 13px;
+}
+
+.oss-descriptions :deep(.el-descriptions__label) {
+  width: 190px;
+  color: #606266;
+  font-weight: 500;
+  background: #fafafa;
+}
+
+.config-value {
+  color: #1f2329;
+  word-break: break-all;
+}
+
+.config-empty {
+  color: #a8abb2;
+}
+
+.config-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.role-arn-value {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+}
+
+.field-hint {
+  margin-top: 4px;
+  color: #909399;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.config-inline .field-hint {
+  margin-top: 0;
+}
+
+.variable-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.issue-list {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.issue-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.issue-rule {
+  color: #606266;
+  font-size: 13px;
 }
 </style>
