@@ -119,6 +119,8 @@ export function splitFileName(fileName: string): { base: string; ext: string } {
 /**
  * 生成第 index 个同名候选文件名：
  * index=0 返回原名；index>=1 返回 `base(index)ext`，按最后一个点拆分扩展名。
+ * 结果始终不超过 {@link FILENAME_MAX_LENGTH} 个 Unicode 字符：原名已接近上限时优先保留
+ * 序号与扩展名并截断文件名主体，避免数据库 VARCHAR(255) 写入失败。
  */
 export function dedupeFileName(originalName: string, index: number): string {
   if (!Number.isSafeInteger(index) || index < 0) {
@@ -128,7 +130,26 @@ export function dedupeFileName(originalName: string, index: number): string {
     return originalName;
   }
   const { base, ext } = splitFileName(originalName);
-  return `${base}(${index})${ext}`;
+  const suffix = `(${index})`;
+  const baseChars = Array.from(base);
+  const extChars = Array.from(ext);
+  const suffixLength = Array.from(suffix).length;
+  if (suffixLength > FILENAME_MAX_LENGTH) {
+    throw new RangeError('文件重命名序号过大');
+  }
+  if (baseChars.length + suffixLength + extChars.length <= FILENAME_MAX_LENGTH) {
+    return `${base}${suffix}${ext}`;
+  }
+  const keptExtChars = extChars.slice(
+    0,
+    Math.max(0, Math.min(extChars.length, FILENAME_MAX_LENGTH - suffixLength)),
+  );
+  const keptExt = keptExtChars.join('');
+  const maxBaseLength = Math.max(
+    0,
+    FILENAME_MAX_LENGTH - suffixLength - Array.from(keptExt).length,
+  );
+  return `${baseChars.slice(0, maxBaseLength).join('')}${suffix}${keptExt}`;
 }
 
 /**

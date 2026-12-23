@@ -81,6 +81,23 @@ describe('文件元数据与命名工具', () => {
     expect(splitFileName('README')).toEqual({ base: 'README', ext: '' });
   });
 
+  it('超长文件名同名重命名保持 ≤255 字符并保留序号与扩展名', () => {
+    const longName = `${'张'.repeat(251)}.pdf`;
+    expect(Array.from(longName)).toHaveLength(255);
+    const renamed = dedupeFileName(longName, 1);
+    expect(Array.from(renamed)).toHaveLength(255);
+    expect(renamed.endsWith('(1).pdf')).toBe(true);
+    expect(renamed.startsWith('张')).toBe(true);
+    expect(dedupeFileName('张'.repeat(255), 1)).toHaveLength(255);
+    expect(dedupeFileName('张'.repeat(255), 1).endsWith('(1)')).toBe(true);
+    // 扩展名本身占满上限时仍保留序号，总长度不超过 255 字符。
+    const longExtName = `a.${'b'.repeat(253)}`;
+    const renamedLongExt = dedupeFileName(longExtName, 1);
+    expect(Array.from(renamedLongExt)).toHaveLength(255);
+    expect(renamedLongExt.startsWith('(1).')).toBe(true);
+    expect(dedupeFileName('name.txt', 12345678901234).length).toBeLessThanOrEqual(255);
+  });
+
   it('findAvailableFileName 递增查找可用名称', async () => {
     const existing = new Set(['报告.pdf', '报告(1).pdf', '报告(3).pdf']);
     const name = await findAvailableFileName('报告.pdf', (candidate) => existing.has(candidate));

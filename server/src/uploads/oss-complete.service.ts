@@ -26,7 +26,11 @@ import {
   type OssHeadObjectResult,
   type OssPutObjectResult,
 } from '../storage/oss/oss-client.types';
-import { persistCompletedFileRecord } from './uploads-complete-persistence';
+import {
+  PERSIST_NAME_CONFLICT_REASON,
+  PERSIST_STORAGE_KEY_CONFLICT_REASON,
+  persistCompletedFileRecord,
+} from './uploads-complete-persistence';
 import { toUploadCompleteResult, UploadCompleteResult } from './uploads-complete.types';
 import {
   compareOssContentType,
@@ -110,6 +114,29 @@ function crc64FailureDetails(status: Exclude<OssCrc64VerifyStatus, 'match'>): {
   return { reason: 'crc64', logOutcome: 'crc64_mismatch' };
 }
 
+/** 读取 AppException 中结构化的 details.reason，用于区分落库失败类型。 */
+function persistErrorReason(error: unknown): string | undefined {
+  if (!(error instanceof AppException)) {
+    return undefined;
+  }
+  const details = error.details;
+  if (typeof details !== 'object' || details === null || Array.isArray(details)) {
+    return undefined;
+  }
+  const reason = (details as { reason?: unknown }).reason;
+  return typeof reason === 'string' ? reason : undefined;
+}
+
+interface SessionCompletionState {
+  status: UploadSessionStatus;
+  completedFileId: bigint | null;
+}
+
+type ConcurrentCompletionResolution =
+  | { kind: 'completed'; file: File }
+  | { kind: 'completed_lookup_failed' }
+  | { kind: 'not_completed'; latest: SessionCompletionState | null };
+
 type VerifyOssPartsOutcome =
   | { kind: 'verified'; verified: VerifiedOssParts }
   | { kind: 'already_merged'; merged: MergedOssObject };
@@ -150,7 +177,15 @@ type VerifyOssPartsOutcome =
  *   重试可经对象已存在路径恢复；
  * - 校验通过复用 uploads-complete-persistence 事务落库（客户端 SHA-256 作为 fileHash/指纹，
  *   不服务端回算），返回含 storageType 的 FileItem（不暴露对象键/Bucket/路径）。
- * - 4.6 将在此基础上完善同名/事务失败重试与崩溃恢复。
+ *
+ * 当前（4.6）在 4.5 基础上加固完成落库事务与失败补偿：
+ * - 同一事务创建 files 记录并将会话更新为 COMPLETED/completedFileId、清理分片记录；
+ *   同名自动重命名与唯一约束 P2002 有限重试沿用共享事务，存储键冲突单独识别不重试、
+ *   不删除对象；
+ * - 事务失败：数据库瞬时失败或同名冲突重试耗尽时保留已合并对象并回退 ACTIVE，重试经
+ *   对象已存在路径复用同一对象落库（不重复合并）；会话已取消等终态时清理异常对象并保留
+ *   原错误；并发完成同一会话由状态机/事务幂等返回同一文件并保留对象；
+ * - 0 字节与合并路径共用同一并发完成判定与共享落库/清理补偿语义。
  */
 @Injectable()
 export class OssCompleteService {
@@ -1186,6 +1221,35 @@ export class OssCompleteService {
         size: 0,
       });
     } catch (error) {
+      const reason = persistErrorReason(error);
+      const completion = await this.resolveConcurrentCompletion(
+        session,
+        'completeOssZeroByte',
+        startedAt,
+        error,
+      );
+      if (completion.kind === 'completed') {
+        return toUploadCompleteResult(completion.file);
+      }
+      if (completion.kind === 'completed_lookup_failed') {
+        throw this.buildPersistFailedError(session);
+      }
+      if (reason === PERSIST_STORAGE_KEY_CONFLICT_REASON) {
+        this.logger.error(
+          {
+            ...logFields,
+            operation: 'completeOssZeroByte',
+            outcome: 'persist_failed',
+            reason: PERSIST_STORAGE_KEY_CONFLICT_REASON,
+            keptObject: true,
+            retryable: false,
+            durationMs: Date.now() - startedAt,
+            err: sanitizeLogErrorReason(error),
+          },
+          '保存 OSS 0 字节文件记录失败：存储键冲突，保留已有对象',
+        );
+        throw error;
+      }
       this.logger.error(
         {
           ...logFields,
@@ -1196,18 +1260,11 @@ export class OssCompleteService {
         },
         '保存 OSS 0 字节文件记录失败',
       );
-      await this.cleanupZeroByteObjectAfterPersistFailure(session, startedAt);
+      await this.cleanupAbnormalObject(session, 'completeOssZeroByte', startedAt, 'persist_failed');
       if (error instanceof AppException) {
         throw error;
       }
-      throw createStorageError('OSS_COMPLETE_FAILED', {
-        message: '保存 OSS 文件记录失败，请稍后重试',
-        details: {
-          reason: 'persist_failed',
-          storageType: session.storageType,
-          retryable: true,
-        },
-      });
+      throw this.buildPersistFailedError(session);
     }
 
     this.logger.info(
@@ -1344,8 +1401,9 @@ export class OssCompleteService {
   /** 读取会话最新状态（用于落库失败后的幂等/终态判断），读取失败返回 null 并记录告警。 */
   private async findSessionCompletionState(
     session: UploadSession,
+    operation: CompleteLogOperation,
     startedAt: number,
-  ): Promise<{ status: UploadSessionStatus; completedFileId: bigint | null } | null> {
+  ): Promise<SessionCompletionState | null> {
     try {
       return await this.prisma.uploadSession.findUnique({
         where: { id: session.id },
@@ -1355,7 +1413,7 @@ export class OssCompleteService {
       this.logger.warn(
         {
           ...this.buildLogFields(session),
-          operation: 'finalizeOssObject',
+          operation,
           outcome: 'state_check_failed',
           durationMs: Date.now() - startedAt,
           err: sanitizeLogErrorReason(error),
@@ -1367,43 +1425,74 @@ export class OssCompleteService {
   }
 
   /**
-   * 落库失败后的清理：若会话已被其他完成请求置为 COMPLETED 且有文件记录，则保留对象；
-   * 否则尽力删除本次写入的空对象，保证重试不残留异常对象。
+   * 落库失败后检查是否已由其他完成请求提交：
+   * - 会话 COMPLETED 且 completedFileId 对应文件存在：幂等返回同一文件（保留已合并对象）；
+   * - 会话 COMPLETED 但文件读取失败/不存在：保留对象并返回可重试错误，避免误删已成文件的对象；
+   * - 会话未完成（或状态读取失败）：交由调用方按错误类型决定清理/保留对象与回退会话。
    */
-  private async cleanupZeroByteObjectAfterPersistFailure(
+  private async resolveConcurrentCompletion(
     session: UploadSession,
+    operation: CompleteLogOperation,
     startedAt: number,
-  ): Promise<void> {
-    try {
-      const latest = await this.prisma.uploadSession.findUnique({
-        where: { id: session.id },
-        select: { status: true, completedFileId: true },
-      });
-      if (latest?.status === UploadSessionStatus.COMPLETED && latest.completedFileId !== null) {
+    error: unknown,
+  ): Promise<ConcurrentCompletionResolution> {
+    const latest = await this.findSessionCompletionState(session, operation, startedAt);
+    if (latest?.status === UploadSessionStatus.COMPLETED && latest.completedFileId !== null) {
+      try {
+        const existingFile = await this.prisma.file.findUnique({
+          where: { id: latest.completedFileId },
+        });
+        if (existingFile) {
+          this.logger.info(
+            {
+              ...this.buildLogFields(session),
+              operation,
+              outcome: 'completed_by_other',
+              fileId: existingFile.id.toString(),
+              durationMs: Date.now() - startedAt,
+            },
+            'OSS 会话已由其他完成请求落库，返回同一文件',
+          );
+          return { kind: 'completed', file: existingFile };
+        }
+      } catch (lookupError) {
         this.logger.warn(
           {
             ...this.buildLogFields(session),
-            operation: 'completeOssZeroByte',
-            outcome: 'cleanup_skipped_completed',
+            operation,
+            outcome: 'completed_lookup_failed',
             durationMs: Date.now() - startedAt,
+            err: sanitizeLogErrorReason(lookupError),
           },
-          '会话已完成，保留 OSS 0 字节对象',
+          '读取已完成文件记录失败',
         );
-        return;
       }
-    } catch (error) {
-      this.logger.warn(
+      this.logger.error(
         {
           ...this.buildLogFields(session),
-          operation: 'completeOssZeroByte',
-          outcome: 'cleanup_state_check_failed',
+          operation,
+          outcome: 'persist_failed_completed_state',
+          retryable: true,
           durationMs: Date.now() - startedAt,
           err: sanitizeLogErrorReason(error),
         },
-        '检查会话状态失败，仍尝试清理 OSS 0 字节对象',
+        '会话已完成但本次保存失败，保留对象以便幂等重试',
       );
+      return { kind: 'completed_lookup_failed' };
     }
-    await this.cleanupAbnormalObject(session, 'completeOssZeroByte', startedAt, 'persist_failed');
+    return { kind: 'not_completed', latest };
+  }
+
+  /** 统一的落库失败可重试错误（保留已合并对象，由调用方决定是否清理）。 */
+  private buildPersistFailedError(session: UploadSession): AppException {
+    return createStorageError('OSS_COMPLETE_FAILED', {
+      message: '保存 OSS 文件记录失败，请稍后重试',
+      details: {
+        reason: 'persist_failed',
+        storageType: session.storageType,
+        retryable: true,
+      },
+    });
   }
 
   private buildCrc64FailureError(status: Exclude<OssCrc64VerifyStatus, 'match'>): AppException {
@@ -1632,82 +1721,65 @@ export class OssCompleteService {
         size: totalSize,
       });
     } catch (error) {
-      const latest = await this.findSessionCompletionState(session, startedAt);
-      if (latest?.status === UploadSessionStatus.COMPLETED && latest.completedFileId !== null) {
-        try {
-          const existingFile = await this.prisma.file.findUnique({
-            where: { id: latest.completedFileId },
-          });
-          if (existingFile) {
-            this.logger.info(
-              {
-                ...logFields,
-                operation: 'finalizeOssObject',
-                outcome: 'completed_by_other',
-                fileId: existingFile.id.toString(),
-                durationMs: Date.now() - startedAt,
-              },
-              'OSS 会话已由其他完成请求落库，返回同一文件',
-            );
-            return toUploadCompleteResult(existingFile);
-          }
-        } catch (lookupError) {
-          this.logger.warn(
-            {
-              ...logFields,
-              operation: 'finalizeOssObject',
-              outcome: 'completed_lookup_failed',
-              durationMs: Date.now() - startedAt,
-              err: sanitizeLogErrorReason(lookupError),
-            },
-            '读取已完成文件记录失败',
-          );
-        }
-        this.logger.error(
-          {
-            ...logFields,
-            operation: 'finalizeOssObject',
-            outcome: 'persist_failed_completed_state',
-            retryable: true,
-            durationMs: Date.now() - startedAt,
-            err: sanitizeLogErrorReason(error),
-          },
-          '会话已完成但本次保存失败，保留对象以便幂等重试',
-        );
-        throw createStorageError('OSS_COMPLETE_FAILED', {
-          message: '保存 OSS 文件记录失败，请稍后重试',
-          details: {
-            reason: 'persist_failed',
-            storageType: session.storageType,
-            retryable: true,
-          },
-        });
+      const reason = persistErrorReason(error);
+      const completion = await this.resolveConcurrentCompletion(
+        session,
+        'finalizeOssObject',
+        startedAt,
+        error,
+      );
+      if (completion.kind === 'completed') {
+        return toUploadCompleteResult(completion.file);
+      }
+      if (completion.kind === 'completed_lookup_failed') {
+        throw this.buildPersistFailedError(session);
       }
 
-      const stillMerging = latest === null || latest.status === UploadSessionStatus.MERGING;
-      // 数据库事务类瞬时失败：保留已合并对象，外层回退 ACTIVE 后重试可经对象已存在路径
-      // 复用同一对象完成落库，不重复合并；其他异常或会话已终止时清理异常对象。
-      if (!(error instanceof AppException) && stillMerging) {
+      if (reason === PERSIST_STORAGE_KEY_CONFLICT_REASON) {
+        // 该对象键可能已被既有 files 记录引用，绝不能 DeleteObject；保留对象交由恢复/人工处理。
         this.logger.error(
           {
             ...logFields,
             operation: 'finalizeOssObject',
             outcome: 'persist_failed',
+            reason: PERSIST_STORAGE_KEY_CONFLICT_REASON,
+            keptObject: true,
+            retryable: false,
+            durationMs: Date.now() - startedAt,
+            err: sanitizeLogErrorReason(error),
+          },
+          '保存 OSS 文件记录失败：存储键冲突，保留对象',
+        );
+        throw error;
+      }
+
+      const latest = completion.latest;
+      const stillMerging = latest === null || latest.status === UploadSessionStatus.MERGING;
+      const retryableNameConflict = reason === PERSIST_NAME_CONFLICT_REASON;
+      const transientDbError = !(error instanceof AppException);
+      // 合并已消耗 uploadId：保留已合并对象，外层回退 ACTIVE 后重试可经“对象已存在”路径
+      // 复用同一对象完成落库，不重复合并；同名冲突重试耗尽同样保留对象以保证可重试。
+      // 其他异常或会话已终止时清理异常对象。
+      if (stillMerging && (transientDbError || retryableNameConflict)) {
+        this.logger.error(
+          {
+            ...logFields,
+            operation: 'finalizeOssObject',
+            outcome: 'persist_failed',
+            ...(retryableNameConflict ? { reason: PERSIST_NAME_CONFLICT_REASON } : {}),
             retryable: true,
             keptObject: true,
             durationMs: Date.now() - startedAt,
             err: sanitizeLogErrorReason(error),
           },
-          '保存 OSS 文件记录失败，保留合并对象以便重试',
+          retryableNameConflict
+            ? '保存 OSS 文件记录失败：同名冲突重试耗尽，保留合并对象以便重试'
+            : '保存 OSS 文件记录失败，保留合并对象以便重试',
         );
-        throw createStorageError('OSS_COMPLETE_FAILED', {
-          message: '保存 OSS 文件记录失败，请稍后重试',
-          details: {
-            reason: 'persist_failed',
-            storageType: session.storageType,
-            retryable: true,
-          },
-        });
+        if (retryableNameConflict && error instanceof AppException) {
+          throw error;
+        }
+        throw this.buildPersistFailedError(session);
       }
 
       await this.cleanupAbnormalObject(session, 'finalizeOssObject', startedAt, 'persist_failed');
@@ -1716,7 +1788,7 @@ export class OssCompleteService {
           ...logFields,
           operation: 'finalizeOssObject',
           outcome: 'persist_failed',
-          retryable: true,
+          retryable: false,
           durationMs: Date.now() - startedAt,
           err: sanitizeLogErrorReason(error),
         },
@@ -1725,14 +1797,7 @@ export class OssCompleteService {
       if (error instanceof AppException) {
         throw error;
       }
-      throw createStorageError('OSS_COMPLETE_FAILED', {
-        message: '保存 OSS 文件记录失败，请稍后重试',
-        details: {
-          reason: 'persist_failed',
-          storageType: session.storageType,
-          retryable: true,
-        },
-      });
+      throw this.buildPersistFailedError(session);
     }
 
     this.logger.info(

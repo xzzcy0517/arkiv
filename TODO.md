@@ -525,13 +525,14 @@
 - **依赖**：4.5、3.3
 - **功能目标**：校验通过后在同一数据库事务中创建文件记录并完成会话，提交前文件不可见，失败可恢复。
 - **实现清单**：
-  - [ ] 同一事务：创建 `files` 记录（`storageType=OSS`、`storageKey=objectKey`、原始文件名、扩展名/分类/MIME/大小/指纹/SHA-256/上传人快照/上传时间）；沿用同名自动重命名（`报告(1).pdf`）与唯一约束冲突有限重试（P2002）
-  - [ ] 同事务更新 `upload_sessions` 为 `COMPLETED` 并写 `completed_file_id`；分片记录清理可在事务内或提交后尽力清理（不影响一致性）
-  - [ ] 事务提交前不得出现半成品文件；事务失败时清理/补偿已合并对象（或交由恢复/清理），回退会话并返回明确错误
-  - [ ] 返回创建的文件 `FileItem`（含 `storageType`，不暴露对象键/Bucket/路径）
+  - [x] 同一事务：创建 `files` 记录（`storageType=OSS`、`storageKey=objectKey`、原始文件名、扩展名/分类/MIME/大小/指纹/SHA-256/上传人快照/上传时间）；沿用同名自动重命名（`报告(1).pdf`）与唯一约束冲突有限重试（P2002）
+  - [x] 同事务更新 `upload_sessions` 为 `COMPLETED` 并写 `completed_file_id`；分片记录清理可在事务内或提交后尽力清理（不影响一致性）
+  - [x] 事务提交前不得出现半成品文件；事务失败时清理/补偿已合并对象（或交由恢复/清理），回退会话并返回明确错误
+  - [x] 返回创建的文件 `FileItem`（含 `storageType`，不暴露对象键/Bucket/路径）
 - **独立交付测试 / 完成标准**：
-  - [ ] 集成测试：成功后文件记录字段/上传人快照/同名重命名正确，会话 COMPLETED 且 completedFileId 正确，分片清理；重复 complete 返回同一文件不产生重复记录
-  - [ ] 模拟事务失败/唯一冲突：不产生半成品可见记录、冲突重试得到正确名称、失败后状态可重试且无不可恢复残留
+  - [x] 集成测试：成功后文件记录字段/上传人快照/同名重命名正确，会话 COMPLETED 且 completedFileId 正确，分片清理；重复 complete 返回同一文件不产生重复记录
+  - [x] 模拟事务失败/唯一冲突：不产生半成品可见记录、冲突重试得到正确名称、失败后状态可重试且无不可恢复残留
+- **交付记录（2026-12-24）**：加固 `uploads-complete-persistence.ts`、`oss-complete.service.ts`，更新 `files/file-utils.ts`（超长文件名截断保留序号/扩展名），新增 `oss-complete-persistence.spec.ts`；事务内 `FOR UPDATE` 校验 MERGING、创建 files 与更新会话 COMPLETED+completed_file_id、清理分片；同名 P2002 有限重试（最多 10 次），storage_key 冲突不重试；失败保留对象回退 ACTIVE 可重试（合并后重试经 HeadObject 对象已存在路径落库不重复合并）；0 字节共用；返回 FileItem 含 storageType。新专项 10 用例（3 次稳定）、相关 7 套件 86 用例、server 86 套件 746 用例、lint、typecheck、format:check 通过。低风险备注：合并后落库失败回退 ACTIVE 后若用户取消/过期，对象可能成为清理未覆盖孤儿；storage_key 冲突保留对象但会话不可重试。交接见 `docs/handoffs/4.6-complete-persistence.md`。
 
 ### 4.7 卡住 `MERGING` OSS 会话恢复
 - **依赖**：4.3、4.5、4.6
