@@ -222,6 +222,25 @@ export class OssCompleteService {
     return this.finalizeMergedObject(session, merged, verification.verified, startedAt);
   }
 
+  /**
+   * TODO 4.7 卡住 MERGING 会话恢复入口：对象已存在时直接走 4.5 最终校验 + 4.6 落库事务，
+   * 不调用 ListParts/CompleteMultipartUpload/PutObject，避免对同一对象重复合并或重复写入。
+   * - 支持非 0 字节与 0 字节（totalSize=0,totalChunks=0）会话；
+   * - 调用前提：会话为 OSS 且仍处于 MERGING（由恢复服务完成认领与互斥）；
+   * - 校验失败时沿用 4.5 策略清理异常对象并标记 FAILED；落库瞬时失败保留对象与会话 MERGING；
+   * - 返回值与正常完成一致（不暴露对象键/Bucket/路径）。
+   */
+  async recoverExistingObject(
+    session: UploadSession,
+    head: OssHeadObjectResult,
+    startedAt = Date.now(),
+  ): Promise<UploadCompleteResult> {
+    if (session.storageType !== StorageType.OSS) {
+      throw storageTypeMismatch();
+    }
+    return this.finalizeMergedObject(session, this.mergedFromHead(head), undefined, startedAt);
+  }
+
   private buildLogFields(session: UploadSession): CompleteLogFields {
     return {
       storageType: session.storageType,
@@ -1576,13 +1595,16 @@ export class OssCompleteService {
     const objectKey = session.ossObjectKey;
     const totalSize = Number(session.totalSize);
     const logFields = this.buildLogFields(session);
-    if (
-      !objectKey ||
-      !Number.isSafeInteger(totalSize) ||
-      totalSize <= 0 ||
-      !Number.isInteger(session.totalChunks) ||
-      session.totalChunks < 1
-    ) {
+    const zeroByteSession = session.totalSize === BigInt(0) && session.totalChunks === 0;
+    const metadataValid =
+      objectKey !== null &&
+      objectKey.length > 0 &&
+      Number.isSafeInteger(totalSize) &&
+      totalSize >= 0 &&
+      BigInt(totalSize) === session.totalSize &&
+      Number.isInteger(session.totalChunks) &&
+      (zeroByteSession || (totalSize > 0 && session.totalChunks >= 1));
+    if (!objectKey || !metadataValid) {
       throw ossUploadFailed(undefined, {
         message: '上传会话分片参数异常，无法完成合并',
         details: { reason: 'session_metadata_invalid' },

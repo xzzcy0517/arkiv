@@ -538,16 +538,17 @@
 - **依赖**：4.3、4.5、4.6
 - **功能目标**：对超过 `MERGE_STALE_MINUTES` 的卡住 OSS `MERGING` 会话，在启动时与定时清理中幂等恢复，避免孤儿对象、重复文件或半成品。
 - **实现清单**：
-  - [ ] 恢复入口可被启动自检与清理任务调用；按 `MERGE_STALE_MINUTES` 找出卡住的 OSS MERGING 会话，避免与正在进行的完成请求并发冲突（进程内互斥/状态条件保护）
-  - [ ] 分支处理：
+  - [x] 恢复入口可被启动自检与清理任务调用；按 `MERGE_STALE_MINUTES` 找出卡住的 OSS MERGING 会话，避免与正在进行的完成请求并发冲突（进程内互斥/状态条件保护）
+  - [x] 分支处理：
     - 对象存在且大小符合预期、无对应文件记录：重试完成落库（同一对象键，不重复合并）；持续落库失败记录错误并保留 MERGING 供后续重试；确认无法恢复时删除孤儿对象并标记 `FAILED`
     - 对象存在且已有对应文件记录：补全会话 `COMPLETED`/`completedFileId`
     - 对象不存在且原 `uploadId` 仍有效：回退 `ACTIVE` 允许继续上传/完成
     - 对象不存在且 `uploadId` 无效：标记 `EXPIRED`/`FAILED` 并清理记录
-  - [ ] 恢复过程幂等；记录脱敏日志（storageType/sessionId/objectKey/结果）；不误删其他对象
+  - [x] 恢复过程幂等；记录脱敏日志（storageType/sessionId/objectKey/结果）；不误删其他对象
 - **独立交付测试 / 完成标准**：
-  - [ ] mock 集成测试覆盖四个分支及重复恢复幂等；验证重试落库不重复合并且不生成重复文件记录
-  - [ ] 启动时与定时清理调用均可触发；与正常 complete 并发时结果一致；本地 stale MERGING 恢复测试无回归
+  - [x] mock 集成测试覆盖四个分支及重复恢复幂等；验证重试落库不重复合并且不生成重复文件记录
+  - [x] 启动时与定时清理调用均可触发；与正常 complete 并发时结果一致；本地 stale MERGING 恢复测试无回归
+- **交付记录（2026-12-24）**：新增 `uploads/oss-merging-recovery.service.ts` 与专项测试，扩展 `oss-complete.service.ts`、`uploads.service.ts`、uploads/startup 模块并接入启动钩子、启动自检与定时清理；实现按 MERGE_STALE_MINUTES 条件认领、四分支恢复（存在+无文件复用 4.5/4.6 落库不重复合并；存在+有文件补全会话；缺失+uploadId 有效回退 ACTIVE；缺失+无效 EXPIRED+清分片+尽力 abort）、0 字节、瞬时失败保留、不可恢复删对象标 FAILED、与 complete 共用锁与状态条件保护、脱敏日志。新专项 20 用例（3 次稳定）、相关 17 套件 232 用例、server 87 套件 766 用例、lint、typecheck、format:check 通过。低风险备注：stale 查询无批量上限且启动钩子+自检各执行一次；跨进程仅靠 updated_at 租约无心跳；持续落库失败无次数上限；成功日志 fileId 为 BigInt 与其他日志 toString 不一致。交接见 `docs/handoffs/4.7-merging-recovery.md`。
 
 ### 4.8 OSS 完成合并自动化测试汇总
 - **依赖**：4.1–4.7

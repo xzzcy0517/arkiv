@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PinoLogger } from 'nestjs-pino';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -8,6 +8,8 @@ import {
   StorageConfigStatus,
 } from '../../settings/oss-config-status.service';
 import { StorageService } from '../../storage/storage.types';
+import { UploadsService } from '../../uploads/uploads.service';
+import { sanitizeLogErrorReason } from '../logging/log-redaction';
 import { redactSensitiveText } from '../logging/redact';
 
 /** 启动自检失败：message 为面向运维/开发的可读中文提示，不包含敏感配置值。 */
@@ -50,6 +52,7 @@ export class StartupCheckService {
     private readonly storage: StorageService,
     private readonly ossConfigStatus: OssConfigStatusService,
     private readonly logger: PinoLogger,
+    @Optional() private readonly uploadsService?: UploadsService,
   ) {
     this.logger.setContext(StartupCheckService.name);
   }
@@ -164,10 +167,32 @@ export class StartupCheckService {
     );
   }
 
-  /** 启动自检：DB 连通性与必要表、数据目录可写、当前存储模式配置状态（OSS 未就绪不阻塞）。失败抛出 StartupCheckError。 */
+  /**
+   * 启动时恢复卡住的合并会话（4.7）：调用共享恢复入口（LOCAL 回退 ACTIVE，OSS 按 4.7 四分支恢复）。
+   * 恢复失败仅记录脱敏错误日志，不阻塞启动；单元测试未注入 UploadsService 时安全跳过。
+   */
+  private async recoverStaleMergingSessions(): Promise<void> {
+    if (!this.uploadsService) {
+      return;
+    }
+    try {
+      const recovered = await this.uploadsService.recoverStaleMergingSessions();
+      if (recovered > 0) {
+        this.logger.warn({ recovered, outcome: 'recovered' }, '启动自检恢复了卡在合并中的上传会话');
+      }
+    } catch (error) {
+      this.logger.error(
+        { outcome: 'failure', err: sanitizeLogErrorReason(error) },
+        '启动自检恢复合并会话失败',
+      );
+    }
+  }
+
+  /** 启动自检：DB 连通性与必要表、数据目录可写、当前存储模式配置状态（OSS 未就绪不阻塞）、卡住合并会话恢复。失败抛出 StartupCheckError。 */
   async assertReady(): Promise<void> {
     await this.checkDatabase();
     await this.checkStorage();
     await this.checkStorageConfig();
+    await this.recoverStaleMergingSessions();
   }
 }

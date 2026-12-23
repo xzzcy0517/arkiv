@@ -43,6 +43,10 @@ import { isValidOssObjectKey, isValidOssUploadId } from '../storage/oss/oss-prot
 import { getStsClientErrorInfo } from '../storage/oss/sts-client.errors';
 import { StorageService } from '../storage/storage.types';
 import { OssCompleteService } from './oss-complete.service';
+import {
+  OssMergingRecoveryService,
+  type OssMergingRecoveryResult,
+} from './oss-merging-recovery.service';
 import { checkOssPartConstraints, ossPartConstraintLimits } from './oss-part-limits';
 import {
   buildOssChunkStorageKey,
@@ -257,6 +261,7 @@ export class UploadsService implements OnApplicationBootstrap {
     private readonly ossPartReconciler: OssPartsReconcileService,
     private readonly ossStsCredentials: OssStsCredentialsService,
     private readonly ossCompleteService: OssCompleteService,
+    private readonly ossMergingRecovery: OssMergingRecoveryService,
     @InjectOssClient() private readonly ossClient: OssClient,
     private readonly logger: PinoLogger,
   ) {
@@ -2366,11 +2371,28 @@ export class UploadsService implements OnApplicationBootstrap {
     return this.activeMerges;
   }
 
-  /** 恢复长时间卡在 MERGING 且非活跃的会话：回退 ACTIVE 并清理临时合并文件。 */
+  /**
+   * 恢复长时间卡在 MERGING 且非活跃的会话（启动时、启动自检与定时清理共用入口）：
+   * - LOCAL：保持既有行为，超过 MERGE_STALE_MINUTES 回退 ACTIVE 并清理临时合并文件；
+   * - OSS：按 4.7 四分支恢复（对象存在校验落库/补全已有文件、对象缺失按 uploadId 有效性
+   *   回退 ACTIVE 或终止清理），与正常 complete 共享进程内合并互斥，跨进程由条件更新认领。
+   * 返回值统计本次成功推进/收敛状态的会话数（含本地与 OSS），供调用方记录日志与清理统计。
+   */
   async recoverStaleMergingSessions(): Promise<number> {
+    const localRecovered = await this.recoverStaleLocalMergingSessions();
+    const ossRecovered = await this.recoverStaleOssMergingSessions();
+    return localRecovered + ossRecovered;
+  }
+
+  /** 本地 stale MERGING 恢复（既有逻辑保持）：仅处理 LOCAL 会话，回退 ACTIVE 并清理临时合并文件。 */
+  private async recoverStaleLocalMergingSessions(): Promise<number> {
     const cutoff = new Date(Date.now() - this.config.mergeStaleMinutes * 60 * 1000);
     const stale = await this.prisma.uploadSession.findMany({
-      where: { status: UploadSessionStatus.MERGING, updatedAt: { lte: cutoff } },
+      where: {
+        storageType: StorageType.LOCAL,
+        status: UploadSessionStatus.MERGING,
+        updatedAt: { lte: cutoff },
+      },
       select: { id: true },
     });
     let recovered = 0;
@@ -2379,7 +2401,12 @@ export class UploadsService implements OnApplicationBootstrap {
         continue;
       }
       const updated = await this.prisma.uploadSession.updateMany({
-        where: { id: item.id, status: UploadSessionStatus.MERGING },
+        where: {
+          id: item.id,
+          storageType: StorageType.LOCAL,
+          status: UploadSessionStatus.MERGING,
+          updatedAt: { lte: cutoff },
+        },
         data: { status: UploadSessionStatus.ACTIVE },
       });
       if (updated.count > 0) {
@@ -2388,6 +2415,99 @@ export class UploadsService implements OnApplicationBootstrap {
       }
     }
     return recovered;
+  }
+
+  /**
+   * OSS stale MERGING 恢复入口（TODO 4.7）：
+   * - 按 MERGE_STALE_MINUTES 查询卡住的 OSS MERGING 会话；
+   * - 跳过本进程正在合并的会话，并通过与 complete 共用的 mergeLocks 串行化；
+   * - 单个会话失败隔离并记录脱敏日志，不中断其他会话；OSS 配置未就绪时安全跳过整批。
+   */
+  async recoverStaleOssMergingSessions(): Promise<number> {
+    const cutoff = new Date(Date.now() - this.config.mergeStaleMinutes * 60 * 1000);
+    const stale = await this.prisma.uploadSession.findMany({
+      where: {
+        storageType: StorageType.OSS,
+        status: UploadSessionStatus.MERGING,
+        updatedAt: { lte: cutoff },
+      },
+      select: { id: true },
+      orderBy: [{ updatedAt: 'asc' }, { id: 'asc' }],
+    });
+    let recovered = 0;
+    for (const item of stale) {
+      if (this.activeMerges.has(item.id)) {
+        continue;
+      }
+      let result: OssMergingRecoveryResult;
+      try {
+        result = await this.mergeLocks.runExclusive(item.id, async () => {
+          if (this.activeMerges.has(item.id)) {
+            return {
+              sessionId: item.id,
+              outcome: 'skipped',
+              recovered: false,
+            } satisfies OssMergingRecoveryResult;
+          }
+          this.activeMerges.add(item.id);
+          try {
+            return await this.ossMergingRecovery.recoverSession(item.id, cutoff);
+          } finally {
+            this.activeMerges.delete(item.id);
+          }
+        });
+      } catch (error) {
+        this.logger.error(
+          {
+            storageType: StorageType.OSS,
+            sessionId: item.id,
+            operation: 'recoverStaleOssMerging',
+            result: 'failure',
+            outcome: 'failure',
+            err: sanitizeLogErrorReason(error),
+          },
+          '恢复卡住的 OSS 合并会话异常',
+        );
+        await this.markOssSessionStaleForRetry(item.id, cutoff);
+        continue;
+      }
+      if (result.recovered) {
+        recovered += 1;
+      }
+      if (result.outcome === 'kept_merging' || result.outcome === 'storage_not_configured') {
+        // 未收敛且仍为 MERGING：恢复其陈旧标记，使下次启动/清理可立即重试，避免因认领刷新 updatedAt 而等待额外阈值。
+        await this.markOssSessionStaleForRetry(item.id, cutoff);
+      }
+      if (result.stopBatch) {
+        break;
+      }
+    }
+    return recovered;
+  }
+
+  private async markOssSessionStaleForRetry(sessionId: string, cutoff: Date): Promise<void> {
+    try {
+      await this.prisma.uploadSession.updateMany({
+        where: {
+          id: sessionId,
+          storageType: StorageType.OSS,
+          status: UploadSessionStatus.MERGING,
+        },
+        data: { updatedAt: new Date(cutoff.getTime() - 1) },
+      });
+    } catch (error) {
+      this.logger.warn(
+        {
+          storageType: StorageType.OSS,
+          sessionId,
+          operation: 'recoverStaleOssMerging',
+          result: 'reset_stale_marker_failed',
+          outcome: 'failure',
+          err: sanitizeLogErrorReason(error),
+        },
+        '恢复卡住的 OSS 合并会话：重置陈旧标记失败，等待下个阈值周期重试',
+      );
+    }
   }
 
   private async revertMergingToActive(
