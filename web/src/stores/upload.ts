@@ -78,6 +78,12 @@ export interface UploadTask {
   resumedSkipped: number;
   /** 跨存储类型续传提示（如目标为 OSS 但续传旧本地会话）；无提示时为 null。 */
   resumeNotice: string | null;
+  /**
+   * 完成阶段失败且可复用原会话直接重试 complete：
+   * 用于网络超时/5xx/OSS_COMPLETE_FAILED 等不确定结果，避免重新 init 生成新会话/重复文件；
+   * 重新 init、成功或错误不可复用原会话时清零。
+   */
+  retryCompleteSameSession: boolean;
   createdAt: number;
 }
 
@@ -189,7 +195,20 @@ const STORAGE_ERROR_FALLBACK_MESSAGES: Readonly<Record<string, string>> = {
   OSS_OBJECT_NOT_FOUND: '文件内容不存在或已失效',
   OSS_PART_LIMIT_EXCEEDED: '文件分片参数超出 OSS 限制，请调整分片配置后重试',
   OSS_PART_INVALID: '分片信息不合法，请重新上传该分片',
+  UPLOAD_INCOMPLETE: '上传分片不完整，请点击重试补传缺失分片',
+  CHUNK_CORRUPTED: '分片数据损坏，自动补传未完成，请点击重试',
 };
+
+/** 服务端返回的中文提示优先保留（可能含安全错误码/RequestId），非中文或空则使用内置中文兜底。 */
+function hasChineseMessage(message: string | undefined): message is string {
+  return (
+    typeof message === 'string' && message.trim().length > 0 && /[\u4e00-\u9fff]/.test(message)
+  );
+}
+
+function localizedStorageErrorMessage(error: ApiError, fallback: string): string {
+  return hasChineseMessage(error.message) ? error.message : fallback;
+}
 
 function describeUploadError(error: unknown): string {
   if (isApiError(error)) {
@@ -208,7 +227,20 @@ function describeUploadError(error: unknown): string {
     if (error.code === 'STORAGE_TYPE_MISMATCH') {
       return '存储类型不匹配，当前上传会话与操作不一致，请取消后重新上传';
     }
-    return error.message || STORAGE_ERROR_FALLBACK_MESSAGES[error.code] || '上传失败，请稍后重试';
+    if (
+      error.code === 'UPLOAD_INCOMPLETE' ||
+      error.code === 'CHUNK_CORRUPTED' ||
+      error.code === 'OSS_STS_FAILED' ||
+      error.code === 'OSS_UPLOAD_FAILED' ||
+      error.code === 'OSS_COMPLETE_FAILED' ||
+      error.code === 'OSS_OBJECT_NOT_FOUND' ||
+      error.code === 'OSS_PART_LIMIT_EXCEEDED' ||
+      error.code === 'OSS_PART_INVALID'
+    ) {
+      const fallback = STORAGE_ERROR_FALLBACK_MESSAGES[error.code] ?? '上传失败，请稍后重试';
+      return localizedStorageErrorMessage(error, fallback);
+    }
+    return error.message || '上传失败，请稍后重试';
   }
   if (isOssUploadError(error)) {
     if (error.ossCode === 'NoSuchUpload') {
@@ -246,6 +278,71 @@ function shouldRetryPartReport(error: unknown): boolean {
     return true;
   }
   return error.status >= 500 || error.status === 408 || error.status === 429;
+}
+
+/**
+ * 完成阶段失败后是否复用原会话直接重试 complete：
+ * - 不确定结果（网络错误/超时/5xx）以及服务端明确可重试的 `OSS_COMPLETE_FAILED`、
+ *   合并中冲突 `UPLOAD_IN_PROGRESS`：下一次重试直接对同一 `sessionId` 再次调用 complete，
+ *   依赖后端幂等返回同一文件（对象已存在/已完成会话），避免重新 init 生成新会话或重复文件；
+ * - 缺片/坏片自动补传已耗尽、`FILE_HASH_MISMATCH`、`SESSION_EXPIRED` 等：重新 init 对齐服务端
+ *   真实状态或重建会话。
+ */
+function shouldRetryCompleteOnSameSession(error: unknown): boolean {
+  if (!isApiError(error)) {
+    return true;
+  }
+  if (error.code === 'UPLOAD_IN_PROGRESS' || error.code === 'OSS_COMPLETE_FAILED') {
+    return true;
+  }
+  if (
+    error.code === 'UPLOAD_INCOMPLETE' ||
+    error.code === 'CHUNK_CORRUPTED' ||
+    error.code === 'FILE_HASH_MISMATCH' ||
+    error.code === 'SESSION_EXPIRED' ||
+    error.code === 'STORAGE_TYPE_MISMATCH'
+  ) {
+    return false;
+  }
+  if (error.status === undefined) {
+    return true;
+  }
+  return error.status >= 500;
+}
+
+/** 已成功分片是否连续覆盖 0..totalChunks-1（0 字节文件要求 totalChunks=0）。 */
+function coversAllChunks(task: UploadTask): boolean {
+  if (task.totalChunks <= 0) {
+    return task.size === 0;
+  }
+  if (task.uploadedChunks.length < task.totalChunks) {
+    return false;
+  }
+  const uploaded = new Set(task.uploadedChunks);
+  for (let index = 0; index < task.totalChunks; index += 1) {
+    if (!uploaded.has(index)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** 判断任务是否具备直接复用原会话重试 complete 的完整本地状态。 */
+function canReuseSessionForCompleteRetry(task: UploadTask): boolean {
+  if (!task.retryCompleteSameSession || !task.sessionId) {
+    return false;
+  }
+  if (task.storageType === 'OSS') {
+    if (!task.ossSession) {
+      return false;
+    }
+    if (task.size > 0 && !task.ossSession.uploadId) {
+      return false;
+    }
+  } else if (task.storageType !== 'LOCAL') {
+    return false;
+  }
+  return task.size === 0 || coversAllChunks(task);
 }
 
 export const useUploadStore = defineStore('upload', () => {
@@ -467,10 +564,15 @@ export const useUploadStore = defineStore('upload', () => {
     return Math.max(0, Math.min(task.chunkSize, task.size - start));
   }
 
-  /** 按已成功分片字节数计算并写入任务进度（0 字节文件保持既有 100% 语义）。 */
+  /** 按当前有效已完成分片集合（去重）计算并写入任务进度（0 字节文件保持既有 100% 语义）。 */
   function applyProgress(task: UploadTask): void {
     let uploadedBytes = 0;
+    const counted = new Set<number>();
     for (const index of task.uploadedChunks) {
+      if (counted.has(index)) {
+        continue;
+      }
+      counted.add(index);
       uploadedBytes += expectedChunkSize(task, index);
     }
     task.uploadedBytes = Math.min(task.size, uploadedBytes);
@@ -594,6 +696,7 @@ export const useUploadStore = defineStore('upload', () => {
     // 新会话/重新 init：递增代次并丢弃旧续期单飞记录，防止晚到续期覆盖新会话状态。
     bumpCredentialRefreshEpoch(task.id);
     ossCredentialRefreshFlights.delete(task.id);
+    task.retryCompleteSameSession = false;
     task.sessionId = init.sessionId;
     task.storageType = init.storageType;
     task.sessionExpiresAt = init.expiresAt;
@@ -932,6 +1035,10 @@ export const useUploadStore = defineStore('upload', () => {
     if (!hasTask(task.id)) {
       throw createAbortError();
     }
+    // 上一次完成阶段失败且可复用原会话时：跳过 init/分片上传直接重试 complete，
+    // 避免重新 init 创建新会话或对已合并对象重复上传；不可复用时回退原有完整流程。
+    const reuseCompleteSession = canReuseSessionForCompleteRetry(task);
+    task.retryCompleteSameSession = false;
     task.errorMessage = '';
 
     if (!task.fileHash || !task.fingerprint || !task.fileCrc64) {
@@ -961,36 +1068,41 @@ export const useUploadStore = defineStore('upload', () => {
       throw createAbortError();
     }
 
-    const init = await initUpload(
-      {
-        fileName: task.fileName,
-        totalSize: task.size,
-        fingerprint: task.fingerprint,
-        fileHash: task.fileHash,
-        fileCrc64: task.fileCrc64,
-      },
-      { signal },
-    );
-    if (!hasTask(task.id) || signal.aborted) {
-      throw createAbortError();
-    }
-    const missingChunks = applyInitResponse(task, init);
-    task.status = 'uploading';
+    if (!reuseCompleteSession) {
+      const init = await initUpload(
+        {
+          fileName: task.fileName,
+          totalSize: task.size,
+          fingerprint: task.fingerprint,
+          fileHash: task.fileHash,
+          fileCrc64: task.fileCrc64,
+        },
+        { signal },
+      );
+      if (!hasTask(task.id) || signal.aborted) {
+        throw createAbortError();
+      }
+      const missingChunks = applyInitResponse(task, init);
+      task.status = 'uploading';
 
-    await uploadChunks(task, missingChunks, signal);
-    if (!hasTask(task.id) || signal.aborted) {
-      throw createAbortError();
+      await uploadChunks(task, missingChunks, signal);
+      if (!hasTask(task.id) || signal.aborted) {
+        throw createAbortError();
+      }
     }
+
     flushProgress(task);
     disposeProgressState(task.id);
 
+    // OSS 分片上报失败记录在 pendingReportChunks 时不阻塞 complete：服务端以 ListParts
+    // 对账恢复真实分片状态；若 complete 仍返回缺片/坏片，再按 details.missingChunks 仅补传对应分片。
     let completeFixAttempts = 0;
     for (;;) {
       if (!hasTask(task.id) || signal.aborted) {
         throw createAbortError();
       }
       task.status = 'merging';
-      if (task.size === 0 || task.uploadedChunks.length >= task.totalChunks) {
+      if (coversAllChunks(task)) {
         task.progress = 100;
       }
       try {
@@ -1003,6 +1115,7 @@ export const useUploadStore = defineStore('upload', () => {
         task.uploadedBytes = task.size;
         task.progress = 100;
         task.pendingReportChunks = [];
+        task.retryCompleteSameSession = false;
         task.errorMessage = '';
         task.status = 'success';
         disposeCredentialRefresh(task.id);
@@ -1023,6 +1136,8 @@ export const useUploadStore = defineStore('upload', () => {
           );
           completeFixAttempts += 1;
           if (missing.length > 0 && completeFixAttempts <= MAX_COMPLETE_FIX_ATTEMPTS) {
+            // 仅移除服务端判定缺失/损坏的分片并只补传这些分片；进度按剩余有效分片重算，
+            // 补传成功后不会重复累计已完成字节。
             task.uploadedChunks = task.uploadedChunks.filter((index) => !missing.includes(index));
             resetProgress(task);
             task.status = 'uploading';
@@ -1035,6 +1150,7 @@ export const useUploadStore = defineStore('upload', () => {
             continue;
           }
         }
+        task.retryCompleteSameSession = shouldRetryCompleteOnSameSession(error);
         throw error;
       }
     }
@@ -1140,6 +1256,7 @@ export const useUploadStore = defineStore('upload', () => {
         finalName: null,
         resumedSkipped: 0,
         resumeNotice: null,
+        retryCompleteSameSession: false,
         createdAt: Date.now(),
       };
       tasks.value.push(task);

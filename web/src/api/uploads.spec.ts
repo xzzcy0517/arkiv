@@ -638,6 +638,67 @@ describe('上传 API 客户端', () => {
     expect(mocks.message).not.toHaveBeenCalled();
   });
 
+  it('completeUpload 错误解析：保留缺片/坏片 missingChunks、OSS 完成与整文件校验错误 details', async () => {
+    const cases: Array<{
+      status: number;
+      body: { code: string; message: string; details?: unknown };
+    }> = [
+      {
+        status: 409,
+        body: {
+          code: 'UPLOAD_INCOMPLETE',
+          message: '上传分片不完整，请补传缺失分片',
+          details: { missingChunks: [0, 2] },
+        },
+      },
+      {
+        status: 422,
+        body: {
+          code: 'CHUNK_CORRUPTED',
+          message: '分片数据损坏，请重新上传该分片',
+          details: { missingChunks: [1] },
+        },
+      },
+      {
+        status: 502,
+        body: {
+          code: 'OSS_COMPLETE_FAILED',
+          message: '合并 OSS 文件失败，请稍后重试（错误码：InternalError，RequestId：req-789）',
+          details: { reason: 'complete_multipart', retryable: true, ossCode: 'InternalError' },
+        },
+      },
+      {
+        status: 422,
+        body: {
+          code: 'FILE_HASH_MISMATCH',
+          message: '整文件校验失败，请重新上传',
+          details: { reason: 'crc64' },
+        },
+      },
+    ];
+
+    for (const item of cases) {
+      mockResponse(item.status, item.body);
+      const error = await captureError(completeUpload('session-oss-1'));
+      expect(error).toMatchObject({
+        name: 'ApiError',
+        ...item.body,
+        status: item.status,
+      });
+    }
+    expect(requests).toHaveLength(cases.length);
+    expect(
+      requests.every(
+        (request) =>
+          request.method === 'post' &&
+          request.url === '/uploads/session-oss-1/complete' &&
+          request.timeout === 0 &&
+          request.skipErrorToast === true,
+      ),
+    ).toBe(true);
+    expect(mocks.message).not.toHaveBeenCalled();
+  });
+
   it('类型定义与响应夹具仅含临时凭证字段，不含永久密钥或内部字段', () => {
     const typeChecks: [
       AssertExactKeys<

@@ -3588,4 +3588,664 @@ describe('上传队列状态机', () => {
     expect(store.tasks[0]?.ossSession?.uploadId).toBe(OSS_UPLOAD_ID);
     expect(store.tasks[0]?.ossSession?.objectKey).toBe(OSS_OBJECT_KEY);
   });
+
+  it('OSS complete 返回 UPLOAD_INCOMPLETE：置 merging 后仅补传缺失分片、进度按有效分片重算并成功', async () => {
+    const configStore = useConfigStore();
+    configStore.config = { ...config, uploadChunkConcurrency: 1, uploadChunkRetry: 0 };
+    mocks.computeChunkMd5.mockImplementation(async (blob: Blob) => chunkMd5ForSize(blob.size));
+    mocks.initUpload.mockImplementation(async (payload: { totalSize: number }) =>
+      ossInitResponse(payload),
+    );
+    const store = useUploadStore();
+    let completeCalls = 0;
+    let rejectFirstComplete!: (error: unknown) => void;
+    const firstComplete = new Promise<FileItem>((_, reject) => {
+      rejectFirstComplete = reject;
+    });
+    const statusAtComplete: string[] = [];
+    const progressSamples: number[] = [];
+    const uploadSamples: Array<{
+      partNumber: number;
+      status: string;
+      progress: number;
+      uploadedBytes: number;
+    }> = [];
+    mocks.uploadOssPart.mockImplementation(async (input: { partNumber: number }) => {
+      const task = store.tasks[0];
+      uploadSamples.push({
+        partNumber: input.partNumber,
+        status: task?.status ?? '',
+        progress: task?.progress ?? -1,
+        uploadedBytes: task?.uploadedBytes ?? -1,
+      });
+      if (task) {
+        progressSamples.push(task.progress);
+        expect(task.progress).toBeLessThanOrEqual(100);
+        expect(task.uploadedBytes).toBeLessThanOrEqual(task.size);
+      }
+      return { etag: etagForPart(input.partNumber), httpStatus: 200 };
+    });
+    mocks.completeUpload.mockImplementation(async (sessionId: string) => {
+      completeCalls += 1;
+      const task = store.tasks[0];
+      statusAtComplete.push(task?.status ?? '');
+      if (task) progressSamples.push(task.progress);
+      expect(sessionId).toBe('session-oss-1');
+      expect(task).toMatchObject({
+        status: 'merging',
+        progress: 100,
+        uploadedChunks: [0, 1, 2],
+        uploadedBytes: 25,
+      });
+      if (completeCalls === 1) {
+        return firstComplete;
+      }
+      return { ...makeFileItem('missing-fix(1).bin', 25), storageType: 'OSS' };
+    });
+
+    store.addFiles([makeFile('missing-fix.bin', 25)]);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('merging');
+    });
+    expect(completeCalls).toBe(1);
+
+    rejectFirstComplete(
+      new ApiError('UPLOAD_INCOMPLETE', '上传分片不完整，请补传缺失分片', 409, {
+        missingChunks: [1, 2],
+      }),
+    );
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('success');
+    });
+
+    expect(completeCalls).toBe(2);
+    expect(statusAtComplete).toEqual(['merging', 'merging']);
+    expect(
+      mocks.uploadOssPart.mock.calls.map((call) => (call[0] as { partNumber: number }).partNumber),
+    ).toEqual([1, 2, 3, 2, 3]);
+    expect(uploadSamples).toEqual([
+      { partNumber: 1, status: 'uploading', progress: 0, uploadedBytes: 0 },
+      { partNumber: 2, status: 'uploading', progress: 40, uploadedBytes: 10 },
+      { partNumber: 3, status: 'uploading', progress: 80, uploadedBytes: 20 },
+      // 首轮补传前已移除缺失/损坏分片 1、2：仅保留分片 0（10/25=40%），不会重复累计
+      { partNumber: 2, status: 'uploading', progress: 40, uploadedBytes: 10 },
+      { partNumber: 3, status: 'uploading', progress: 80, uploadedBytes: 20 },
+    ]);
+    expect(mocks.reportUploadPart.mock.calls.map((call) => call[1])).toEqual([0, 1, 2, 1, 2]);
+    expect(mocks.putUploadChunk).not.toHaveBeenCalled();
+    expect(progressSamples.every((value) => value >= 0 && value <= 100)).toBe(true);
+    expect(store.tasks[0]).toMatchObject({
+      status: 'success',
+      storageType: 'OSS',
+      sessionId: 'session-oss-1',
+      uploadedChunks: [0, 1, 2],
+      uploadedBytes: 25,
+      progress: 100,
+      finalName: 'missing-fix(1).bin',
+      errorMessage: '',
+      pendingReportChunks: [],
+    });
+  });
+
+  it('OSS complete 返回 CHUNK_CORRUPTED 且此前上报失败：仅补传损坏分片并清理 pending 与进度', async () => {
+    const configStore = useConfigStore();
+    configStore.config = { ...config, uploadChunkConcurrency: 1, uploadChunkRetry: 0 };
+    mocks.computeChunkMd5.mockImplementation(async (blob: Blob) => chunkMd5ForSize(blob.size));
+    mocks.initUpload.mockImplementation(async (payload: { totalSize: number }) =>
+      ossInitResponse(payload),
+    );
+    const store = useUploadStore();
+    const reportAttemptsByChunk = new Map<number, number>();
+    mocks.reportUploadPart.mockImplementation(
+      async (
+        _sid: string,
+        index: number,
+        payload: { size: number; checksum: string; etag: string },
+      ) => {
+        const attempt = (reportAttemptsByChunk.get(index) ?? 0) + 1;
+        reportAttemptsByChunk.set(index, attempt);
+        if (index === 1 && attempt === 1) {
+          // 上报冲突（不可重试）→ 进入 pendingReportChunks；后续以 ListParts 对账兜底
+          throw new ApiError('OSS_PART_INVALID', '该分片已存在且上报信息不一致', 400, {
+            chunkIndex: 1,
+          });
+        }
+        return { chunkIndex: index, ...payload };
+      },
+    );
+    const uploadSamples: Array<{
+      partNumber: number;
+      status: string;
+      progress: number;
+      uploadedBytes: number;
+    }> = [];
+    mocks.uploadOssPart.mockImplementation(async (input: { partNumber: number }) => {
+      const task = store.tasks[0];
+      uploadSamples.push({
+        partNumber: input.partNumber,
+        status: task?.status ?? '',
+        progress: task?.progress ?? -1,
+        uploadedBytes: task?.uploadedBytes ?? -1,
+      });
+      return { etag: etagForPart(input.partNumber), httpStatus: 200 };
+    });
+    let pendingAtFirstComplete: number[] = [];
+    let completeCalls = 0;
+    mocks.completeUpload.mockImplementation(async () => {
+      completeCalls += 1;
+      const task = store.tasks[0];
+      if (completeCalls === 1) {
+        pendingAtFirstComplete = [...(task?.pendingReportChunks ?? [])];
+        expect(task).toMatchObject({
+          status: 'merging',
+          uploadedChunks: [0, 1],
+          uploadedBytes: 20,
+          progress: 100,
+        });
+        throw new ApiError('CHUNK_CORRUPTED', '分片数据损坏，请重新上传该分片', 422, {
+          missingChunks: [1],
+        });
+      }
+      expect(task).toMatchObject({
+        status: 'merging',
+        uploadedChunks: [0, 1],
+        uploadedBytes: 20,
+        progress: 100,
+        pendingReportChunks: [],
+      });
+      return { ...makeFileItem('corrupt-fix.bin', 20), storageType: 'OSS' };
+    });
+
+    store.addFiles([makeFile('corrupt-fix.bin', 20)]);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('success');
+    });
+
+    expect(pendingAtFirstComplete).toEqual([1]);
+    expect(completeCalls).toBe(2);
+    expect(uploadSamples).toEqual([
+      { partNumber: 1, status: 'uploading', progress: 0, uploadedBytes: 0 },
+      { partNumber: 2, status: 'uploading', progress: 50, uploadedBytes: 10 },
+      // 损坏分片 1 从已完成集合移除后进度回退到 50%，补传后恢复 100%，不会重复累计为 150%
+      { partNumber: 2, status: 'uploading', progress: 50, uploadedBytes: 10 },
+    ]);
+    expect(mocks.uploadOssPart).toHaveBeenCalledTimes(3);
+    expect(mocks.reportUploadPart.mock.calls.map((call) => call[1])).toEqual([0, 1, 1]);
+    expect(mocks.putUploadChunk).not.toHaveBeenCalled();
+    expect(store.tasks[0]).toMatchObject({
+      status: 'success',
+      storageType: 'OSS',
+      uploadedChunks: [0, 1],
+      uploadedBytes: 20,
+      progress: 100,
+      pendingReportChunks: [],
+      finalName: 'corrupt-fix.bin',
+      errorMessage: '',
+    });
+  });
+
+  it('OSS complete 缺片自动补传有限次数：达到上限后进入 error，可手动重试仅补传服务端缺失分片', async () => {
+    const configStore = useConfigStore();
+    configStore.config = { ...config, uploadChunkConcurrency: 1, uploadChunkRetry: 0 };
+    mocks.computeChunkMd5.mockImplementation(async (blob: Blob) => chunkMd5ForSize(blob.size));
+    let initCalls = 0;
+    mocks.initUpload.mockImplementation(async (payload: { totalSize: number }) => {
+      initCalls += 1;
+      if (initCalls === 1) {
+        return ossInitResponse(payload);
+      }
+      // 手动重试重新 init 对齐服务端真实状态：仅分片 1 缺失
+      return ossInitResponse(payload, {
+        uploadedChunks: [0],
+        missingChunks: [1],
+        status: 'resumed',
+      });
+    });
+    let completeCalls = 0;
+    mocks.completeUpload.mockImplementation(async () => {
+      completeCalls += 1;
+      if (completeCalls <= 3) {
+        throw new ApiError('UPLOAD_INCOMPLETE', '上传分片不完整，请补传缺失分片', 409, {
+          missingChunks: [1],
+        });
+      }
+      return { ...makeFileItem('bounded-fix.bin', 20), storageType: 'OSS' };
+    });
+
+    const store = useUploadStore();
+    store.addFiles([makeFile('bounded-fix.bin', 20)]);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('error');
+    });
+
+    expect(completeCalls).toBe(3);
+    expect(
+      mocks.uploadOssPart.mock.calls.map((call) => (call[0] as { partNumber: number }).partNumber),
+    ).toEqual([1, 2, 2, 2]);
+    expect(mocks.reportUploadPart.mock.calls.map((call) => call[1])).toEqual([0, 1, 1, 1]);
+    expect(mocks.putUploadChunk).not.toHaveBeenCalled();
+    expect(store.tasks[0]).toMatchObject({
+      status: 'error',
+      storageType: 'OSS',
+      sessionId: 'session-oss-1',
+      uploadedChunks: [0, 1],
+      uploadedBytes: 20,
+      progress: 100,
+      errorMessage: '上传分片不完整，请补传缺失分片',
+    });
+    expect(store.tasks[0]?.errorMessage).toContain('请补传缺失分片');
+
+    store.retryTask(store.tasks[0]!.id);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('success');
+    });
+
+    expect(completeCalls).toBe(4);
+    expect(initCalls).toBe(2);
+    expect(
+      mocks.uploadOssPart.mock.calls.map((call) => (call[0] as { partNumber: number }).partNumber),
+    ).toEqual([1, 2, 2, 2, 2]);
+    expect(mocks.reportUploadPart.mock.calls.map((call) => call[1])).toEqual([0, 1, 1, 1, 1]);
+    expect(store.tasks[0]).toMatchObject({
+      status: 'success',
+      storageType: 'OSS',
+      sessionId: 'session-oss-1',
+      uploadedChunks: [0, 1],
+      uploadedBytes: 20,
+      progress: 100,
+      finalName: 'bounded-fix.bin',
+      errorMessage: '',
+    });
+  });
+
+  it('OSS 0 字节：短有效期凭证不触发续期直接 complete；失败按原会话重试并展示最终文件名/存储类型', async () => {
+    mocks.computeFileFingerprint.mockResolvedValue({
+      fileHash: FILE_HASH,
+      fingerprint: FINGERPRINT,
+      fileCrc64: '0',
+    });
+    const shortCredentials = shortLivedOssCredentials(30_000);
+    mocks.initUpload.mockResolvedValue(
+      ossInitResponse(
+        { totalSize: 0 },
+        {
+          sessionId: 'session-oss-empty-retry',
+          uploadId: null,
+          objectKey: 'dev/files/session-oss-empty-retry/uuid-empty.txt',
+          credentials: shortCredentials,
+        },
+      ),
+    );
+    const store = useUploadStore();
+    const statusAtComplete: string[] = [];
+    let completeCalls = 0;
+    mocks.completeUpload.mockImplementation(async (sessionId: string) => {
+      completeCalls += 1;
+      statusAtComplete.push(store.tasks[0]?.status ?? '');
+      expect(sessionId).toBe('session-oss-empty-retry');
+      if (completeCalls === 1) {
+        throw new ApiError('OSS_COMPLETE_FAILED', 'InternalError', 502, { retryable: true });
+      }
+      return { ...makeFileItem('空文件(1).txt', 0), storageType: 'OSS' };
+    });
+
+    store.addFiles([makeFile('空文件.txt', 0)]);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('error');
+    });
+
+    expect(completeCalls).toBe(1);
+    expect(store.tasks[0]).toMatchObject({
+      storageType: 'OSS',
+      errorMessage: '合并 OSS 文件失败，请稍后重试',
+      progress: 100,
+      uploadedBytes: 0,
+      finalName: null,
+    });
+    expect(mocks.refreshUploadCredentials).not.toHaveBeenCalled();
+    expect(mocks.uploadOssPart).not.toHaveBeenCalled();
+    expect(mocks.computeChunkMd5).not.toHaveBeenCalled();
+    expect(mocks.reportUploadPart).not.toHaveBeenCalled();
+    expect(mocks.putUploadChunk).not.toHaveBeenCalled();
+
+    store.retryTask(store.tasks[0]!.id);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('success');
+    });
+
+    expect(statusAtComplete).toEqual(['merging', 'merging']);
+    expect(mocks.initUpload).toHaveBeenCalledTimes(1);
+    expect(mocks.completeUpload).toHaveBeenCalledTimes(2);
+    expect(mocks.refreshUploadCredentials).not.toHaveBeenCalled();
+    expect(mocks.uploadOssPart).not.toHaveBeenCalled();
+    expect(mocks.reportUploadPart).not.toHaveBeenCalled();
+    const task = store.tasks[0]!;
+    expect(task).toMatchObject({
+      status: 'success',
+      storageType: 'OSS',
+      sessionId: 'session-oss-empty-retry',
+      totalChunks: 0,
+      uploadedChunks: [],
+      uploadedBytes: 0,
+      progress: 100,
+      pendingReportChunks: [],
+      finalName: '空文件(1).txt',
+      errorMessage: '',
+    });
+    expect(task.fileName).toBe('空文件.txt');
+    expect(task.ossSession).toMatchObject({
+      uploadId: null,
+      objectKey: 'dev/files/session-oss-empty-retry/uuid-empty.txt',
+    });
+    expect(store.lastCompletedFile).toMatchObject({
+      originalName: '空文件(1).txt',
+      size: 0,
+      storageType: 'OSS',
+    });
+  });
+
+  it('OSS complete 返回 OSS_COMPLETE_FAILED：中文提示可重试，重试复用原会话 complete 不重复上传/生成文件', async () => {
+    const configStore = useConfigStore();
+    configStore.config = { ...config, uploadChunkConcurrency: 1, uploadChunkRetry: 0 };
+    mocks.computeChunkMd5.mockImplementation(async (blob: Blob) => chunkMd5ForSize(blob.size));
+    mocks.initUpload.mockImplementation(async (payload: { totalSize: number }) =>
+      ossInitResponse(payload),
+    );
+    const store = useUploadStore();
+    const serverFile: FileItem = {
+      ...makeFileItem('complete-retry(1).bin', 20),
+      id: 'file-idempotent',
+      storageType: 'OSS',
+    };
+    const completeSessions: string[] = [];
+    let completeCalls = 0;
+    let activeCompletes = 0;
+    let maxActiveCompletes = 0;
+    mocks.completeUpload.mockImplementation(async (sessionId: string) => {
+      activeCompletes += 1;
+      maxActiveCompletes = Math.max(maxActiveCompletes, activeCompletes);
+      completeCalls += 1;
+      completeSessions.push(sessionId);
+      try {
+        if (completeCalls === 1) {
+          throw new ApiError(
+            'OSS_COMPLETE_FAILED',
+            '合并 OSS 文件失败，请稍后重试（错误码：InternalError，RequestId：req-1）',
+            502,
+            { retryable: true },
+          );
+        }
+        // 后端幂等：同一会话重试 complete 返回同一文件，不重复合并/落库
+        return serverFile;
+      } finally {
+        activeCompletes -= 1;
+      }
+    });
+
+    store.addFiles([makeFile('complete-retry.bin', 20)]);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('error');
+    });
+
+    expect(completeCalls).toBe(1);
+    expect(store.tasks[0]).toMatchObject({
+      status: 'error',
+      storageType: 'OSS',
+      sessionId: 'session-oss-1',
+      uploadedChunks: [0, 1],
+      uploadedBytes: 20,
+      progress: 100,
+      errorMessage: '合并 OSS 文件失败，请稍后重试（错误码：InternalError，RequestId：req-1）',
+    });
+    expect(mocks.initUpload).toHaveBeenCalledTimes(1);
+    expect(mocks.uploadOssPart).toHaveBeenCalledTimes(2);
+    expect(mocks.reportUploadPart).toHaveBeenCalledTimes(2);
+
+    // 连续触发两次重试只调度一次（不重复并发发起 complete）
+    store.retryTask(store.tasks[0]!.id);
+    store.retryTask(store.tasks[0]!.id);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('success');
+    });
+
+    expect(completeCalls).toBe(2);
+    expect(completeSessions).toEqual(['session-oss-1', 'session-oss-1']);
+    expect(maxActiveCompletes).toBe(1);
+    expect(mocks.initUpload).toHaveBeenCalledTimes(1);
+    expect(mocks.uploadOssPart).toHaveBeenCalledTimes(2);
+    expect(mocks.reportUploadPart).toHaveBeenCalledTimes(2);
+    expect(mocks.cancelUpload).not.toHaveBeenCalled();
+    expect(store.tasks[0]).toMatchObject({
+      status: 'success',
+      storageType: 'OSS',
+      sessionId: 'session-oss-1',
+      uploadedChunks: [0, 1],
+      uploadedBytes: 20,
+      progress: 100,
+      pendingReportChunks: [],
+      finalName: 'complete-retry(1).bin',
+      errorMessage: '',
+    });
+    expect(store.completedVersion).toBe(1);
+    expect(store.lastCompletedFile).toMatchObject({
+      id: 'file-idempotent',
+      originalName: 'complete-retry(1).bin',
+      storageType: 'OSS',
+    });
+  });
+
+  it('OSS complete 返回 UPLOAD_IN_PROGRESS：提示合并中，重试同一会话幂等返回文件', async () => {
+    const configStore = useConfigStore();
+    configStore.config = { ...config, uploadChunkConcurrency: 1, uploadChunkRetry: 0 };
+    mocks.computeChunkMd5.mockImplementation(async (blob: Blob) => chunkMd5ForSize(blob.size));
+    mocks.initUpload.mockImplementation(async (payload: { totalSize: number }) =>
+      ossInitResponse(payload),
+    );
+    const completeSessions: string[] = [];
+    let completeCalls = 0;
+    mocks.completeUpload.mockImplementation(async (sessionId: string) => {
+      completeCalls += 1;
+      completeSessions.push(sessionId);
+      if (completeCalls === 1) {
+        throw new ApiError('UPLOAD_IN_PROGRESS', '文件正在合并中，请稍后再试', 409);
+      }
+      return { ...makeFileItem('merging-retry.bin', 10), storageType: 'OSS' };
+    });
+
+    const store = useUploadStore();
+    store.addFiles([makeFile('merging-retry.bin', 10)]);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('error');
+    });
+    expect(store.tasks[0]?.errorMessage).toBe('文件正在合并中，请稍后重试');
+    expect(mocks.initUpload).toHaveBeenCalledTimes(1);
+    expect(mocks.uploadOssPart).toHaveBeenCalledTimes(1);
+
+    store.retryTask(store.tasks[0]!.id);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('success');
+    });
+
+    expect(completeCalls).toBe(2);
+    expect(completeSessions).toEqual(['session-oss-1', 'session-oss-1']);
+    expect(mocks.initUpload).toHaveBeenCalledTimes(1);
+    expect(mocks.uploadOssPart).toHaveBeenCalledTimes(1);
+    expect(mocks.reportUploadPart).toHaveBeenCalledTimes(1);
+    expect(store.tasks[0]).toMatchObject({
+      status: 'success',
+      storageType: 'OSS',
+      uploadedChunks: [0],
+      progress: 100,
+      finalName: 'merging-retry.bin',
+      errorMessage: '',
+    });
+  });
+
+  it('OSS complete 返回 FILE_HASH_MISMATCH：明确中文错误，重试重新 init 新会话并上传后成功', async () => {
+    const configStore = useConfigStore();
+    configStore.config = { ...config, uploadChunkConcurrency: 1, uploadChunkRetry: 0 };
+    mocks.computeChunkMd5.mockImplementation(async (blob: Blob) => chunkMd5ForSize(blob.size));
+    let initCalls = 0;
+    mocks.initUpload.mockImplementation(async (payload: { totalSize: number }) => {
+      initCalls += 1;
+      if (initCalls === 1) {
+        return ossInitResponse(payload, {
+          sessionId: 'session-hash-old',
+          uploadId: 'upload-id-hash-old',
+          objectKey: 'dev/files/session-hash-old/old.bin',
+        });
+      }
+      return ossInitResponse(payload, {
+        sessionId: 'session-hash-new',
+        uploadId: 'upload-id-hash-new',
+        objectKey: 'dev/files/session-hash-new/new.bin',
+        status: 'created',
+      });
+    });
+    let completeCalls = 0;
+    mocks.completeUpload.mockImplementation(async (sessionId: string) => {
+      completeCalls += 1;
+      if (completeCalls === 1) {
+        expect(sessionId).toBe('session-hash-old');
+        throw new ApiError('FILE_HASH_MISMATCH', 'hash mismatch', 422, { reason: 'crc64' });
+      }
+      expect(sessionId).toBe('session-hash-new');
+      return { ...makeFileItem('hash-retry.bin', 10), storageType: 'OSS' };
+    });
+
+    const store = useUploadStore();
+    store.addFiles([makeFile('hash-retry.bin', 10)]);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('error');
+    });
+
+    expect(store.tasks[0]).toMatchObject({
+      status: 'error',
+      storageType: 'OSS',
+      sessionId: 'session-hash-old',
+      uploadedChunks: [0],
+      uploadedBytes: 10,
+      progress: 100,
+      errorMessage: '文件完整性校验失败，请重新选择该文件上传',
+    });
+    expect(store.tasks[0]?.errorMessage).toContain('完整性校验失败');
+    expect(mocks.initUpload).toHaveBeenCalledTimes(1);
+    expect(mocks.uploadOssPart).toHaveBeenCalledTimes(1);
+
+    store.retryTask(store.tasks[0]!.id);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('success');
+    });
+
+    expect(mocks.computeFileFingerprint).toHaveBeenCalledTimes(1);
+    expect(mocks.initUpload).toHaveBeenCalledTimes(2);
+    expect(mocks.initUpload.mock.calls[1]?.[0]).toMatchObject({
+      fingerprint: FINGERPRINT,
+      fileCrc64: FILE_CRC64,
+    });
+    expect(completeCalls).toBe(2);
+    const uploadInputs = mocks.uploadOssPart.mock.calls.map(
+      (call: unknown[]) => call[0] as { uploadId: string; objectKey: string; partNumber: number },
+    );
+    expect(uploadInputs.map((input) => input.partNumber)).toEqual([1, 1]);
+    expect(uploadInputs[1]).toMatchObject({
+      uploadId: 'upload-id-hash-new',
+      objectKey: 'dev/files/session-hash-new/new.bin',
+    });
+    expect(mocks.reportUploadPart.mock.calls.map((call) => [call[0], call[1]])).toEqual([
+      ['session-hash-old', 0],
+      ['session-hash-new', 0],
+    ]);
+    expect(mocks.putUploadChunk).not.toHaveBeenCalled();
+    expect(store.tasks[0]).toMatchObject({
+      status: 'success',
+      storageType: 'OSS',
+      sessionId: 'session-hash-new',
+      uploadedChunks: [0],
+      uploadedBytes: 10,
+      progress: 100,
+      finalName: 'hash-retry.bin',
+      errorMessage: '',
+    });
+    expect(store.lastCompletedFile).toMatchObject({
+      originalName: 'hash-retry.bin',
+      storageType: 'OSS',
+    });
+  });
+
+  it('OSS 完成阶段先可重试错误后会话过期：清除同会话重试标记并在下次重试重新 init', async () => {
+    const configStore = useConfigStore();
+    configStore.config = { ...config, uploadChunkConcurrency: 1, uploadChunkRetry: 0 };
+    mocks.computeChunkMd5.mockImplementation(async (blob: Blob) => chunkMd5ForSize(blob.size));
+    let initCalls = 0;
+    mocks.initUpload.mockImplementation(async (payload: { totalSize: number }) => {
+      initCalls += 1;
+      if (initCalls === 1) {
+        return ossInitResponse(payload, {
+          sessionId: 'session-stage-old',
+          uploadId: 'upload-id-stage-old',
+          objectKey: 'dev/files/session-stage-old/old.bin',
+        });
+      }
+      return ossInitResponse(payload, {
+        sessionId: 'session-stage-new',
+        uploadId: 'upload-id-stage-new',
+        objectKey: 'dev/files/session-stage-new/new.bin',
+        status: 'created',
+      });
+    });
+    let completeCalls = 0;
+    const completeSessions: string[] = [];
+    mocks.completeUpload.mockImplementation(async (sessionId: string) => {
+      completeCalls += 1;
+      completeSessions.push(sessionId);
+      if (completeCalls === 1) {
+        throw new ApiError('OSS_COMPLETE_FAILED', '合并 OSS 文件失败，请稍后重试', 502);
+      }
+      if (completeCalls === 2) {
+        throw new ApiError('SESSION_EXPIRED', '上传会话已过期，请重新上传', 410);
+      }
+      return { ...makeFileItem('stage-retry.bin', 10), storageType: 'OSS' };
+    });
+
+    const store = useUploadStore();
+    store.addFiles([makeFile('stage-retry.bin', 10)]);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('error');
+    });
+    expect(store.tasks[0]?.errorMessage).toBe('合并 OSS 文件失败，请稍后重试');
+    expect(mocks.initUpload).toHaveBeenCalledTimes(1);
+
+    // 第一次重试复用原会话 complete，但返回会话过期：下次重试必须重新 init
+    store.retryTask(store.tasks[0]!.id);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.errorMessage).toBe('上传会话已过期，请点击重试');
+    });
+    expect(completeCalls).toBe(2);
+    expect(mocks.initUpload).toHaveBeenCalledTimes(1);
+    expect(mocks.uploadOssPart).toHaveBeenCalledTimes(1);
+
+    store.retryTask(store.tasks[0]!.id);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('success');
+    });
+
+    expect(completeCalls).toBe(3);
+    expect(completeSessions).toEqual([
+      'session-stage-old',
+      'session-stage-old',
+      'session-stage-new',
+    ]);
+    expect(mocks.initUpload).toHaveBeenCalledTimes(2);
+    expect(mocks.uploadOssPart).toHaveBeenCalledTimes(2);
+    expect(store.tasks[0]).toMatchObject({
+      status: 'success',
+      storageType: 'OSS',
+      sessionId: 'session-stage-new',
+      uploadedChunks: [0],
+      progress: 100,
+      finalName: 'stage-retry.bin',
+      errorMessage: '',
+    });
+  });
 });

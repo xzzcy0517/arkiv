@@ -671,12 +671,13 @@
 - **依赖**：5.5–5.8、4.2–4.4
 - **功能目标**：OSS 上传完成后调用 complete，缺片/坏片自动补传后重试，0 字节直接完成，错误明确可恢复。
 - **实现清单**：
-  - [ ] 所有缺失分片成功后置 `merging` 调用 complete；返回 `UPLOAD_INCOMPLETE`/`CHUNK_CORRUPTED` 且 `details.missingChunks` 非空时，从已完成集合移除对应分片并仅补传缺失/损坏分片，再次 complete（有限次数，沿用现有逻辑）
-  - [ ] 0 字节 OSS 任务 `totalChunks=0` 跳过直传直接调用 complete；成功后展示最终文件名/存储类型
-  - [ ] `FILE_HASH_MISMATCH`、`OSS_COMPLETE_FAILED` 等给出明确中文错误与重试入口；complete 重试不重复生成文件
+  - [x] 所有缺失分片成功后置 `merging` 调用 complete；返回 `UPLOAD_INCOMPLETE`/`CHUNK_CORRUPTED` 且 `details.missingChunks` 非空时，从已完成集合移除对应分片并仅补传缺失/损坏分片，再次 complete（有限次数，沿用现有逻辑）
+  - [x] 0 字节 OSS 任务 `totalChunks=0` 跳过直传直接调用 complete；成功后展示最终文件名/存储类型
+  - [x] `FILE_HASH_MISMATCH`、`OSS_COMPLETE_FAILED` 等给出明确中文错误与重试入口；complete 重试不重复生成文件
 - **独立交付测试 / 完成标准**：
-  - [ ] Vitest：complete 缺片/坏片触发对应分片重传后成功；0 字节直接 complete；`FILE_HASH_MISMATCH`/`OSS_COMPLETE_FAILED` 错误展示；重复 complete 幂等处理
-  - [ ] 本地完成自动补传/0 字节测试无回归
+  - [x] Vitest：complete 缺片/坏片触发对应分片重传后成功；0 字节直接 complete；`FILE_HASH_MISMATCH`/`OSS_COMPLETE_FAILED` 错误展示；重复 complete 幂等处理
+  - [x] 本地完成自动补传/0 字节测试无回归
+- **交付记录（2026-12-24）**：扩展 `stores/upload.ts` 与测试（并补 API/面板测试夹具）；OSS 完成后 merging 调 complete，`UPLOAD_INCOMPLETE`/`CHUNK_CORRUPTED` 规范化 missingChunks、移除已完成并仅补传，自动修复最多 2 轮后 error 可重试；进度按去重有效完成分片重算 ≤100%；pendingReportChunks 不阻塞 complete（后端对账兜底）；0 字节跳过续期/直传/上报直接 complete，成功后记录 finalName/storageType；`FILE_HASH_MISMATCH` 中文提示并可重新 init 重试，`OSS_COMPLETE_FAILED`/`UPLOAD_IN_PROGRESS` 等复用原会话 complete（retryCompleteSameSession）避免重复文件；本地回归通过。web 22 套件 255 用例（upload 72 连续 3 次）、typecheck、lint、format:check 通过。低风险备注：未按 details.retryable 区分 OSS_COMPLETE_FAILED 重试策略；complete 网络重试/missingChunks 非法过滤缺专项断言。交接见 `docs/handoffs/5.9-complete-auto-repair.md`。
 
 ### 5.10 上传界面：当前目标、存储标签、耗时与平均速度
 - **依赖**：阶段 2.6、5.5–5.9

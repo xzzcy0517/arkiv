@@ -134,6 +134,7 @@ function makeUploadTask(overrides: Partial<UploadTask> = {}): UploadTask {
     finalName: null,
     resumedSkipped: 0,
     resumeNotice: null,
+    retryCompleteSameSession: false,
     createdAt: Date.now(),
     ...overrides,
   };
