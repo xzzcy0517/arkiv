@@ -70,6 +70,7 @@ function makeFileItem(originalName: string, size: number): FileItem {
     category: 'OTHER',
     mimeType: 'application/octet-stream',
     size,
+    storageType: 'LOCAL',
     uploaderId: '1',
     uploaderUsername: 'tester',
     uploadedAt: new Date().toISOString(),
@@ -97,6 +98,7 @@ function initResponse(
   const resumed = options?.status ?? (uploaded.length > 0 ? 'resumed' : 'created');
   return {
     sessionId: options?.sessionId ?? 'session-1',
+    storageType: 'LOCAL',
     chunkSize,
     totalChunks,
     uploadedChunks: uploaded,

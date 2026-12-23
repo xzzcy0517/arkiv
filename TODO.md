@@ -570,12 +570,13 @@
 - **依赖**：阶段 3、4 接口完成
 - **功能目标**：前端类型与 API 层支持 `storageType`、OSS 直传参数、分片上报、凭证续期与会话查询新语义。
 - **实现清单**：
-  - [ ] 更新 `UploadInitResponse`：新增 `storageType`、`oss`（uploadId、objectKey、customDomain、chunkSize、totalChunks、credentials）；`FileItem` 新增 `storageType`
-  - [ ] 新增/更新 API：`reportUploadPart(sessionId, index, { size, checksum, etag })`、`refreshUploadCredentials(sessionId)`、`getUploadSession`（响应含 storageType）、`initUpload` 传 `fileCrc64`；沿用错误体解析与 `STORAGE_NOT_CONFIGURED`/`STORAGE_TYPE_MISMATCH` 等错误处理
-  - [ ] 不把永久 AccessKey/Secret 放入任何前端类型、状态或存储
+  - [x] 更新 `UploadInitResponse`：新增 `storageType`、`oss`（uploadId、objectKey、customDomain、chunkSize、totalChunks、credentials）；`FileItem` 新增 `storageType`
+  - [x] 新增/更新 API：`reportUploadPart(sessionId, index, { size, checksum, etag })`、`refreshUploadCredentials(sessionId)`、`getUploadSession`（响应含 storageType）、`initUpload` 传 `fileCrc64`；沿用错误体解析与 `STORAGE_NOT_CONFIGURED`/`STORAGE_TYPE_MISMATCH` 等错误处理
+  - [x] 不把永久 AccessKey/Secret 放入任何前端类型、状态或存储
 - **独立交付测试 / 完成标准**：
-  - [ ] Vitest/类型检查：响应/请求结构、错误码解析；mock API 断言上报与续期请求路径/参数正确
-  - [ ] 构建产物与类型定义中无永久密钥字段
+  - [x] Vitest/类型检查：响应/请求结构、错误码解析；mock API 断言上报与续期请求路径/参数正确
+  - [x] 构建产物与类型定义中无永久密钥字段
+- **交付记录（2026-12-24）**：更新 `web/src/types.ts`、`api/uploads.ts`，新增 `uploads.spec.ts` 并更新 store/preview 测试；新增 `StorageType`、`UploadOssCredentials`、`UploadInitOssInfo`（uploadId 可为空）、`UploadCredentialsResponse`（顶层 expiresAt）等；UploadInitResponse/UploadSessionInfo/FileItem 增加 storageType，init 支持 fileCrc64，新增 reportUploadPart/refreshUploadCredentials，保留 getUploadSession；复用 skipErrorToast/统一错误解析，无永久密钥。web 18 套件 135 用例（新增 12）、typecheck、lint、format:check、build 通过。交接见 `docs/handoffs/5.1-upload-api-types.md`。
 
 ### 5.2 Web Worker 计算 CRC64-ECMA
 - **依赖**：5.1 或与 5.1 并行

@@ -3,6 +3,9 @@ export type UserStatus = 'ACTIVE' | 'DISABLED';
 
 export type FileCategory = 'PDF' | 'WORD' | 'EXCEL' | 'PPT' | 'IMAGE' | 'VIDEO' | 'AUDIO' | 'OTHER';
 
+/** 文件与上传会话的存储后端类型（创建时固化，不随系统模式切换改变）。 */
+export type StorageType = 'LOCAL' | 'OSS';
+
 export interface PublicUser {
   id: string;
   username: string;
@@ -26,6 +29,7 @@ export interface FileItem {
   category: FileCategory;
   mimeType: string;
   size: number;
+  storageType: StorageType;
   uploaderId: string | null;
   uploaderUsername: string;
   uploadedAt: string;
@@ -46,14 +50,42 @@ export interface AdminUserItem {
   createdAt: string;
 }
 
+/**
+ * OSS 临时凭证（STS AssumeRole 返回，仅短期有效）。
+ * 仅用于浏览器直传 OSS 请求签名，不是永久 AccessKey；
+ * 禁止持久化到 localStorage/sessionStorage 等长期存储，也不得出现在日志中。
+ */
+export interface UploadOssCredentials {
+  accessKeyId: string;
+  accessKeySecret: string;
+  securityToken: string;
+  /** 临时凭证过期时间（ISO 8601 UTC）。 */
+  expiration: string;
+}
+
+/** `POST /api/uploads/init` 响应中的 OSS 直传参数（仅 storageType=OSS 时返回）。 */
+export interface UploadInitOssInfo {
+  /** 0 字节 OSS 会话不创建分片上传任务，uploadId 为 null。 */
+  uploadId: string | null;
+  objectKey: string;
+  /** 浏览器直传使用的 HTTPS 自定义域名（不使用 Bucket 默认域名）。 */
+  customDomain: string;
+  chunkSize: number;
+  totalChunks: number;
+  credentials: UploadOssCredentials;
+}
+
 export interface UploadInitResponse {
   sessionId: string;
+  storageType: StorageType;
   chunkSize: number;
   totalChunks: number;
   uploadedChunks: number[];
   missingChunks: number[];
   status: 'created' | 'resumed';
   expiresAt: string;
+  /** 仅 storageType=OSS 时返回；LOCAL 会话不包含该字段。 */
+  oss?: UploadInitOssInfo;
 }
 
 export interface UploadChunkResult {
@@ -62,11 +94,44 @@ export interface UploadChunkResult {
   checksum: string;
 }
 
+/** 浏览器直传 OSS 分片成功后，上报给服务端的分片信息（仅 OSS 会话）。 */
+export interface UploadPartReportPayload {
+  size: number;
+  /** 分片 MD5（32 位十六进制）。 */
+  checksum: string;
+  /** OSS 返回的 ETag（去引号后 32 位十六进制）。 */
+  etag: string;
+}
+
+/** `PUT /api/uploads/:sessionId/parts/:index` 响应（服务端归一化后的分片信息）。 */
+export interface UploadPartReportResult {
+  chunkIndex: number;
+  size: number;
+  checksum: string;
+  etag: string;
+}
+
+/**
+ * `POST /api/uploads/:sessionId/credentials` 临时凭证续期响应。
+ * 与后端续期响应顶层结构对齐：同一 uploadId/objectKey/customDomain + 新的短期凭证；
+ * expiresAt 为上传会话过期时间（续期不延长会话）。不得持久化到长期存储。
+ */
+export interface UploadCredentialsResponse {
+  storageType: StorageType;
+  uploadId: string | null;
+  objectKey: string;
+  customDomain: string;
+  credentials: UploadOssCredentials;
+  /** 上传会话过期时间（ISO 8601 UTC），续期前后保持不变。 */
+  expiresAt: string;
+}
+
 export type UploadSessionStatus =
   'ACTIVE' | 'MERGING' | 'COMPLETED' | 'CANCELED' | 'EXPIRED' | 'FAILED';
 
 export interface UploadSessionInfo {
   sessionId: string;
+  storageType: StorageType;
   status: UploadSessionStatus;
   originalName: string;
   totalSize: number;
@@ -87,7 +152,7 @@ export interface ApiErrorBody {
 // ===== 系统存储设置 =====
 
 /** 系统当前上传目标存储模式；未配置过设置时服务端默认 LOCAL。 */
-export type StorageMode = 'LOCAL' | 'OSS';
+export type StorageMode = StorageType;
 
 /** OSS 模式必填环境变量名（仅变量名，不包含任何配置值或密钥值）。 */
 export type OssRequiredVariable =

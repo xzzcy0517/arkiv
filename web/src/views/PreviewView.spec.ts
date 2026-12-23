@@ -37,6 +37,7 @@ function makeFile(overrides: Partial<FileItem> = {}): FileItem {
     category: 'PDF',
     mimeType: 'application/pdf',
     size: 1024,
+    storageType: 'LOCAL',
     uploaderId: '1',
     uploaderUsername: 'admin',
     uploadedAt: '2026-12-14T13:00:00.000Z',
