@@ -181,10 +181,11 @@
 - **依赖**：1.1
 - **功能目标**：实现 `GET /api/storage/target`，供上传区域展示当前上传目标，不泄露 OSS 配置细节。
 - **实现清单**：
-  - [ ] 任意已登录管理员可调用，返回 `{ mode: 'LOCAL' | 'OSS' }`；未登录 401
-  - [ ] 不包含 Bucket、Endpoint、AccessKey、Role ARN、缺失变量等配置信息
+  - [x] 任意已登录管理员可调用，返回 `{ mode: 'LOCAL' | 'OSS' }`；未登录 401
+  - [x] 不包含 Bucket、Endpoint、AccessKey、Role ARN、缺失变量等配置信息
 - **独立交付测试 / 完成标准**：
-  - [ ] 集成测试：超管/子管理员返回当前模式；匿名 401；响应仅含 `mode`；切换后返回新值
+  - [x] 集成测试：超管/子管理员返回当前模式；匿名 401；响应仅含 `mode`；切换后返回新值
+- **交付记录（2026-12-24）**：新增 `settings/storage-target.controller.ts` 及测试并注册到 SettingsModule；接口无 `@Roles` 限制（所有已登录管理员），未登录 401，响应仅 `{ mode }` 且 `no-store`，非法值回退 LOCAL。专项 4 用例、server 62 套件 414 用例、lint、typecheck、format:check 通过。交接见 `docs/handoffs/1.6-storage-target.md`。
 
 ### 1.7 启动自检与健康检查的存储状态扩展
 - **依赖**：0.2、1.1、1.2
