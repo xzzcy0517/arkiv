@@ -4,6 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../api/http';
 import { useStorageStore } from '../stores/storage';
+import { useUploadStore, type UploadTask } from '../stores/upload';
 import { useUserStore } from '../stores/user';
 import type {
   OssConfigSnapshot,
@@ -103,6 +104,47 @@ const stubs = {
   },
 };
 
+const RESUME_NOTICE = '已有未完成的本地上传会话，已继续续传；如需改用 OSS 请先取消该上传任务';
+
+function makeUploadTask(overrides: Partial<UploadTask> = {}): UploadTask {
+  const lastModified = 1700000000000;
+  return {
+    id: 'task-1',
+    file: new File(['hello'], 'demo.bin', { lastModified }),
+    fileName: 'demo.bin',
+    size: 5,
+    lastModified,
+    status: 'uploading',
+    fingerprint: '',
+    fileHash: '',
+    fileCrc64: '',
+    hashProgress: 0,
+    sessionId: null,
+    storageType: null,
+    ossSession: null,
+    chunkSize: 5,
+    totalChunks: 1,
+    sessionExpiresAt: null,
+    uploadedChunks: [],
+    uploadedBytes: 0,
+    progress: 50,
+    errorMessage: '',
+    pendingReportChunks: [],
+    retryCount: 0,
+    finalName: null,
+    resumedSkipped: 0,
+    resumeNotice: null,
+    createdAt: Date.now(),
+    ...overrides,
+  };
+}
+
+function dispatchBeforeUnload(): Event {
+  const event = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(event);
+  return event;
+}
+
 function mountPanel(
   pinia = createPinia(),
   user: PublicUser | null = null,
@@ -196,5 +238,45 @@ describe('上传队列抽屉当前目标展示', () => {
       expect(html).not.toContain(marker);
     }
     expect(wrapper.find('.upload-target-tag').text()).toBe('阿里云 OSS');
+  });
+
+  it('跨存储续传任务展示旧本地会话续传提示文案', async () => {
+    mocks.getStorageTarget.mockResolvedValueOnce({ mode: 'OSS' });
+    const wrapper = mountPanel();
+    const uploadStore = useUploadStore();
+    uploadStore.tasks.push(
+      makeUploadTask({
+        status: 'paused',
+        uploadedBytes: 2,
+        progress: 40,
+        resumedSkipped: 1,
+        resumeNotice: RESUME_NOTICE,
+      }),
+    );
+
+    await openQueue(wrapper);
+
+    expect(wrapper.find('.task-resume-notice').text()).toBe(RESUME_NOTICE);
+    wrapper.unmount();
+  });
+
+  it('存在未完成任务时阻止 beforeunload 离开，全部结束或组件卸载后放行', () => {
+    const wrapper = mountPanel();
+    const uploadStore = useUploadStore();
+    expect(dispatchBeforeUnload().defaultPrevented).toBe(false);
+
+    uploadStore.tasks.push(makeUploadTask({ status: 'waiting' }));
+    for (const status of ['waiting', 'hashing', 'uploading', 'paused', 'merging'] as const) {
+      uploadStore.tasks[0]!.status = status;
+      expect(dispatchBeforeUnload().defaultPrevented).toBe(true);
+    }
+    for (const status of ['success', 'error'] as const) {
+      uploadStore.tasks[0]!.status = status;
+      expect(dispatchBeforeUnload().defaultPrevented).toBe(false);
+    }
+
+    uploadStore.tasks[0]!.status = 'uploading';
+    wrapper.unmount();
+    expect(dispatchBeforeUnload().defaultPrevented).toBe(false);
   });
 });

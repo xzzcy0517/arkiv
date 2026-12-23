@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import { useUploadStore, UploadTask, UploadTaskStatus } from '../stores/upload';
 import { formatDateTime } from '../utils/date';
@@ -58,6 +58,26 @@ function displayFileName(task: UploadTask): string {
   }
   return task.fileName;
 }
+
+function handleBeforeUnload(event: BeforeUnloadEvent): void {
+  if (!uploadStore.hasUnfinishedTasks) {
+    return;
+  }
+  event.preventDefault();
+  event.returnValue = '';
+}
+
+onMounted(() => {
+  if (typeof window !== 'undefined') {
+    window.addEventListener('beforeunload', handleBeforeUnload);
+  }
+});
+
+onBeforeUnmount(() => {
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('beforeunload', handleBeforeUnload);
+  }
+});
 
 const previousStatuses = new Map<string, UploadTaskStatus>();
 
@@ -273,6 +293,9 @@ watch(
                 已跳过 {{ task.resumedSkipped }} 个已完成分片
               </span>
             </div>
+            <div v-if="task.resumeNotice" class="task-resume-notice" role="status">
+              {{ task.resumeNotice }}
+            </div>
             <div
               v-if="task.status === 'success' && task.finalName && task.finalName !== task.fileName"
               class="task-renamed"
@@ -382,6 +405,16 @@ watch(
 
 .task-resumed {
   color: #409eff;
+}
+
+.task-resume-notice {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: #fdf6ec;
+  color: #b88230;
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .task-renamed,

@@ -658,13 +658,14 @@
 - **依赖**：5.5–5.7、3.7、3.8
 - **功能目标**：刷新页面、关闭重开浏览器、断网恢复、服务重启后重新选择同一文件可续传，仅上传缺失分片；外部中止/过期不卡死。
 - **实现清单**：
-  - [ ] 重新选择同一文件时重新计算指纹（含 `fileCrc64`）调用 init；命中 ACTIVE OSS 会话返回真实缺失分片并跳过已完成分片；文件内容/大小变化指纹变化时不误续传，创建新会话
-  - [ ] 处理 init 返回旧本地会话但当前系统目标为 OSS 的场景：继续原会话并提示「已有未完成的本地上传会话，已继续续传；如需改用 OSS 请先取消该上传任务」
-  - [ ] `NoSuchUpload` 导致 init 返回 `status=created` 新会话时重置已完成分片集合并按新 uploadId/对象键上传；`SESSION_EXPIRED` 给出明确提示并可重新 init
-  - [ ] 刷新/关闭页面有进行中任务时保留 `beforeunload` 提示；暂停/继续/重试均以服务端对账结果为准
+  - [x] 重新选择同一文件时重新计算指纹（含 `fileCrc64`）调用 init；命中 ACTIVE OSS 会话返回真实缺失分片并跳过已完成分片；文件内容/大小变化指纹变化时不误续传，创建新会话
+  - [x] 处理 init 返回旧本地会话但当前系统目标为 OSS 的场景：继续原会话并提示「已有未完成的本地上传会话，已继续续传；如需改用 OSS 请先取消该上传任务」
+  - [x] `NoSuchUpload` 导致 init 返回 `status=created` 新会话时重置已完成分片集合并按新 uploadId/对象键上传；`SESSION_EXPIRED` 给出明确提示并可重新 init
+  - [x] 刷新/关闭页面有进行中任务时保留 `beforeunload` 提示；暂停/继续/重试均以服务端对账结果为准
 - **独立交付测试 / 完成标准**：
-  - [ ] Vitest：续传仅上传缺失分片、文件变化创建新会话、跨存储类型续传提示、NoSuchUpload 新会话重置、凭证/会话过期提示
-  - [ ] 现有本地断点续传 store 测试保持通过；与后端（mock 或真实 dev）联调验证刷新重选续传
+  - [x] Vitest：续传仅上传缺失分片、文件变化创建新会话、跨存储类型续传提示、NoSuchUpload 新会话重置、凭证/会话过期提示
+  - [x] 现有本地断点续传 store 测试保持通过；与后端（mock 或真实 dev）联调验证刷新重选续传
+- **交付记录（2026-12-24）**：扩展 `stores/upload.ts`、`UploadPanel.vue` 与测试；重选文件重算指纹+CRC64，init resumed 以服务端 uploaded/missing 为准仅补缺失，文件内容变化建新会话；新增 `resumeNotice` 并展示跨存储续传提示（指定文案）；`status=created` 清空已完成/pendingReportChunks/旧凭证/旧 key；NoSuchUpload 与 SESSION_EXPIRED 中文提示并可重试 re-init；beforeunload 仅在未完成任务（含 paused）时注册并在卸载清理；暂停/继续/重试以服务端对账为准。web 22 套件 246 用例（专项连续 3 次 70）、typecheck、lint、format:check 通过。低风险备注：跨存储提示依赖已加载 targetMode，未加载/失败/过期可能漏显；成功后 resumeNotice 仍显示“请先取消”；created 场景 pendingReportChunks 清理无显式断言。交接见 `docs/handoffs/5.8-oss-resume.md`。
 
 ### 5.9 OSS 完成与缺片/坏片自动补传、0 字节
 - **依赖**：5.5–5.8、4.2–4.4

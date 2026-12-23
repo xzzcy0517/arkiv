@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { markRaw, ref } from 'vue';
+import { computed, markRaw, ref } from 'vue';
 import { defineStore } from 'pinia';
 import { ApiError, getErrorMessage, isApiError } from '../api/http';
 import {
@@ -28,6 +28,11 @@ import {
 } from '../utils/oss-credential-refresh';
 import { isOssAuthError, isOssUploadError, uploadOssPart } from '../utils/oss-part-upload';
 import { useConfigStore } from './config';
+import { useStorageStore } from './storage';
+
+/** 系统已切到 OSS，但重新选择同一文件时命中旧本地 ACTIVE 会话继续续传的提示文案。 */
+export const LOCAL_RESUME_UNDER_OSS_NOTICE =
+  '已有未完成的本地上传会话，已继续续传；如需改用 OSS 请先取消该上传任务';
 
 export type UploadTaskStatus =
   'waiting' | 'hashing' | 'uploading' | 'paused' | 'merging' | 'success' | 'error';
@@ -71,6 +76,8 @@ export interface UploadTask {
   retryCount: number;
   finalName: string | null;
   resumedSkipped: number;
+  /** 跨存储类型续传提示（如目标为 OSS 但续传旧本地会话）；无提示时为 null。 */
+  resumeNotice: string | null;
   createdAt: number;
 }
 
@@ -204,6 +211,9 @@ function describeUploadError(error: unknown): string {
     return error.message || STORAGE_ERROR_FALLBACK_MESSAGES[error.code] || '上传失败，请稍后重试';
   }
   if (isOssUploadError(error)) {
+    if (error.ossCode === 'NoSuchUpload') {
+      return 'OSS 上传任务已失效，请点击重试重新上传';
+    }
     return error.message || 'OSS 分片上传失败，请稍后重试';
   }
   return getErrorMessage(error, '上传失败，请稍后重试');
@@ -240,9 +250,14 @@ function shouldRetryPartReport(error: unknown): boolean {
 
 export const useUploadStore = defineStore('upload', () => {
   const configStore = useConfigStore();
+  const storageStore = useStorageStore();
   const tasks = ref<UploadTask[]>([]);
   const completedVersion = ref(0);
   const lastCompletedFile = ref<FileItem | null>(null);
+  /** 是否存在未完成任务（等待/哈希/上传/暂停/合并），用于刷新或关闭页面时的离开提示。 */
+  const hasUnfinishedTasks = computed(() =>
+    tasks.value.some((task) => IN_PROGRESS_STATUSES.has(task.status)),
+  );
   const running = new Map<string, TaskControl>();
   const progressStates = new Map<string, ProgressUpdateState>();
   /** OSS 临时凭证单飞续期状态（按任务隔离，仅存内存，随任务取消/重置清理）。 */
@@ -582,6 +597,11 @@ export const useUploadStore = defineStore('upload', () => {
     task.sessionId = init.sessionId;
     task.storageType = init.storageType;
     task.sessionExpiresAt = init.expiresAt;
+    // 系统当前目标为 OSS 时继续续传旧本地会话：保留原会话并提示用户可取消后改用 OSS。
+    task.resumeNotice =
+      init.storageType === 'LOCAL' && init.status === 'resumed' && storageStore.targetMode === 'OSS'
+        ? LOCAL_RESUME_UNDER_OSS_NOTICE
+        : null;
     if (init.storageType === 'OSS') {
       if (!init.oss) {
         throw new Error('OSS 直传参数缺失，请稍后重试');
@@ -603,11 +623,17 @@ export const useUploadStore = defineStore('upload', () => {
     }
     const totalChunks =
       Number.isSafeInteger(init.totalChunks) && init.totalChunks > 0 ? init.totalChunks : 0;
-    const uploadedChunks = normalizeChunkIndices(init.uploadedChunks, totalChunks);
+    // status=created 一定对应新会话（含 NoSuchUpload 自动重建）：忽略任何残留已完成分片，
+    // 按新 uploadId/对象键全量上传；仅 resumed 才采用服务端对账后的已完成/缺失分片。
+    const uploadedChunks =
+      init.status === 'created' ? [] : normalizeChunkIndices(init.uploadedChunks, totalChunks);
     const uploadedSet = new Set(uploadedChunks);
-    const missingChunks = normalizeChunkIndices(init.missingChunks, totalChunks).filter(
-      (index) => !uploadedSet.has(index),
-    );
+    const missingChunks =
+      init.status === 'created'
+        ? Array.from({ length: totalChunks }, (_, index) => index)
+        : normalizeChunkIndices(init.missingChunks, totalChunks).filter(
+            (index) => !uploadedSet.has(index),
+          );
     task.chunkSize = init.chunkSize;
     task.totalChunks = totalChunks;
     task.uploadedChunks = uploadedChunks;
@@ -1113,6 +1139,7 @@ export const useUploadStore = defineStore('upload', () => {
         retryCount: 0,
         finalName: null,
         resumedSkipped: 0,
+        resumeNotice: null,
         createdAt: Date.now(),
       };
       tasks.value.push(task);
@@ -1230,6 +1257,7 @@ export const useUploadStore = defineStore('upload', () => {
     tasks,
     completedVersion,
     lastCompletedFile,
+    hasUnfinishedTasks,
     addFiles,
     pauseTask,
     resumeTask,
