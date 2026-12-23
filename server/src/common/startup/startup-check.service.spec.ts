@@ -1,3 +1,4 @@
+import { PrismaClient } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { StorageError, StorageService } from '../../storage/storage.types';
 import { REQUIRED_TABLES, StartupCheckError, StartupCheckService } from './startup-check.service';
@@ -61,6 +62,46 @@ describe('StartupCheckService', () => {
     expect((error as Error).message).toContain('npm run db:migrate');
     expect((error as Error).message).toContain('auth_sessions');
     expect(query).toHaveBeenCalledTimes(2);
+  });
+
+  it('必要表清单包含双存储新增表，旧库缺少时提示执行迁移', async () => {
+    expect(REQUIRED_TABLES).toEqual(
+      expect.arrayContaining(['system_settings', 'storage_deletion_tasks']),
+    );
+    const query = jest
+      .fn()
+      .mockResolvedValueOnce([{ 1: 1 }])
+      .mockResolvedValueOnce(
+        REQUIRED_TABLES.filter(
+          (table) => table !== 'system_settings' && table !== 'storage_deletion_tasks',
+        ).map((table) => ({ tableName: table })),
+      );
+    const service = createService({ query });
+    let error: unknown;
+    try {
+      await service.assertReady();
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(StartupCheckError);
+    expect((error as Error).message).toContain('缺少表');
+    expect((error as Error).message).toContain('system_settings');
+    expect((error as Error).message).toContain('storage_deletion_tasks');
+    expect((error as Error).message).toContain('npm run db:migrate');
+  });
+
+  it('在已迁移的真实测试库上通过必要表检查', async () => {
+    const prisma = new PrismaClient();
+    await prisma.$connect();
+    try {
+      const storage = {
+        init: jest.fn().mockResolvedValue(undefined),
+      } as unknown as StorageService;
+      const service = new StartupCheckService(prisma as unknown as PrismaService, storage);
+      await expect(service.assertReady()).resolves.toBeUndefined();
+    } finally {
+      await prisma.$disconnect();
+    }
   });
 
   it('数据目录不可写时输出可读错误', async () => {

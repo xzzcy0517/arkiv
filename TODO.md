@@ -46,18 +46,19 @@
 - **依赖**：0.1
 - **功能目标**：按需求第 5 章完成数据库模型扩展，空库与现有库均可通过 `prisma migrate deploy` 幂等升级，现有数据自动归属 `LOCAL`。
 - **实现清单**：
-  - [ ] 新增枚举 `StorageType { LOCAL, OSS }`
-  - [ ] `files`：新增 `storage_type StorageType NOT NULL DEFAULT LOCAL`；新增索引 `(storage_type, uploaded_at, id)`
-  - [ ] `upload_sessions`：新增 `storage_type`（默认 `LOCAL`）、`oss_upload_id VARCHAR(255)`、`oss_object_key VARCHAR(512)`、`oss_bucket VARCHAR(64)`、`file_crc64 VARCHAR(20)`；按需求补充清理索引 `(storage_type, status, expires_at)`
-  - [ ] `upload_chunks`：新增 `etag VARCHAR(128)`（可空）；保持 `(session_id, chunk_index)` 唯一约束
-  - [ ] 新增 `system_settings` 表：`key` 主键、`value`、`updated_by`（FK → `users.id`，`ON DELETE SET NULL`）、`updated_at`
-  - [ ] 新增 `storage_deletion_tasks` 表：`id`、`storage_type`、`storage_key`、`attempts`、`last_error`、`next_retry_at`、`created_at`、`updated_at`；唯一约束 `(storage_type, storage_key)`，索引 `(next_retry_at)`
-  - [ ] 生成 Prisma Client；启动自检必要表清单同步包含新增表，旧库未迁移时给出执行 `npm run db:migrate` 的明确提示
+  - [x] 新增枚举 `StorageType { LOCAL, OSS }`
+  - [x] `files`：新增 `storage_type StorageType NOT NULL DEFAULT LOCAL`；新增索引 `(storage_type, uploaded_at, id)`
+  - [x] `upload_sessions`：新增 `storage_type`（默认 `LOCAL`）、`oss_upload_id VARCHAR(255)`、`oss_object_key VARCHAR(512)`、`oss_bucket VARCHAR(64)`、`file_crc64 VARCHAR(20)`；按需求补充清理索引 `(storage_type, status, expires_at)`
+  - [x] `upload_chunks`：新增 `etag VARCHAR(128)`（可空）；保持 `(session_id, chunk_index)` 唯一约束
+  - [x] 新增 `system_settings` 表：`key` 主键、`value`、`updated_by`（FK → `users.id`，`ON DELETE SET NULL`）、`updated_at`
+  - [x] 新增 `storage_deletion_tasks` 表：`id`、`storage_type`、`storage_key`、`attempts`、`last_error`、`next_retry_at`、`created_at`、`updated_at`；唯一约束 `(storage_type, storage_key)`，索引 `(next_retry_at)`
+  - [x] 生成 Prisma Client；启动自检必要表清单同步包含新增表，旧库未迁移时给出执行 `npm run db:migrate` 的明确提示
 - **独立交付测试 / 完成标准**：
-  - [ ] 空库执行 `npm run db:migrate` 成功；重复执行幂等；`npm run db:status` 正常
-  - [ ] 在含现有文件/会话/分片的库上执行迁移成功，旧记录默认 `storage_type=LOCAL`，数据不丢失、不重写
-  - [ ] 校验字段类型、默认值、外键、唯一约束与索引存在；Prisma Client 生成无错误
-  - [ ] 现有后端测试在迁移后的测试库上保持通过
+  - [x] 空库执行 `npm run db:migrate` 成功；重复执行幂等；`npm run db:status` 正常
+  - [x] 在含现有文件/会话/分片的库上执行迁移成功，旧记录默认 `storage_type=LOCAL`，数据不丢失、不重写
+  - [x] 校验字段类型、默认值、外键、唯一约束与索引存在；Prisma Client 生成无错误
+  - [x] 现有后端测试在迁移后的测试库上保持通过
+- **交付记录（2026-12-24）**：新增 `20261224030000_add_oss_storage_support` 迁移与 `schema.spec.ts`，更新 Prisma schema、启动自检与测试库清理；空库/旧库升级/重复迁移/`db:status` 验证通过，server 39 套件 201 用例、typecheck、lint、format:check 通过。交接见 `docs/handoffs/0.2-prisma-migration.md`。
 
 ### 0.3 新增错误码与 OSS 错误映射
 - **依赖**：0.1

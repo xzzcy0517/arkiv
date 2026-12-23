@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { StorageService } from '../../storage/storage.types';
 
@@ -17,6 +18,8 @@ export const REQUIRED_TABLES = [
   'files',
   'upload_sessions',
   'upload_chunks',
+  'system_settings',
+  'storage_deletion_tasks',
 ] as const;
 
 @Injectable()
@@ -42,7 +45,7 @@ export class StartupCheckService {
         SELECT TABLE_NAME AS tableName
         FROM information_schema.TABLES
         WHERE TABLE_SCHEMA = DATABASE()
-          AND TABLE_NAME IN ('users', 'auth_sessions', 'files', 'upload_sessions', 'upload_chunks')
+          AND TABLE_NAME IN (${Prisma.join([...REQUIRED_TABLES])})
       `;
     } catch (error) {
       throw new StartupCheckError('数据库结构检查失败：无法读取数据库表信息。', {
