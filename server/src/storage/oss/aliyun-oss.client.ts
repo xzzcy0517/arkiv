@@ -659,6 +659,7 @@ export class AliyunOssClient implements OssClient {
         this.log(
           'debug',
           {
+            storageType: 'OSS',
             operation,
             bucket: context.bucket,
             ...(context.objectKey !== undefined ? { objectKey: context.objectKey } : {}),
@@ -676,6 +677,7 @@ export class AliyunOssClient implements OssClient {
           this.log(
             'error',
             {
+              storageType: 'OSS',
               operation,
               bucket: context.bucket,
               ...(context.objectKey !== undefined ? { objectKey: context.objectKey } : {}),
@@ -696,6 +698,7 @@ export class AliyunOssClient implements OssClient {
         const normalized = normalizeOssError(error);
         const canRetry = attemptNumber < maxAttempts && normalized.retryable;
         const logFields: Record<string, unknown> = {
+          storageType: 'OSS',
           operation,
           bucket: context.bucket,
           ...(context.objectKey !== undefined ? { objectKey: context.objectKey } : {}),

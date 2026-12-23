@@ -56,7 +56,12 @@ export class FileStreamService {
     const stat = await this.storage.statFile(file.storageKey);
     if (!stat) {
       this.logger.error(
-        { fileId: file.id.toString(), requestId: (req as { id?: string }).id },
+        {
+          fileId: file.id.toString(),
+          storageType: file.storageType,
+          requestId: (req as { id?: string }).id,
+          outcome: 'failure',
+        },
         '文件记录存在但磁盘文件缺失',
       );
       throw notFound('文件内容不存在或已被移除');
@@ -66,7 +71,14 @@ export class FileStreamService {
     const dbSize = Number(file.size);
     if (dbSize !== actualSize) {
       this.logger.warn(
-        { fileId: file.id.toString(), dbSize, diskSize: actualSize },
+        {
+          fileId: file.id.toString(),
+          storageType: file.storageType,
+          requestId: (req as { id?: string }).id,
+          dbSize,
+          diskSize: actualSize,
+          outcome: 'warning',
+        },
         '文件磁盘大小与数据库记录不一致，按磁盘实际大小处理',
       );
     }

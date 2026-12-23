@@ -12,6 +12,7 @@ import {
 } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
 import { KeyedMutex } from '../common/keyed-mutex';
+import { sanitizeLogErrorReason } from '../common/logging/log-redaction';
 import { AppConfigService } from '../config/app-config.service';
 import {
   calculateTotalChunks,
@@ -103,11 +104,13 @@ export class UploadsService implements OnApplicationBootstrap {
     try {
       const recovered = await this.recoverStaleMergingSessions();
       if (recovered > 0) {
-        this.logger.warn({ recovered }, '启动时恢复了卡在合并中的上传会话');
+        this.logger.warn({ recovered, outcome: 'recovered' }, '启动时恢复了卡在合并中的上传会话');
       }
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.logger.error({ err: message }, '启动恢复合并会话失败');
+      this.logger.error(
+        { outcome: 'failure', err: sanitizeLogErrorReason(error) },
+        '启动恢复合并会话失败',
+      );
     }
   }
 
@@ -116,6 +119,7 @@ export class UploadsService implements OnApplicationBootstrap {
   }
 
   async init(userId: bigint, dto: InitUploadDto): Promise<UploadInitResult> {
+    const startedAt = Date.now();
     const fileName = dto.fileName;
     const fileNameError = validateOriginalFileName(fileName);
     if (fileNameError) {
@@ -213,6 +217,18 @@ export class UploadsService implements OnApplicationBootstrap {
     );
 
     const chunkState = await this.getActualChunkState(session);
+    this.logger.info(
+      {
+        storageType: session.storageType,
+        sessionId: session.id,
+        ...(session.ossObjectKey ? { objectKey: session.ossObjectKey } : {}),
+        outcome: resumed ? 'resumed' : 'created',
+        totalSize: Number(session.totalSize),
+        totalChunks: session.totalChunks,
+        durationMs: Date.now() - startedAt,
+      },
+      '上传会话初始化完成',
+    );
     return {
       sessionId: session.id,
       chunkSize: session.chunkSize,
@@ -320,6 +336,7 @@ export class UploadsService implements OnApplicationBootstrap {
     req: Request,
   ): Promise<UploadChunkResult> {
     return this.chunkLocks.runExclusive(`${sessionId}:${chunkIndex}`, async () => {
+      const startedAt = Date.now();
       const session = await this.requireSessionForUser(sessionId, userId);
       this.assertSessionActive(session);
 
@@ -358,6 +375,18 @@ export class UploadsService implements OnApplicationBootstrap {
             },
             data: { expiresAt: new Date(Date.now() + this.sessionTtlMs) },
           });
+          this.logger.debug(
+            {
+              storageType: session.storageType,
+              sessionId,
+              ...(session.ossObjectKey ? { objectKey: session.ossObjectKey } : {}),
+              chunkIndex,
+              size: expectedSize,
+              outcome: 'idempotent',
+              durationMs: Date.now() - startedAt,
+            },
+            '分片上传完成',
+          );
           return { chunkIndex, size: expectedSize, checksum: expectedMd5 };
         }
       }
@@ -477,6 +506,18 @@ export class UploadsService implements OnApplicationBootstrap {
         throw outcome.error;
       }
 
+      this.logger.debug(
+        {
+          storageType: session.storageType,
+          sessionId,
+          ...(session.ossObjectKey ? { objectKey: session.ossObjectKey } : {}),
+          chunkIndex,
+          size: expectedSize,
+          outcome: 'success',
+          durationMs: Date.now() - startedAt,
+        },
+        '分片上传完成',
+      );
       return { chunkIndex, size: expectedSize, checksum: expectedMd5 };
     });
   }
@@ -511,21 +552,40 @@ export class UploadsService implements OnApplicationBootstrap {
    * - EXPIRED/FAILED：幂等返回成功
    */
   async cancel(userId: bigint, sessionId: string): Promise<void> {
+    const startedAt = Date.now();
     const session = await this.requireSessionForUser(sessionId, userId);
+    const baseLogFields = {
+      storageType: session.storageType,
+      sessionId,
+      ...(session.ossObjectKey ? { objectKey: session.ossObjectKey } : {}),
+    };
+    const logCanceled = (outcome: string): void => {
+      this.logger.info(
+        { ...baseLogFields, outcome, durationMs: Date.now() - startedAt },
+        '上传会话取消完成',
+      );
+    };
 
     const cleanupDisk = async (): Promise<void> => {
       await this.prisma.uploadChunk
         .deleteMany({ where: { sessionId } })
         .catch(() => ({ count: 0 }));
       await this.storage.deleteSessionChunks(sessionId).catch((error: unknown) => {
-        const message = error instanceof Error ? error.message : String(error);
-        this.logger.warn({ sessionId, err: message }, '取消上传后清理磁盘分片失败');
+        this.logger.warn(
+          {
+            ...baseLogFields,
+            outcome: 'failure',
+            err: sanitizeLogErrorReason(error),
+          },
+          '取消上传后清理磁盘分片失败',
+        );
       });
       await this.storage.deleteTempMergeFiles(sessionId).catch(() => 0);
     };
 
     if (session.status === UploadSessionStatus.CANCELED) {
       await cleanupDisk();
+      logCanceled('idempotent');
       return;
     }
     if (session.status === UploadSessionStatus.MERGING) {
@@ -539,6 +599,7 @@ export class UploadsService implements OnApplicationBootstrap {
       session.status === UploadSessionStatus.FAILED
     ) {
       await cleanupDisk();
+      logCanceled('idempotent');
       return;
     }
 
@@ -568,6 +629,7 @@ export class UploadsService implements OnApplicationBootstrap {
       }
       if (outcome.current.status === UploadSessionStatus.CANCELED) {
         await cleanupDisk();
+        logCanceled('idempotent');
         return;
       }
       if (outcome.current.status === UploadSessionStatus.MERGING) {
@@ -577,10 +639,12 @@ export class UploadsService implements OnApplicationBootstrap {
         throw new AppException(ErrorCode.CONFLICT, '上传已完成，如需删除请使用文件删除功能', 409);
       }
       await cleanupDisk();
+      logCanceled('idempotent');
       return;
     }
 
     await cleanupDisk();
+    logCanceled('canceled');
   }
 
   /** 获取当前正在合并中的会话 ID 集合（供清理任务跳过活跃合并）。 */
@@ -612,15 +676,25 @@ export class UploadsService implements OnApplicationBootstrap {
     return recovered;
   }
 
-  private async revertMergingToActive(sessionId: string): Promise<void> {
+  private async revertMergingToActive(
+    sessionId: string,
+    storageType?: UploadSession['storageType'],
+  ): Promise<void> {
     try {
       await this.prisma.uploadSession.updateMany({
         where: { id: sessionId, status: UploadSessionStatus.MERGING },
         data: { status: UploadSessionStatus.ACTIVE },
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.logger.error({ sessionId, err: message }, '回退上传会话状态失败');
+      this.logger.error(
+        {
+          ...(storageType ? { storageType } : {}),
+          sessionId,
+          outcome: 'failure',
+          err: sanitizeLogErrorReason(error),
+        },
+        '回退上传会话状态失败',
+      );
     }
   }
 
@@ -796,9 +870,24 @@ export class UploadsService implements OnApplicationBootstrap {
   }
 
   async complete(userId: bigint, sessionId: string): Promise<FileItem> {
+    const startedAt = Date.now();
     const session = await this.requireSessionForUser(sessionId, userId);
+    const baseLogFields = {
+      storageType: session.storageType,
+      sessionId,
+      ...(session.ossObjectKey ? { objectKey: session.ossObjectKey } : {}),
+    };
     const existing = await this.resolveCompleteState(session);
     if (existing) {
+      this.logger.info(
+        {
+          ...baseLogFields,
+          fileId: existing.id,
+          outcome: 'idempotent',
+          durationMs: Date.now() - startedAt,
+        },
+        '上传完成',
+      );
       return existing;
     }
 
@@ -816,6 +905,15 @@ export class UploadsService implements OnApplicationBootstrap {
       const latest = await this.requireSessionForUser(sessionId, userId);
       const result = await this.resolveCompleteState(latest);
       if (result) {
+        this.logger.info(
+          {
+            ...baseLogFields,
+            fileId: result.id,
+            outcome: 'idempotent',
+            durationMs: Date.now() - startedAt,
+          },
+          '上传完成',
+        );
         return result;
       }
       throw new AppException(ErrorCode.UPLOAD_IN_PROGRESS, '文件正在合并中，请稍后再试', 409);
@@ -823,9 +921,28 @@ export class UploadsService implements OnApplicationBootstrap {
 
     this.activeMerges.add(sessionId);
     try {
-      return await this.performMerge(session);
+      const file = await this.performMerge(session);
+      this.logger.info(
+        {
+          ...baseLogFields,
+          fileId: file.id,
+          outcome: 'success',
+          durationMs: Date.now() - startedAt,
+        },
+        '上传完成',
+      );
+      return file;
     } catch (error) {
-      await this.revertMergingToActive(sessionId);
+      await this.revertMergingToActive(sessionId, session.storageType);
+      this.logger.error(
+        {
+          ...baseLogFields,
+          outcome: 'failure',
+          durationMs: Date.now() - startedAt,
+          err: sanitizeLogErrorReason(error),
+        },
+        '上传完成失败',
+      );
       throw error;
     } finally {
       this.activeMerges.delete(sessionId);
@@ -839,7 +956,7 @@ export class UploadsService implements OnApplicationBootstrap {
 
     const { records, missingChunks } = await this.precheckMergeChunks(session);
     if (missingChunks.length > 0) {
-      await this.revertMergingToActive(sessionId);
+      await this.revertMergingToActive(sessionId, session.storageType);
       throw new AppException(ErrorCode.UPLOAD_INCOMPLETE, '上传分片不完整，请补传缺失分片', 409, {
         missingChunks,
       });
@@ -850,7 +967,7 @@ export class UploadsService implements OnApplicationBootstrap {
       select: { username: true },
     });
     if (!uploader) {
-      await this.revertMergingToActive(sessionId);
+      await this.revertMergingToActive(sessionId, session.storageType);
       throw new AppException(ErrorCode.CONFLICT, '上传用户不存在，无法完成保存', 409);
     }
 
@@ -922,8 +1039,16 @@ export class UploadsService implements OnApplicationBootstrap {
       finalKey = undefined;
 
       await this.storage.deleteSessionChunks(sessionId).catch((error: unknown) => {
-        const message = error instanceof Error ? error.message : String(error);
-        this.logger.warn({ sessionId, err: message }, '删除磁盘分片目录失败，将由清理任务兜底');
+        this.logger.warn(
+          {
+            storageType: session.storageType,
+            sessionId,
+            ...(session.ossObjectKey ? { objectKey: session.ossObjectKey } : {}),
+            outcome: 'failure',
+            err: sanitizeLogErrorReason(error),
+          },
+          '删除磁盘分片目录失败，将由清理任务兜底',
+        );
       });
       await this.storage.deleteTempMergeFiles(sessionId).catch(() => 0);
       return toFileItem(file);
@@ -934,7 +1059,7 @@ export class UploadsService implements OnApplicationBootstrap {
       if (finalKey) {
         await this.storage.deleteFile(finalKey).catch(() => false);
       }
-      await this.revertMergingToActive(sessionId);
+      await this.revertMergingToActive(sessionId, session.storageType);
 
       if (error instanceof ChunkCorruptedError) {
         await this.prisma.uploadChunk

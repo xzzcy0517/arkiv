@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { File, FileCategory, Prisma } from '@prisma/client';
 import { parseBigIntId } from '../common/bigint';
 import { notFound, validationError } from '../common/errors/app.exception';
+import { sanitizeLogErrorReason } from '../common/logging/log-redaction';
 import { PinoLogger } from 'nestjs-pino';
 import { AppConfigService } from '../config/app-config.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -126,17 +127,23 @@ export class FilesService {
    * 磁盘删除失败仅记录日志（由清理任务兜底），数据库记录删除后所有访问立即失效。
    */
   async remove(rawId: string): Promise<void> {
+    const startedAt = Date.now();
     const id = parseBigIntId(rawId);
     if (!id) {
       throw notFound('文件不存在');
     }
     const file = await this.prisma.file.findUnique({
       where: { id },
-      select: { id: true, storageKey: true },
+      select: { id: true, storageKey: true, storageType: true },
     });
     if (!file) {
       throw notFound('文件不存在');
     }
+    const baseLogFields = {
+      fileId: file.id.toString(),
+      storageType: file.storageType,
+      ...(file.storageType === 'OSS' ? { objectKey: file.storageKey } : {}),
+    };
     const deleted = await this.prisma.file.deleteMany({ where: { id: file.id } });
     if (deleted.count === 0) {
       throw notFound('文件不存在');
@@ -145,14 +152,23 @@ export class FilesService {
       const removed = await this.storage.deleteFile(file.storageKey);
       if (!removed) {
         this.logger.warn(
-          { fileId: file.id.toString(), storageKey: file.storageKey },
+          { ...baseLogFields, storageKey: file.storageKey, outcome: 'partial' },
           '删除文件记录成功但磁盘文件已不存在',
         );
       }
+      this.logger.info(
+        { ...baseLogFields, outcome: 'success', durationMs: Date.now() - startedAt },
+        '文件删除完成',
+      );
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
       this.logger.warn(
-        { fileId: file.id.toString(), storageKey: file.storageKey, err: message },
+        {
+          ...baseLogFields,
+          storageKey: file.storageKey,
+          outcome: 'failure',
+          durationMs: Date.now() - startedAt,
+          err: sanitizeLogErrorReason(error),
+        },
         '删除磁盘文件失败，已删除数据库记录，将由清理任务兜底',
       );
     }

@@ -102,12 +102,13 @@
 - **依赖**：0.1、0.3
 - **功能目标**：日志系统支持 OSS 关键排查字段并强制脱敏所有凭证/签名信息，满足需求 4.10.2 与第 7 章第 6 条。
 - **实现清单**：
-  - [ ] 扩展 pino 脱敏规则：AccessKeyId、AccessKeySecret、`SecurityToken`、`x-oss-security-token`、`Authorization`、Cookie、签名 URL 查询参数（`Signature`、`OSSAccessKeyId`、`x-oss-*` 敏感头等）；错误日志不记录完整请求头/分片请求体/`.env` 内容
-  - [ ] 结构化日志允许并统一携带 `storageType`、`sessionId`、`fileId`、`objectKey`（随机键）、`requestId` 与结果/耗时；清理任务输出每步统计与失败原因（截断脱敏）
-  - [ ] 复核请求日志中间件不会把带签名查询参数的 URL 写入日志
+  - [x] 扩展 pino 脱敏规则：AccessKeyId、AccessKeySecret、`SecurityToken`、`x-oss-security-token`、`Authorization`、Cookie、签名 URL 查询参数（`Signature`、`OSSAccessKeyId`、`x-oss-*` 敏感头等）；错误日志不记录完整请求头/分片请求体/`.env` 内容
+  - [x] 结构化日志允许并统一携带 `storageType`、`sessionId`、`fileId`、`objectKey`（随机键）、`requestId` 与结果/耗时；清理任务输出每步统计与失败原因（截断脱敏）
+  - [x] 复核请求日志中间件不会把带签名查询参数的 URL 写入日志
 - **独立交付测试 / 完成标准**：
-  - [ ] 单测捕获日志输出：传入含临时凭证、SecurityToken、签名 URL、Authorization、Cookie 的对象/错误，断言日志中均不含敏感值
-  - [ ] 单测验证允许字段（storageType/sessionId/fileId/objectKey/requestId）可正常输出；现有日志脱敏测试保持通过
+  - [x] 单测捕获日志输出：传入含临时凭证、SecurityToken、签名 URL、Authorization、Cookie 的对象/错误，断言日志中均不含敏感值
+  - [x] 单测验证允许字段（storageType/sessionId/fileId/objectKey/requestId）可正常输出；现有日志脱敏测试保持通过
+- **交付记录（2026-12-24）**：新增 `log-redaction.ts` 与日志脱敏测试，扩展 pino redact/formatter/serializer 并补充文件/上传/清理/OSS 客户端结构化字段与清理统计；实测 pino/pino-http 请求/错误/嵌套/Error/签名 URL 日志无泄漏。server 53 套件 346 用例、lint、typecheck、format:check 通过。低风险待跟进：`logging.module.ts` 补 `formatters.bindings` 以覆盖 child logger 绑定字符串；`redact.ts` 驼峰 `oldPassword` 深层嵌套。交接见 `docs/handoffs/0.6-log-redaction.md`。
 
 ---
 

@@ -287,6 +287,110 @@ describe('过期清理与服务重启恢复', () => {
     expect(await ctx.prisma.authSession.findUnique({ where: { id: expiredAuth.id } })).toBeNull();
   });
 
+  it('清理任务输出每步统计、耗时与截断脱敏后的失败原因', async () => {
+    const user = await createTestUser(ctx.prisma, { username: 'cleanup_log_user' });
+    await ctx.prisma.authSession.create({
+      data: {
+        userId: user.id,
+        tokenHash: createHash('sha256').update('expired-auth-log').digest('hex'),
+        expiresAt: new Date(Date.now() - 1000),
+      },
+    });
+    const sensitiveReason =
+      `清理失败 ${'x'.repeat(600)}\n` +
+      'Authorization: OSS LTAI5tCleanupAccessKeyId123456:cleanupAuthorizationSignature ' +
+      'Signature=cleanupSignatureValue&OSSAccessKeyId=LTAI5tCleanupAccessKeyId123456';
+    jest.spyOn(storage, 'listChunkSessionDirs').mockRejectedValueOnce(new Error(sensitiveReason));
+
+    const internalLogger = (
+      cleanupService as unknown as {
+        logger: {
+          info: (...args: unknown[]) => void;
+          error: (...args: unknown[]) => void;
+        };
+      }
+    ).logger;
+    const infoSpy = jest.spyOn(internalLogger, 'info');
+    const errorSpy = jest.spyOn(internalLogger, 'error');
+
+    const stats = await cleanupService.runCleanup('manual');
+    expect(stats).not.toBeNull();
+    expect(stats!.failedSteps).toBe(1);
+    expect(stats!.steps).toHaveLength(7);
+    expect(stats!.steps.map((step) => step.step)).toEqual([
+      'expireUploadSessions',
+      'recoverStaleMerging',
+      'cleanupEndedSessions',
+      'cleanupOrphanChunkDirs',
+      'cleanupOrphanFiles',
+      'cleanupStaleTempFiles',
+      'cleanupExpiredAuthSessions',
+    ]);
+
+    const failedStep = stats!.steps.find((step) => step.step === 'cleanupOrphanChunkDirs');
+    expect(failedStep).toMatchObject({
+      step: 'cleanupOrphanChunkDirs',
+      outcome: 'failure',
+      stats: {},
+    });
+    expect(typeof failedStep?.durationMs).toBe('number');
+    expect(failedStep?.durationMs).toBeGreaterThanOrEqual(0);
+    expect(failedStep?.err).toBeDefined();
+    expect(failedStep!.err!.length).toBeLessThanOrEqual(512);
+    expect(failedStep!.err!.endsWith('…')).toBe(true);
+    for (const secret of [
+      'LTAI5tCleanupAccessKeyId123456',
+      'cleanupAuthorizationSignature',
+      'cleanupSignatureValue',
+    ]) {
+      expect(failedStep!.err).not.toContain(secret);
+    }
+
+    const authStep = stats!.steps.find((step) => step.step === 'cleanupExpiredAuthSessions');
+    expect(authStep).toMatchObject({
+      outcome: 'success',
+      stats: { expiredAuthSessions: 1 },
+    });
+
+    const stepInfoLogs = infoSpy.mock.calls.filter(
+      ([fields]) =>
+        typeof fields === 'object' &&
+        fields !== null &&
+        typeof (fields as { step?: unknown }).step === 'string',
+    );
+    expect(stepInfoLogs).toHaveLength(6);
+    const failureLog = errorSpy.mock.calls.find(
+      ([fields]) =>
+        typeof fields === 'object' &&
+        fields !== null &&
+        (fields as { step?: unknown }).step === 'cleanupOrphanChunkDirs',
+    );
+    const failureFields = failureLog?.[0] as
+      | { step?: unknown; outcome?: unknown; err?: unknown; stats?: unknown; durationMs?: unknown }
+      | undefined;
+    expect(failureFields).toMatchObject({
+      step: 'cleanupOrphanChunkDirs',
+      outcome: 'failure',
+      err: failedStep!.err,
+      stats: {},
+    });
+    expect(typeof failureFields?.durationMs).toBe('number');
+    const finalLog = infoSpy.mock.calls.find(([, message]) => message === '上传清理任务结束');
+    const finalFields = finalLog?.[0] as
+      | {
+          trigger?: unknown;
+          outcome?: unknown;
+          durationMs?: unknown;
+          stats?: { steps?: unknown[] };
+        }
+      | undefined;
+    expect(finalFields).toMatchObject({ trigger: 'manual', outcome: 'partial' });
+    expect(typeof finalFields?.durationMs).toBe('number');
+    expect(finalFields?.stats?.steps).toHaveLength(7);
+    infoSpy.mockRestore();
+    errorSpy.mockRestore();
+  });
+
   it('已注册清理定时任务（CronJob）', () => {
     const registry = ctx.app.get(SchedulerRegistry);
     expect(registry.getCronJobs().has('arkiv-upload-cleanup')).toBe(true);

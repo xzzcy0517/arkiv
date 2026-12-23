@@ -3,10 +3,30 @@ import { SchedulerRegistry } from '@nestjs/schedule';
 import { UploadSessionStatus } from '@prisma/client';
 import { CronJob } from 'cron';
 import { PinoLogger } from 'nestjs-pino';
+import { sanitizeLogErrorReason } from '../common/logging/log-redaction';
 import { AppConfigService } from '../config/app-config.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../storage/storage.types';
 import { UploadsService } from '../uploads/uploads.service';
+
+export type CleanupCounterKey =
+  | 'expiredSessions'
+  | 'recoveredMerging'
+  | 'deletedEndedSessions'
+  | 'orphanChunkDirs'
+  | 'orphanFiles'
+  | 'staleTempFiles'
+  | 'expiredAuthSessions';
+
+export interface CleanupStepResult {
+  step: string;
+  outcome: 'success' | 'failure';
+  durationMs: number;
+  /** 该步骤实际变更的统计计数（只包含非零变更项）。 */
+  stats: Partial<Record<CleanupCounterKey, number>>;
+  /** 失败原因（已脱敏并截断）；成功时不出现。 */
+  err?: string;
+}
 
 export interface CleanupStats {
   startedAt: string;
@@ -19,6 +39,42 @@ export interface CleanupStats {
   staleTempFiles: number;
   expiredAuthSessions: number;
   failedSteps: number;
+  /** 各清理步骤的结果、耗时与计数，便于运维排查与验收。 */
+  steps: CleanupStepResult[];
+}
+
+const CLEANUP_COUNTER_KEYS: readonly CleanupCounterKey[] = [
+  'expiredSessions',
+  'recoveredMerging',
+  'deletedEndedSessions',
+  'orphanChunkDirs',
+  'orphanFiles',
+  'staleTempFiles',
+  'expiredAuthSessions',
+];
+
+function snapshotCounters(stats: CleanupStats): Record<CleanupCounterKey, number> {
+  return {
+    expiredSessions: stats.expiredSessions,
+    recoveredMerging: stats.recoveredMerging,
+    deletedEndedSessions: stats.deletedEndedSessions,
+    orphanChunkDirs: stats.orphanChunkDirs,
+    orphanFiles: stats.orphanFiles,
+    staleTempFiles: stats.staleTempFiles,
+    expiredAuthSessions: stats.expiredAuthSessions,
+  };
+}
+
+function diffCounters(
+  before: Record<CleanupCounterKey, number>,
+  after: Record<CleanupCounterKey, number>,
+): Partial<Record<CleanupCounterKey, number>> {
+  const diff: Partial<Record<CleanupCounterKey, number>> = {};
+  for (const key of CLEANUP_COUNTER_KEYS) {
+    const delta = after[key] - before[key];
+    if (delta !== 0) diff[key] = delta;
+  }
+  return diff;
 }
 
 const CLEANUP_JOB_NAME = 'arkiv-upload-cleanup';
@@ -69,8 +125,10 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
       try {
         await job.stop();
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        this.logger.warn({ err: message }, '停止清理定时任务失败');
+        this.logger.warn(
+          { outcome: 'failure', err: sanitizeLogErrorReason(error) },
+          '停止清理定时任务失败',
+        );
       }
       try {
         this.schedulerRegistry.deleteCronJob(CLEANUP_JOB_NAME);
@@ -85,12 +143,29 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
     stepName: string,
     step: () => Promise<void>,
   ): Promise<void> {
+    const startedAt = Date.now();
+    const before = snapshotCounters(stats);
     try {
       await step();
+      const stepResult: CleanupStepResult = {
+        step: stepName,
+        outcome: 'success',
+        durationMs: Date.now() - startedAt,
+        stats: diffCounters(before, snapshotCounters(stats)),
+      };
+      stats.steps.push(stepResult);
+      this.logger.info({ ...stepResult }, '清理步骤完成');
     } catch (error) {
       stats.failedSteps += 1;
-      const message = error instanceof Error ? error.message : String(error);
-      this.logger.error({ step: stepName, err: message }, '清理步骤失败');
+      const stepResult: CleanupStepResult = {
+        step: stepName,
+        outcome: 'failure',
+        durationMs: Date.now() - startedAt,
+        stats: diffCounters(before, snapshotCounters(stats)),
+        err: sanitizeLogErrorReason(error),
+      };
+      stats.steps.push(stepResult);
+      this.logger.error({ ...stepResult }, '清理步骤失败');
     }
   }
 
@@ -98,7 +173,7 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
     const now = new Date();
     const candidates = await this.prisma.uploadSession.findMany({
       where: { status: UploadSessionStatus.ACTIVE, expiresAt: { lte: now } },
-      select: { id: true },
+      select: { id: true, storageType: true },
     });
     for (const item of candidates) {
       const updated = await this.prisma.uploadSession.updateMany({
@@ -116,8 +191,16 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
         .deleteMany({ where: { sessionId: item.id } })
         .catch(() => ({ count: 0 }));
       await this.storage.deleteSessionChunks(item.id).catch((error: unknown) => {
-        const message = error instanceof Error ? error.message : String(error);
-        this.logger.warn({ sessionId: item.id, err: message }, '清理过期会话分片目录失败');
+        this.logger.warn(
+          {
+            step: 'expireUploadSessions',
+            storageType: item.storageType,
+            sessionId: item.id,
+            outcome: 'failure',
+            err: sanitizeLogErrorReason(error),
+          },
+          '清理过期会话分片目录失败',
+        );
       });
       await this.storage.deleteTempMergeFiles(item.id).catch(() => 0);
       stats.expiredSessions += 1;
@@ -166,8 +249,15 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
         await this.storage.deleteChunkSessionDir(name);
         stats.orphanChunkDirs += 1;
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        this.logger.warn({ dir: name, err: message }, '清理孤儿分片目录失败');
+        this.logger.warn(
+          {
+            step: 'cleanupOrphanChunkDirs',
+            dir: name,
+            outcome: 'failure',
+            err: sanitizeLogErrorReason(error),
+          },
+          '清理孤儿分片目录失败',
+        );
       }
     }
   }
@@ -195,8 +285,15 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
         await this.storage.deleteFile(file.storageKey);
         stats.orphanFiles += 1;
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        this.logger.warn({ key: file.storageKey, err: message }, '清理孤儿最终文件失败');
+        this.logger.warn(
+          {
+            step: 'cleanupOrphanFiles',
+            key: file.storageKey,
+            outcome: 'failure',
+            err: sanitizeLogErrorReason(error),
+          },
+          '清理孤儿最终文件失败',
+        );
       }
     }
   }
@@ -224,10 +321,14 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
    */
   async runCleanup(trigger = 'manual'): Promise<CleanupStats | null> {
     if (this.running) {
-      this.logger.warn({ trigger }, '清理任务正在执行，跳过本次触发');
+      this.logger.warn(
+        { trigger, outcome: 'skipped', durationMs: 0 },
+        '清理任务正在执行，跳过本次触发',
+      );
       return null;
     }
     this.running = true;
+    const startedAt = Date.now();
     const stats: CleanupStats = {
       startedAt: new Date().toISOString(),
       expiredSessions: 0,
@@ -238,6 +339,7 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
       staleTempFiles: 0,
       expiredAuthSessions: 0,
       failedSteps: 0,
+      steps: [],
     };
     try {
       await this.runStep(stats, 'expireUploadSessions', () => this.expireUploadSessions(stats));
@@ -254,7 +356,15 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
     } finally {
       this.running = false;
       stats.finishedAt = new Date().toISOString();
-      this.logger.info({ trigger, stats }, '上传清理任务结束');
+      this.logger.info(
+        {
+          trigger,
+          outcome: stats.failedSteps > 0 ? 'partial' : 'success',
+          durationMs: Date.now() - startedAt,
+          stats,
+        },
+        '上传清理任务结束',
+      );
     }
     return stats;
   }

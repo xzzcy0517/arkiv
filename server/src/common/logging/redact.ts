@@ -1,20 +1,25 @@
 /** 日志与错误文本统一脱敏占位符。 */
 export const REDACTED_VALUE = '[REDACTED]';
 
+/** 可选 `x-oss-` / `oss-` 前缀，同时兼容 `OSSAccessKeyId`、`x-oss-security-token` 等写法。 */
+const OSS_KEY_PREFIX = '(?:(?:x[-_])?oss[-_]?)?';
+
 /**
- * 敏感字段名（大小写不敏感）。覆盖 OSS/STS 凭证、签名参数、Authorization、Cookie 等；
- * 同时兼容 snake_case、kebab-case 与常见的 `OSSAccessKeyId` 写法。
+ * 敏感字段名（大小写不敏感）。覆盖 OSS/STS 凭证、签名参数、Authorization、Cookie、密码等；
+ * 同时兼容 snake_case、kebab-case、`x-oss-*` 敏感头与常见的 `OSSAccessKeyId` 写法。
  */
 const SENSITIVE_KEY_SOURCE = [
   'authorization',
   'proxy-authorization',
-  '(?:x-oss-)?security[-_]?token',
-  '(?:x-oss-)?signature(?:[-_]?version)?',
-  '(?:x-oss-)?credential',
-  '(?:oss[_-]?)?access[-_]?key[-_]?(?:id|secret)',
+  `${OSS_KEY_PREFIX}security[-_]?token`,
+  `${OSS_KEY_PREFIX}signature(?:[-_]?version)?`,
+  `${OSS_KEY_PREFIX}credential`,
+  `${OSS_KEY_PREFIX}access[-_]?key[-_]?(?:id|secret)`,
   'cookie',
   'set[-_]?cookie',
-  'token',
+  '(?:access|refresh|id|session|auth|csrf|xsrf)[-_]?token',
+  '(?:[a-z0-9]+[-_])*(?:password|passwd|passphrase)',
+  '(?:[a-z0-9]+[-_])*(?:secret|token)(?:[-_]?(?:key|id|hash|value))?',
 ].join('|');
 
 /** 匹配方括号数组值，允许引号内出现 `]`、`[`、转义字符与换行，避免提前截断泄漏尾部。 */
@@ -56,6 +61,57 @@ const KEY_VALUE_PATTERN = new RegExp(
 );
 
 const SENSITIVE_KEY_ONLY_PATTERN = new RegExp(`^(?:${SENSITIVE_KEY_SOURCE})$`, 'i');
+
+/** 判断结构化字段名是否属于敏感字段（支持 `key[]` / `key[0]` 查询数组写法）。 */
+export function isSensitiveKey(key: string): boolean {
+  const trimmed = key.trim();
+  if (trimmed.length === 0) return false;
+  if (SENSITIVE_KEY_ONLY_PATTERN.test(trimmed)) return true;
+  const withoutIndexes = trimmed.replace(/(?:\[\d*\])+$/, '');
+  return withoutIndexes !== trimmed && SENSITIVE_KEY_ONLY_PATTERN.test(withoutIndexes);
+}
+
+function isSensitiveQueryKey(rawKey: string): boolean {
+  let decoded = rawKey;
+  try {
+    decoded = decodeURIComponent(rawKey.replace(/\+/g, ' '));
+  } catch {
+    decoded = rawKey;
+  }
+  return isSensitiveKey(decoded);
+}
+
+/**
+ * 对请求 URL 做日志脱敏：保留路径与非敏感查询参数，敏感查询参数值替换为占位符。
+ * 同时处理 URL 内嵌的 `user:password@` 与文本形式的凭证/签名。
+ */
+export function redactSensitiveUrl(url: string): string {
+  const withoutCredentials = url.replace(
+    /^([a-z][a-z0-9+.-]*:\/\/)([^/@\s:]+):([^/@\s]+)@/i,
+    `$1$2:${REDACTED_VALUE}@`,
+  );
+  const hashIndex = withoutCredentials.indexOf('#');
+  const hash = hashIndex >= 0 ? withoutCredentials.slice(hashIndex) : '';
+  const beforeHash = hashIndex >= 0 ? withoutCredentials.slice(0, hashIndex) : withoutCredentials;
+  const queryIndex = beforeHash.indexOf('?');
+  if (queryIndex < 0) return redactSensitiveText(`${beforeHash}${hash}`);
+
+  const base = beforeHash.slice(0, queryIndex);
+  const query = beforeHash.slice(queryIndex + 1);
+  if (query.length === 0) return redactSensitiveText(`${base}?${hash}`);
+
+  const redactedQuery = query
+    .split('&')
+    .map((segment) => {
+      if (segment.length === 0) return segment;
+      const equalsIndex = segment.indexOf('=');
+      const rawKey = equalsIndex >= 0 ? segment.slice(0, equalsIndex) : segment;
+      if (!isSensitiveQueryKey(rawKey)) return segment;
+      return `${rawKey}=${REDACTED_VALUE}`;
+    })
+    .join('&');
+  return redactSensitiveText(`${base}?${redactedQuery}${hash}`);
+}
 
 /** 阿里云永久/临时 AccessKey ID、STS 凭证及 `AccessKeyId:Signature` 形式的鉴权串。 */
 const ACCESS_KEY_TOKEN_PATTERNS: readonly RegExp[] = [

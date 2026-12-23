@@ -700,6 +700,7 @@ export class AliyunStsClient implements StsClient {
         const canRetry =
           attempt < maxAttempts && normalized.retryable && !(error instanceof StsClientError);
         const logFields: Record<string, unknown> = {
+          storageType: 'OSS',
           operation: 'assumeRole',
           attempt,
           maxAttempts,
@@ -743,6 +744,7 @@ export class AliyunStsClient implements StsClient {
       this.log(
         'debug',
         {
+          storageType: 'OSS',
           operation: 'assumeRole',
           durationSeconds: resolvedInput.durationSeconds,
           ...(result.requestId ? { requestId: result.requestId } : {}),
@@ -760,6 +762,7 @@ export class AliyunStsClient implements StsClient {
       this.log(
         'error',
         {
+          storageType: 'OSS',
           operation: 'assumeRole',
           durationMs: Date.now() - startedAt,
           outcome: 'failure',

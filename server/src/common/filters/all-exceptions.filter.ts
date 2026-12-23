@@ -3,7 +3,12 @@ import { Response } from 'express';
 import { PinoLogger } from 'nestjs-pino';
 import { AppException } from '../errors/app.exception';
 import { ErrorCode, isInternalOnlyErrorCode } from '../errors/error-codes';
-import { redactSensitiveText, redactSensitiveValue, redactStack } from '../logging/redact';
+import {
+  redactSensitiveText,
+  redactSensitiveUrl,
+  redactSensitiveValue,
+  redactStack,
+} from '../logging/redact';
 import { RequestWithId } from '../middleware/request-id.middleware';
 
 interface ErrorBody {
@@ -95,7 +100,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
       const logContext = {
         requestId,
         method: req.method,
-        path: redactSensitiveText(req.originalUrl),
+        path: redactSensitiveUrl(req.originalUrl),
         userId: req.user?.id,
         statusCode: status,
         ...(exception instanceof AppException ? { errorCode: exception.code } : {}),
