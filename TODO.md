@@ -362,13 +362,14 @@
 - **依赖**：3.4、3.6
 - **功能目标**：续传 OSS 会话时返回真实已完成/缺失分片；上传任务已失效时自动重建会话避免用户卡死。
 - **实现清单**：
-  - [ ] 命中 ACTIVE OSS 会话时调用 ListParts 对账并更新数据库，返回 `status: 'resumed'`、真实 `uploadedChunks`/`missingChunks` 与新的/复用 STS 凭证及同一 `uploadId`/对象键
-  - [ ] `ListParts` 返回 `NoSuchUpload` 时：旧会话标记 `EXPIRED` 或 `FAILED` 并清理分片记录，按同一文件指纹创建使用新对象键/新 `uploadId` 的 OSS 会话，返回 `status: 'created'` 且已完成分片为空（旧会话残留资源尽力 `AbortMultipartUpload` 交由清理）
-  - [ ] ListParts 网络异常/超时：返回可重试错误 `OSS_UPLOAD_FAILED`（502/503），保守不返回错误缺失列表、不误改分片记录
-  - [ ] 本地会话续传分支保持不变
+  - [x] 命中 ACTIVE OSS 会话时调用 ListParts 对账并更新数据库，返回 `status: 'resumed'`、真实 `uploadedChunks`/`missingChunks` 与新的/复用 STS 凭证及同一 `uploadId`/对象键
+  - [x] `ListParts` 返回 `NoSuchUpload` 时：旧会话标记 `EXPIRED` 或 `FAILED` 并清理分片记录，按同一文件指纹创建使用新对象键/新 `uploadId` 的 OSS 会话，返回 `status: 'created'` 且已完成分片为空（旧会话残留资源尽力 `AbortMultipartUpload` 交由清理）
+  - [x] ListParts 网络异常/超时：返回可重试错误 `OSS_UPLOAD_FAILED`（502/503），保守不返回错误缺失列表、不误改分片记录
+  - [x] 本地会话续传分支保持不变
 - **独立交付测试 / 完成标准**：
-  - [ ] 集成测试：续传返回真实缺失；OSS 有/DB 缺失补写；DB 有/OSS 缺失或损坏要求补传；`NoSuchUpload` 自动建新会话且新旧对象键不同
-  - [ ] 网络异常时原会话与分片记录保持、返回可重试错误；旧本地续传测试通过
+  - [x] 集成测试：续传返回真实缺失；OSS 有/DB 缺失补写；DB 有/OSS 缺失或损坏要求补传；`NoSuchUpload` 自动建新会话且新旧对象键不同
+  - [x] 网络异常时原会话与分片记录保持、返回可重试错误；旧本地续传测试通过
+- **交付记录（2026-12-24）**：扩展 `uploads.service.ts` 并新增 `uploads-oss-resume-reconcile.spec.ts`；每次 init 仅事务外对账一次；续传返回真实缺失/新凭证；网络异常保守返回 502 `OSS_UPLOAD_FAILED` 可重试不改数据；`NoSuchUpload` 在短事务+用户锁下原子标记旧会话 `EXPIRED`、清分片、创建新 key/uploadId 会话并尽力 abort 旧任务；`session_changed` 映射 409；本地/0 字节/遗留分支无回归。专项 10 用例、server 71 套件 534 用例、lint、typecheck、format:check 通过。低风险备注：跨实例并发重建失败方返回 409；重建后 STS 失败若模式已切 LOCAL，重试会新建本地会话。交接见 `docs/handoffs/3.7-oss-resume-nosuchupload.md`。
 
 ### 3.8 `GET /api/uploads/:sessionId` 扩展
 - **依赖**：3.4、3.7
