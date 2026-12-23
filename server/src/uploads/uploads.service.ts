@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { Readable, Transform, TransformCallback } from 'node:stream';
 import { Injectable, OnApplicationBootstrap } from '@nestjs/common';
-import { File, Prisma, StorageType, UploadSession, UploadSessionStatus } from '@prisma/client';
+import { Prisma, StorageType, UploadSession, UploadSessionStatus } from '@prisma/client';
 import { Request } from 'express';
 import { PinoLogger } from 'nestjs-pino';
 import {
@@ -25,7 +25,6 @@ import { AppConfigService } from '../config/app-config.service';
 import {
   calculateTotalChunks,
   categoryForExtension,
-  dedupeFileName,
   extractExtension,
   getExpectedChunkSize,
   mimeTypeForExtension,
@@ -57,6 +56,7 @@ import {
   parseOssPartReport,
 } from './oss-part-report';
 import { InitUploadDto } from './uploads.dto';
+import { persistCompletedFileRecord } from './uploads-complete-persistence';
 import { toUploadCompleteResult, UploadCompleteResult } from './uploads-complete.types';
 import { FILE_CRC64_REQUIRED_MESSAGE, resolveFileCrc64ForStorageType } from './uploads-crc64';
 
@@ -157,8 +157,6 @@ export interface UploadSessionQueryResult {
 const HASH_PATTERN = /^[0-9a-f]{64}$/;
 const CHECKSUM_PATTERN = /^[0-9a-f]{32}$/;
 const STAT_CONCURRENCY = 32;
-const MAX_MERGE_NAME_CONFLICTS = 10;
-const MAX_NAME_ATTEMPTS = 1000;
 /** 与 upload_sessions.oss_upload_id VARCHAR(255) 对齐。 */
 const OSS_UPLOAD_ID_MAX_LENGTH = 255;
 const CHUNK_INDEX_PATTERN = /^\d{1,15}$/;
@@ -2473,77 +2471,6 @@ export class UploadsService implements OnApplicationBootstrap {
     return { records: byIndex, missingChunks: missing };
   }
 
-  private async persistCompletedFile(
-    session: UploadSession,
-    finalKey: string,
-    extension: string,
-    category: ReturnType<typeof categoryForExtension>,
-    mimeType: string,
-    uploaderUsername: string,
-  ): Promise<File> {
-    const totalSize = Number(session.totalSize);
-    for (let attempt = 0; attempt < MAX_MERGE_NAME_CONFLICTS; attempt += 1) {
-      try {
-        return await this.prisma.$transaction(
-          async (tx) => {
-            await tx.$queryRaw`SELECT id FROM upload_sessions WHERE id = ${session.id} FOR UPDATE`;
-            const current = await tx.uploadSession.findUnique({ where: { id: session.id } });
-            if (!current || current.status !== UploadSessionStatus.MERGING) {
-              throw new AppException(ErrorCode.CONFLICT, '上传会话状态已变化，无法完成合并', 409);
-            }
-
-            let candidate: string | undefined;
-            for (let index = 0; index < MAX_NAME_ATTEMPTS; index += 1) {
-              const name = dedupeFileName(session.originalName, index);
-              const existing = await tx.file.findUnique({
-                where: { originalName: name },
-                select: { id: true },
-              });
-              if (!existing) {
-                candidate = name;
-                break;
-              }
-            }
-            if (!candidate) {
-              throw new AppException(ErrorCode.CONFLICT, '同名文件数量过多，无法保存', 409);
-            }
-
-            const created = await tx.file.create({
-              data: {
-                originalName: candidate,
-                storageKey: finalKey,
-                extension,
-                category,
-                mimeType,
-                size: BigInt(totalSize),
-                fingerprint: session.fingerprint,
-                fileHash: session.fileHash,
-                uploaderId: session.userId,
-                uploaderUsername,
-              },
-            });
-            await tx.uploadSession.update({
-              where: { id: session.id },
-              data: {
-                status: UploadSessionStatus.COMPLETED,
-                completedFileId: created.id,
-              },
-            });
-            await tx.uploadChunk.deleteMany({ where: { sessionId: session.id } });
-            return created;
-          },
-          { timeout: 10_000, maxWait: 5_000 },
-        );
-      } catch (error) {
-        if (isUniqueConstraintError(error)) {
-          continue;
-        }
-        throw error;
-      }
-    }
-    throw new AppException(ErrorCode.CONFLICT, '同名文件过多，请稍后重试', 409);
-  }
-
   /**
    * 校验完成接口的会话状态：
    * - COMPLETED 幂等返回对应文件记录（含 storageType）；
@@ -2775,14 +2702,13 @@ export class UploadsService implements OnApplicationBootstrap {
       finalKey = await this.storage.commitTempToFinal(tempKey, extension);
       tempKey = undefined;
 
-      const file = await this.persistCompletedFile(
-        session,
-        finalKey,
+      const file = await persistCompletedFileRecord(this.prisma, session, {
+        storageKey: finalKey,
         extension,
         category,
         mimeType,
-        uploader.username,
-      );
+        uploaderUsername: uploader.username,
+      });
       finalKey = undefined;
 
       await this.storage.deleteSessionChunks(sessionId).catch((error: unknown) => {

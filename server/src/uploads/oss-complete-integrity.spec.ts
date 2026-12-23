@@ -775,7 +775,7 @@ describe('POST /api/uploads/:sessionId/complete OSS 合并前分片完整性核�
     expectNoCompleteCall();
   });
 
-  it('0 字节 OSS 会话安全分支：不调用 ListParts/Complete、不崩溃，回退 ACTIVE 且无文件记录', async () => {
+  it('0 字节 OSS 会话：不调用 ListParts/Complete，经 PutObject + HeadObject 校验后完成落库', async () => {
     const { userId, cookie } = await setupUser('integrity_zero_byte');
     const session = await seedOssSession(userId, {
       totalSize: 0,
@@ -786,21 +786,29 @@ describe('POST /api/uploads/:sessionId/complete OSS 合并前分片完整性核�
     expect(session.totalChunks).toBe(0);
 
     const res = await completeRequest(cookie, session.sessionId);
-    expect(res.status).toBe(502);
-    const body = res.body as ErrorBody;
+    expect(res.status).toBe(200);
+    const body = res.body as Record<string, unknown>;
     expect(body).toMatchObject({
-      code: 'OSS_COMPLETE_FAILED',
-      details: { reason: 'oss_complete_not_implemented', storageType: 'OSS' },
+      originalName: '空文件.pdf',
+      extension: 'pdf',
+      category: 'PDF',
+      mimeType: 'application/pdf',
+      size: 0,
+      storageType: 'OSS',
+      uploaderUsername: 'integrity_zero_byte',
     });
     expectNoInternalLeak(body, session);
-    expect(ossFake.calls).toHaveLength(0);
+    expect(ossOperations()).toEqual(['putObject', 'headObject']);
+    expectNoCompleteCall();
+    expect(ossFake.hasObject(session.objectKey)).toBe(true);
+    expect(ossFake.getStoredObjectContent(session.objectKey)?.length).toBe(0);
     expect(stsFake.calls).toHaveLength(0);
     const row = await getSessionRow(session.sessionId);
-    expect(row.status).toBe('ACTIVE');
-    expect(row.completedFileId).toBeNull();
+    expect(row.status).toBe('COMPLETED');
+    expect(row.completedFileId).not.toBeNull();
     expect(row.ossUploadId).toBeNull();
     expect(row.ossObjectKey).toBe(session.objectKey);
-    expect(await prisma.file.count()).toBe(0);
+    expect(await prisma.file.count()).toBe(1);
     expect(await prisma.uploadChunk.count({ where: { sessionId: session.sessionId } })).toBe(0);
   });
 

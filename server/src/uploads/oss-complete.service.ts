@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { StorageType, UploadSession, UploadSessionStatus } from '@prisma/client';
+import { File, StorageType, UploadSession, UploadSessionStatus } from '@prisma/client';
 import { PinoLogger } from 'nestjs-pino';
 import { AppException } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
@@ -11,25 +11,29 @@ import {
   storageTypeMismatch,
 } from '../common/errors/storage-errors';
 import { sanitizeLogErrorReason } from '../common/logging/log-redaction';
-import { calculateTotalChunks, getExpectedChunkSize } from '../files/file-utils';
+import {
+  calculateTotalChunks,
+  categoryForExtension,
+  extractExtension,
+  getExpectedChunkSize,
+  mimeTypeForExtension,
+} from '../files/file-utils';
+import { PrismaService } from '../prisma/prisma.service';
 import { getOssClientErrorInfo, isOssNoSuchUploadError } from '../storage/oss/oss-client.errors';
 import {
   InjectOssClient,
   type OssClient,
   type OssCompletePartInput,
   type OssHeadObjectResult,
+  type OssPutObjectResult,
 } from '../storage/oss/oss-client.types';
 import {
   OssPartsReconcileService,
   type OssPartReconcileResult,
 } from './oss-parts-reconcile.service';
-import { UploadCompleteResult } from './uploads-complete.types';
-
-/**
- * 0 字节 OSS 会话完成占位原因（TODO 4.4 接入 PutObject + HeadObject 校验后替换）。
- * 占位阶段保持统一 OSS_COMPLETE_FAILED，不写 files、不修改会话完成状态、不调用 OSS。
- */
-export const OSS_COMPLETE_NOT_IMPLEMENTED_REASON = 'oss_complete_not_implemented';
+import { persistCompletedFileRecord } from './uploads-complete-persistence';
+import { toUploadCompleteResult, UploadCompleteResult } from './uploads-complete.types';
+import { FILE_CRC64_MAX } from './uploads-crc64';
 
 /**
  * 合并成功后的最终对象校验/落库占位原因（TODO 4.5/4.6 接入后替换）：
@@ -57,7 +61,27 @@ export interface VerifiedOssParts {
   parts: OssCompletePartInput[];
 }
 
-type CompleteLogOperation = 'verifyOssParts' | 'completeOssMultipartUpload';
+type CompleteLogOperation = 'verifyOssParts' | 'completeOssMultipartUpload' | 'completeOssZeroByte';
+
+function canonicalCrc64(value: string): string | null {
+  const trimmed = value.trim();
+  if (!/^[0-9]{1,20}$/.test(trimmed)) {
+    return null;
+  }
+  const parsed = BigInt(trimmed);
+  if (parsed > FILE_CRC64_MAX) {
+    return null;
+  }
+  return parsed.toString();
+}
+
+function normalizeMimeType(value: string | undefined): string | null {
+  if (!value) {
+    return null;
+  }
+  const normalized = value.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return normalized.length > 0 ? normalized : null;
+}
 
 interface CompleteLogFields {
   storageType: StorageType;
@@ -94,8 +118,12 @@ type VerifyOssPartsOutcome =
  * OSS 上传会话完成合并服务（TODO 4.2–4.6 的实现位置）。
  *
  * 调用前提：会话已由 UploadsService 通过条件更新 ACTIVE → MERGING 并取得进程内合并互斥。
- * 当前（4.3）实现：
- * - 0 字节会话（totalChunks=0，无 uploadId）不调用 ListParts/Complete，安全留给 4.4 接入；
+ * 当前（4.4）实现：
+ * - 0 字节会话（totalChunks=0，无 uploadId）不调用 ListParts/CompleteMultipartUpload：
+ *   服务端按扩展名 MIME 映射设置 Content-Type 调用 PutObject 写入 0 字节空对象，再用
+ *   HeadObject 校验对象存在、大小为 0、Content-Type（不一致记录告警）与 CRC64-ECMA，
+ *   校验通过后复用完成落库事务写入 files 并将会话置为 COMPLETED；失败不写文件并尽力
+ *   删除异常对象，外层统一回退 MERGING → ACTIVE 便于重试；
  * - 非 0 字节会话在 MERGING 阶段复用 3.4 ListParts 对账服务（分页取完全部分片）作为事实来源，
  *   核对分片数量/编号连续 1..totalChunks、每片大小、ETag/MD5 与 DB 记录一致以及总大小；
  *   对账失败不改 DB、不误判缺失；缺失/编号异常/损坏均不调用 CompleteMultipartUpload；
@@ -111,13 +139,13 @@ type VerifyOssPartsOutcome =
  * - 合并调用日志携带 storageType/sessionId/objectKey/requestId，错误原因截断脱敏，不记录凭证。
  *
  * 后续任务将在此依次实现：
- * - 4.4 0 字节 OSS 会话 PutObject + HeadObject 校验；
- * - 4.5 HeadObject 大小/MIME/CRC64 最终对象校验与异常对象清理；
- * - 4.6 完成落库事务、同名去重与幂等返回。
+ * - 4.5 非 0 字节合并对象的大小/MIME/CRC64 最终校验与异常对象清理；
+ * - 4.6 非 0 字节完成落库事务（复用 uploads-complete-persistence 的落库逻辑）与幂等返回。
  */
 @Injectable()
 export class OssCompleteService {
   constructor(
+    private readonly prisma: PrismaService,
     private readonly ossPartsReconciler: OssPartsReconcileService,
     @InjectOssClient() private readonly ossClient: OssClient,
     private readonly logger: PinoLogger,
@@ -945,32 +973,392 @@ export class OssCompleteService {
   }
 
   /**
-   * 0 字节 OSS 会话完成（TODO 4.4 接入）：
-   * 0 字节会话没有 uploadId，不调用 ListParts；当前保持安全占位，不写库、不访问 OSS。
+   * 0 字节 OSS 会话完成（TODO 4.4）：
+   * - 不要求 uploadId，不调用 ListParts/CompleteMultipartUpload；
+   * - 服务端按扩展名 MIME 映射设置 Content-Type，调用 PutObject 写入 0 字节空对象；
+   * - HeadObject 校验对象存在、contentLength === 0、Content-Type（不一致记录告警并按扩展名
+   *   记录 MIME）与 CRC64-ECMA（OSS 返回 x-oss-hash-crc64ecma 时与会话 fileCrc64 比对）；
+   * - 校验通过后复用完成落库事务创建文件记录并置会话 COMPLETED（提交前不可见）；
+   * - PutObject/HeadObject/校验/落库失败均不写文件，尽力删除异常空对象，返回明确错误由外层
+   *   回退 MERGING → ACTIVE，重复调用可重试；已完成会话的重复 complete 由外层幂等返回同一文件。
    */
-  private completeZeroByte(
+  private async completeZeroByte(
     session: UploadSession,
     startedAt: number,
   ): Promise<UploadCompleteResult> {
+    const objectKey = session.ossObjectKey;
+    const logFields = this.buildLogFields(session);
+    if (!objectKey || session.totalSize !== BigInt(0) || session.totalChunks !== 0) {
+      throw ossUploadFailed(undefined, {
+        message: '上传会话分片参数异常，无法完成合并',
+        details: { reason: 'session_metadata_invalid' },
+      });
+    }
+
+    const extension = extractExtension(session.originalName);
+    const category = categoryForExtension(extension);
+    const mimeType = mimeTypeForExtension(extension);
+
+    const uploader = await this.prisma.user.findUnique({
+      where: { id: session.userId },
+      select: { username: true },
+    });
+    if (!uploader) {
+      throw new AppException(ErrorCode.CONFLICT, '上传用户不存在，无法完成保存', 409);
+    }
+
+    let putResult: OssPutObjectResult;
+    try {
+      putResult = await this.ossClient.putObject({
+        objectKey,
+        body: Buffer.alloc(0),
+        contentType: mimeType,
+      });
+    } catch (error) {
+      if (error instanceof AppException && error.code === ErrorCode.STORAGE_NOT_CONFIGURED) {
+        throw error;
+      }
+      const info = this.describeOssError(error);
+      await this.cleanupZeroByteObject(
+        session,
+        'completeOssZeroByte',
+        startedAt,
+        'put_object_failed',
+      );
+      this.logger.error(
+        {
+          ...logFields,
+          operation: 'completeOssZeroByte',
+          outcome: 'put_failed',
+          retryable: info.retryable,
+          ...(info.ossCode ? { ossCode: info.ossCode } : {}),
+          ...(info.requestId ? { requestId: info.requestId } : {}),
+          durationMs: Date.now() - startedAt,
+          err: sanitizeLogErrorReason(error),
+        },
+        'OSS 0 字节对象写入失败',
+      );
+      throw this.buildCompleteFailure(session, error, {
+        reason: 'put_object_failed',
+        retryable: info.retryable,
+        message: '写入 OSS 文件对象失败，请稍后重试',
+      });
+    }
     this.logger.info(
       {
-        ...this.buildLogFields(session),
-        totalSize: 0,
+        ...logFields,
         operation: 'completeOssZeroByte',
-        outcome: 'not_implemented',
+        outcome: 'object_put',
+        contentType: mimeType,
+        contentLength: 0,
+        ...(putResult.requestId ? { requestId: putResult.requestId } : {}),
         durationMs: Date.now() - startedAt,
       },
-      'OSS 0 字节文件完成尚未接入',
+      'OSS 0 字节空对象写入完成',
     );
-    return Promise.reject(
-      ossCompleteFailed(undefined, {
-        message: 'OSS 完成合并功能尚未接入',
-        details: {
-          reason: OSS_COMPLETE_NOT_IMPLEMENTED_REASON,
-          storageType: session.storageType,
+
+    let head: OssHeadObjectResult | null;
+    try {
+      head = await this.ossClient.headObject({ objectKey });
+    } catch (error) {
+      if (error instanceof AppException && error.code === ErrorCode.STORAGE_NOT_CONFIGURED) {
+        throw error;
+      }
+      const info = this.describeOssError(error);
+      await this.cleanupZeroByteObject(
+        session,
+        'completeOssZeroByte',
+        startedAt,
+        'head_object_failed',
+      );
+      this.logger.error(
+        {
+          ...logFields,
+          operation: 'completeOssZeroByte',
+          outcome: 'head_failed',
+          retryable: info.retryable,
+          ...(info.ossCode ? { ossCode: info.ossCode } : {}),
+          ...(info.requestId ? { requestId: info.requestId } : {}),
+          durationMs: Date.now() - startedAt,
+          err: sanitizeLogErrorReason(error),
         },
-      }),
+        'OSS 0 字节对象校验失败',
+      );
+      throw this.buildCompleteFailure(session, error, {
+        reason: 'head_object_failed',
+        retryable: info.retryable,
+        message: '校验 OSS 文件对象失败，请稍后重试',
+      });
+    }
+    if (!head) {
+      await this.cleanupZeroByteObject(session, 'completeOssZeroByte', startedAt, 'object_missing');
+      this.logger.error(
+        {
+          ...logFields,
+          operation: 'completeOssZeroByte',
+          outcome: 'object_missing',
+          ...(putResult.requestId ? { requestId: putResult.requestId } : {}),
+          durationMs: Date.now() - startedAt,
+        },
+        'OSS 0 字节对象不存在，无法完成',
+      );
+      throw createStorageError('OSS_COMPLETE_FAILED', {
+        message: 'OSS 文件对象校验失败，请稍后重试',
+        details: {
+          reason: 'object_missing',
+          storageType: session.storageType,
+          retryable: true,
+        },
+      });
+    }
+
+    if (head.contentLength !== 0) {
+      await this.cleanupZeroByteObject(session, 'completeOssZeroByte', startedAt, 'size_mismatch');
+      this.logger.warn(
+        {
+          ...logFields,
+          operation: 'completeOssZeroByte',
+          outcome: 'size_mismatch',
+          expectedSize: 0,
+          actualSize: head.contentLength,
+          ...(head.requestId ? { requestId: head.requestId } : {}),
+          durationMs: Date.now() - startedAt,
+        },
+        'OSS 0 字节对象大小校验失败',
+      );
+      throw new AppException(ErrorCode.FILE_HASH_MISMATCH, '整文件校验失败，请重新上传', 422, {
+        reason: 'size',
+      });
+    }
+
+    this.verifyZeroByteContentType(session, head, mimeType, startedAt);
+
+    const crcResult = this.verifyZeroByteCrc64(session, head, putResult, startedAt);
+    if (crcResult === 'mismatch') {
+      await this.cleanupZeroByteObject(session, 'completeOssZeroByte', startedAt, 'crc64_mismatch');
+      this.logger.warn(
+        {
+          ...logFields,
+          operation: 'completeOssZeroByte',
+          outcome: 'crc64_mismatch',
+          ...(head.requestId ? { requestId: head.requestId } : {}),
+          durationMs: Date.now() - startedAt,
+        },
+        'OSS 0 字节对象 CRC64 校验失败',
+      );
+      throw new AppException(ErrorCode.FILE_HASH_MISMATCH, '整文件校验失败，请重新上传', 422, {
+        reason: 'crc64',
+      });
+    }
+
+    let file: File;
+    try {
+      file = await persistCompletedFileRecord(this.prisma, session, {
+        storageKey: objectKey,
+        uploaderUsername: uploader.username,
+        extension,
+        category,
+        mimeType,
+        size: 0,
+      });
+    } catch (error) {
+      this.logger.error(
+        {
+          ...logFields,
+          operation: 'completeOssZeroByte',
+          outcome: 'persist_failed',
+          durationMs: Date.now() - startedAt,
+          err: sanitizeLogErrorReason(error),
+        },
+        '保存 OSS 0 字节文件记录失败',
+      );
+      await this.cleanupZeroByteObjectAfterPersistFailure(session, startedAt);
+      if (error instanceof AppException) {
+        throw error;
+      }
+      throw createStorageError('OSS_COMPLETE_FAILED', {
+        message: '保存 OSS 文件记录失败，请稍后重试',
+        details: {
+          reason: 'persist_failed',
+          storageType: session.storageType,
+          retryable: true,
+        },
+      });
+    }
+
+    this.logger.info(
+      {
+        ...logFields,
+        operation: 'completeOssZeroByte',
+        outcome: 'completed',
+        fileId: file.id.toString(),
+        contentType: mimeType,
+        ...(head.requestId ? { requestId: head.requestId } : {}),
+        durationMs: Date.now() - startedAt,
+      },
+      'OSS 0 字节文件完成',
     );
+    return toUploadCompleteResult(file);
+  }
+
+  /** 校验 0 字节对象 Content-Type：不一致或缺失时记录告警，落库 MIME 以扩展名映射为准。 */
+  private verifyZeroByteContentType(
+    session: UploadSession,
+    head: OssHeadObjectResult,
+    expectedMimeType: string,
+    startedAt: number,
+  ): void {
+    const expected = normalizeMimeType(expectedMimeType);
+    const actual = normalizeMimeType(head.contentType);
+    if (actual !== null && actual === expected) {
+      return;
+    }
+    this.logger.warn(
+      {
+        ...this.buildLogFields(session),
+        operation: 'completeOssZeroByte',
+        outcome: actual === null ? 'content_type_missing' : 'content_type_mismatch',
+        expectedContentType: expectedMimeType,
+        ...(head.contentType !== undefined ? { actualContentType: head.contentType } : {}),
+        ...(head.requestId ? { requestId: head.requestId } : {}),
+        durationMs: Date.now() - startedAt,
+      },
+      actual === null
+        ? 'OSS 0 字节对象缺少 Content-Type，按扩展名记录 MIME'
+        : 'OSS 0 字节对象 Content-Type 与预期不一致，按扩展名记录 MIME',
+    );
+  }
+
+  /**
+   * 0 字节对象整文件 CRC64-ECMA 校验：
+   * - HeadObject（或 PutObject 响应）返回 x-oss-hash-crc64ecma 且会话记录 fileCrc64 时按
+   *   无符号 64 位十进制规范化比较，不一致返回 mismatch；
+   * - OSS 未返回或会话无预期值时不误判为失败，记录告警后继续（由 4.5 统一最终校验策略）。
+   */
+  private verifyZeroByteCrc64(
+    session: UploadSession,
+    head: OssHeadObjectResult,
+    putResult: OssPutObjectResult,
+    startedAt: number,
+  ): 'match' | 'mismatch' | 'unavailable' {
+    const expectedRaw = session.fileCrc64;
+    const actualRaw = head.hashCrc64Ecma ?? putResult.hashCrc64Ecma;
+    const logFields = this.buildLogFields(session);
+    if (expectedRaw === null) {
+      this.logger.warn(
+        {
+          ...logFields,
+          operation: 'completeOssZeroByte',
+          outcome: 'crc64_skipped',
+          reason: 'expected_missing',
+          durationMs: Date.now() - startedAt,
+        },
+        'OSS 0 字节会话缺少 fileCrc64，无法比对 CRC64',
+      );
+      return 'unavailable';
+    }
+    if (actualRaw === undefined) {
+      this.logger.warn(
+        {
+          ...logFields,
+          operation: 'completeOssZeroByte',
+          outcome: 'crc64_skipped',
+          reason: 'actual_missing',
+          ...(head.requestId ? { requestId: head.requestId } : {}),
+          durationMs: Date.now() - startedAt,
+        },
+        'OSS 未返回 x-oss-hash-crc64ecma，无法比对 CRC64',
+      );
+      return 'unavailable';
+    }
+    const expected = canonicalCrc64(expectedRaw);
+    const actual = canonicalCrc64(actualRaw);
+    return expected !== null && actual !== null && expected === actual ? 'match' : 'mismatch';
+  }
+
+  /**
+   * 尽力删除 0 字节异常对象（幂等）：失败只记录脱敏告警，不覆盖原始错误；
+   * 重试 complete 会以同一对象键重新 PutObject 覆盖或重建空对象。
+   */
+  private async cleanupZeroByteObject(
+    session: UploadSession,
+    operation: CompleteLogOperation,
+    startedAt: number,
+    reason: string,
+  ): Promise<void> {
+    const objectKey = session.ossObjectKey;
+    if (!objectKey) {
+      return;
+    }
+    try {
+      await this.ossClient.deleteObject({ objectKey });
+      this.logger.info(
+        {
+          ...this.buildLogFields(session),
+          operation,
+          outcome: 'cleanup_deleted',
+          reason,
+          durationMs: Date.now() - startedAt,
+        },
+        '已清理 OSS 0 字节异常对象',
+      );
+    } catch (error) {
+      const info = this.describeOssError(error);
+      this.logger.warn(
+        {
+          ...this.buildLogFields(session),
+          operation,
+          outcome: 'cleanup_failed',
+          reason,
+          retryable: info.retryable,
+          ...(info.ossCode ? { ossCode: info.ossCode } : {}),
+          ...(info.requestId ? { requestId: info.requestId } : {}),
+          durationMs: Date.now() - startedAt,
+          err: sanitizeLogErrorReason(error),
+        },
+        '清理 OSS 0 字节异常对象失败，保留会话以便重试',
+      );
+    }
+  }
+
+  /**
+   * 落库失败后的清理：若会话已被其他完成请求置为 COMPLETED 且有文件记录，则保留对象；
+   * 否则尽力删除本次写入的空对象，保证重试不残留异常对象。
+   */
+  private async cleanupZeroByteObjectAfterPersistFailure(
+    session: UploadSession,
+    startedAt: number,
+  ): Promise<void> {
+    try {
+      const latest = await this.prisma.uploadSession.findUnique({
+        where: { id: session.id },
+        select: { status: true, completedFileId: true },
+      });
+      if (latest?.status === UploadSessionStatus.COMPLETED && latest.completedFileId !== null) {
+        this.logger.warn(
+          {
+            ...this.buildLogFields(session),
+            operation: 'completeOssZeroByte',
+            outcome: 'cleanup_skipped_completed',
+            durationMs: Date.now() - startedAt,
+          },
+          '会话已完成，保留 OSS 0 字节对象',
+        );
+        return;
+      }
+    } catch (error) {
+      this.logger.warn(
+        {
+          ...this.buildLogFields(session),
+          operation: 'completeOssZeroByte',
+          outcome: 'cleanup_state_check_failed',
+          durationMs: Date.now() - startedAt,
+          err: sanitizeLogErrorReason(error),
+        },
+        '检查会话状态失败，仍尝试清理 OSS 0 字节对象',
+      );
+    }
+    await this.cleanupZeroByteObject(session, 'completeOssZeroByte', startedAt, 'persist_failed');
   }
 
   /**

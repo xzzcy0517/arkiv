@@ -500,12 +500,13 @@
 - **依赖**：3.5、4.1、0.4
 - **功能目标**：0 字节 OSS 会话不调用分片合并，由服务端直接写入空对象并校验大小后落库。
 - **实现清单**：
-  - [ ] `complete` 识别 0 字节 OSS 会话：调用 `PutObject` 写入 0 字节空对象并设置正确 `Content-Type`，不调用 `CompleteMultipartUpload`
-  - [ ] `HeadObject` 校验大小为 0（及必要元数据），按 4.5/4.6 完成完整性校验收尾
-  - [ ] 重复调用 complete 幂等返回同一文件；失败不产生文件记录且对象清理/重试语义明确
+  - [x] `complete` 识别 0 字节 OSS 会话：调用 `PutObject` 写入 0 字节空对象并设置正确 `Content-Type`，不调用 `CompleteMultipartUpload`
+  - [x] `HeadObject` 校验大小为 0（及必要元数据），按 4.5/4.6 完成完整性校验收尾
+  - [x] 重复调用 complete 幂等返回同一文件；失败不产生文件记录且对象清理/重试语义明确
 - **独立交付测试 / 完成标准**：
-  - [ ] 集成测试（mock）：0 字节 OSS 会话 complete 调用 PutObject 而非 CompleteMultipartUpload，生成大小 0、MIME/分类正确的文件记录；重复 complete 幂等
-  - [ ] PutObject/HeadObject 失败时无文件记录，异常对象按规则清理；本地 0 字节测试无回归
+  - [x] 集成测试（mock）：0 字节 OSS 会话 complete 调用 PutObject 而非 CompleteMultipartUpload，生成大小 0、MIME/分类正确的文件记录；重复 complete 幂等
+  - [x] PutObject/HeadObject 失败时无文件记录，异常对象按规则清理；本地 0 字节测试无回归
+- **交付记录（2026-12-24）**：新增 `uploads/uploads-complete-persistence.ts` 与 `oss-complete-zero-byte.spec.ts`，扩展 `oss-complete.service.ts`/`uploads.service.ts`；抽取共享落库事务供本地合并与 OSS 0 字节复用；0 字节走 PutObject 空对象+服务端 MIME+HeadObject 校验（大小 0/Content-Type/CRC64），不调用 multipart、不要求 uploadId；失败无文件并尽力删除对象、回退 ACTIVE；重复/并发 complete 幂等；本地 0 字节与合并无回归。专项 20 用例（多轮稳定）、相关 5 套件 61 用例、server 83 套件 695 用例、lint、typecheck、format:check 通过。低风险备注：fileCrc64 或 OSS CRC64 缺失时仅告警继续，4.5 统一策略。交接见 `docs/handoffs/4.4-zero-byte-complete.md`。
 
 ### 4.5 最终对象校验（大小、MIME、CRC64）
 - **依赖**：4.3、4.4、3.2
