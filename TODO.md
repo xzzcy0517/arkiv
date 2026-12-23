@@ -167,14 +167,15 @@
 - **依赖**：1.1–1.4
 - **功能目标**：实现 `GET /api/settings/storage` 与 `PUT /api/settings/storage`，仅超级管理员可访问；切换到 OSS 前完成配置与连通性校验，失败保持原设置。
 - **实现清单**：
-  - [ ] `GET /api/settings/storage`：返回当前模式、OSS 配置就绪快照（含缺失变量名）、最后更新人与更新时间；不返回任何密钥
-  - [ ] `PUT /api/settings/storage`：请求 `{ mode: 'LOCAL' | 'OSS' }`；切 `OSS` 时校验配置完整合法 + STS AssumeRole 成功 + Bucket 可访问且具备上传所需权限（探针写入/读取/删除）；失败不修改原设置并返回明确中文错误与错误码（配置类 `STORAGE_NOT_CONFIGURED`，STS/OSS 类对应错误码）
-  - [ ] 切 `LOCAL` 始终允许（即使 OSS 配置缺失或故障）；成功后持久化并返回最新设置；切换不阻塞存在中的 OSS 会话，不修改已有文件/会话存储类型
-  - [ ] 权限：未登录 401、子管理员 403；请求 DTO 严格校验；响应头 `Cache-Control: no-store`
+  - [x] `GET /api/settings/storage`：返回当前模式、OSS 配置就绪快照（含缺失变量名）、最后更新人与更新时间；不返回任何密钥
+  - [x] `PUT /api/settings/storage`：请求 `{ mode: 'LOCAL' | 'OSS' }`；切 `OSS` 时校验配置完整合法 + STS AssumeRole 成功 + Bucket 可访问且具备上传所需权限（探针写入/读取/删除）；失败不修改原设置并返回明确中文错误与错误码（配置类 `STORAGE_NOT_CONFIGURED`，STS/OSS 类对应错误码）
+  - [x] 切 `LOCAL` 始终允许（即使 OSS 配置缺失或故障）；成功后持久化并返回最新设置；切换不阻塞存在中的 OSS 会话，不修改已有文件/会话存储类型
+  - [x] 权限：未登录 401、子管理员 403；请求 DTO 严格校验；响应头 `Cache-Control: no-store`
 - **独立交付测试 / 完成标准**：
-  - [ ] 集成测试：默认返回 `LOCAL`；切 OSS 成功并立即影响后续新建上传会话读取的模式；切回 LOCAL 始终成功
-  - [ ] 失败场景：配置缺失/格式非法/STS 失败/Bucket 探针失败均不改写原设置且返回对应错误码；响应不含密钥
-  - [ ] 测试子管理员调用 GET/PUT 403、匿名 401；重启新实例后模式保持；设置不影响已有 `storage_type` 记录
+  - [x] 集成测试：默认返回 `LOCAL`；切 OSS 成功并立即影响后续新建上传会话读取的模式；切回 LOCAL 始终成功
+  - [x] 失败场景：配置缺失/格式非法/STS 失败/Bucket 探针失败均不改写原设置且返回对应错误码；响应不含密钥
+  - [x] 测试子管理员调用 GET/PUT 403、匿名 401；重启新实例后模式保持；设置不影响已有 `storage_type` 记录
+- **交付记录（2026-12-24）**：新增 `settings.dto.ts`、`storage-settings.service.ts` 与测试，扩展 controller/module；GET/PUT 仅 SUPER_ADMIN、`no-store`，GET 返回 `{ mode, ready, oss 检查/快照, updatedBy, updatedAt }`，PUT 严格 DTO 并复用 1.4 探针，失败不改写设置。专项 16 用例、settings 7 套件 62 用例、server 61 套件 410 用例、lint、typecheck、format:check 通过。低风险备注：探针删除失败可能残留（返 502 且不改设置）。交接见 `docs/handoffs/1.5-storage-settings-api.md`。
 
 ### 1.6 当前上传目标只读接口
 - **依赖**：1.1

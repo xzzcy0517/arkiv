@@ -5,6 +5,7 @@ import { OssConfigStatusService } from './oss-config-status.service';
 import { OssStsCredentialsService } from './oss-sts-credentials.service';
 import { SettingsController } from './settings.controller';
 import { StorageConnectionTestService } from './storage-connection-test.service';
+import { StorageSettingsService } from './storage-settings.service';
 import { SystemSettingsService } from './system-settings.service';
 
 /**
@@ -19,12 +20,14 @@ import { SystemSettingsService } from './system-settings.service';
     OssConfigStatusService,
     OssStsCredentialsService,
     StorageConnectionTestService,
+    StorageSettingsService,
   ],
   exports: [
     SystemSettingsService,
     OssConfigStatusService,
     OssStsCredentialsService,
     StorageConnectionTestService,
+    StorageSettingsService,
   ],
 })
 export class SettingsModule {}

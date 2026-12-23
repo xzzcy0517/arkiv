@@ -7,6 +7,7 @@ import { OssConfigStatusService } from './oss-config-status.service';
 import { OssStsCredentialsService } from './oss-sts-credentials.service';
 import { SettingsModule } from './settings.module';
 import { StorageConnectionTestService } from './storage-connection-test.service';
+import { StorageSettingsService } from './storage-settings.service';
 import { SystemSettingsService } from './system-settings.service';
 
 @Injectable()
@@ -16,6 +17,7 @@ class SettingsConsumer {
     readonly ossConfigStatus: OssConfigStatusService,
     readonly ossStsCredentials: OssStsCredentialsService,
     readonly storageConnectionTest: StorageConnectionTestService,
+    readonly storageSettings: StorageSettingsService,
   ) {}
 }
 
@@ -53,7 +55,7 @@ class MockConfigModule {}
 class SettingsConsumerModule {}
 
 describe('SettingsModule', () => {
-  it('导出 SystemSettingsService、OssConfigStatusService、OssStsCredentialsService 与 StorageConnectionTestService，供其他模块导入并注入同一实例', async () => {
+  it('导出存储设置相关服务，供其他模块导入并注入同一实例', async () => {
     const moduleRef = await Test.createTestingModule({
       imports: [MockPrismaModule, MockLoggerModule, MockConfigModule, SettingsConsumerModule],
     }).compile();
@@ -73,6 +75,10 @@ describe('SettingsModule', () => {
       expect(consumer.storageConnectionTest).toBeInstanceOf(StorageConnectionTestService);
       expect(consumer.storageConnectionTest).toBe(
         moduleRef.select(SettingsModule).get(StorageConnectionTestService),
+      );
+      expect(consumer.storageSettings).toBeInstanceOf(StorageSettingsService);
+      expect(consumer.storageSettings).toBe(
+        moduleRef.select(SettingsModule).get(StorageSettingsService),
       );
     } finally {
       await moduleRef.close();
