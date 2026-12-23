@@ -154,13 +154,14 @@
 - **依赖**：0.4、0.5、1.2、1.3
 - **功能目标**：实现 `POST /api/settings/storage/test`，仅超级管理员可调用，执行配置校验 + STS AssumeRole + Bucket 读写删探针，无残留。
 - **实现清单**：
-  - [ ] 路由权限：仅 `SUPER_ADMIN`；未登录 401，子管理员 403
-  - [ ] 执行流程：校验配置完整与格式 → STS AssumeRole（短有效期测试用途）→ 在配置前缀下创建随机探针对象（极小内容）→ 校验可读取 → 删除探针；`finally` 中尽力清理探针（即使前面失败）
-  - [ ] 不创建/修改/删除用户文件或真实上传会话；不残留探针对象；返回成功或脱敏失败原因（可含 OSS 错误码/RequestId，不含密钥/SecurityToken/签名 URL）
+  - [x] 路由权限：仅 `SUPER_ADMIN`；未登录 401，子管理员 403
+  - [x] 执行流程：校验配置完整与格式 → STS AssumeRole（短有效期测试用途）→ 在配置前缀下创建随机探针对象（极小内容）→ 校验可读取 → 删除探针；`finally` 中尽力清理探针（即使前面失败）
+  - [x] 不创建/修改/删除用户文件或真实上传会话；不残留探针对象；返回成功或脱敏失败原因（可含 OSS 错误码/RequestId，不含密钥/SecurityToken/签名 URL）
 - **独立交付测试 / 完成标准**：
-  - [ ] 集成测试（mock OSS/STS）：成功路径探针被创建并删除且最终无残留；写入/读取/删除任一步失败时接口返回明确错误且尝试清理
-  - [ ] 权限测试：401/403；响应体与日志不含密钥、临时凭证、签名 URL
-  - [ ] 测试不会新增/修改 `files`、`upload_sessions`、`upload_chunks` 记录
+  - [x] 集成测试（mock OSS/STS）：成功路径探针被创建并删除且最终无残留；写入/读取/删除任一步失败时接口返回明确错误且尝试清理
+  - [x] 权限测试：401/403；响应体与日志不含密钥、临时凭证、签名 URL
+  - [x] 测试不会新增/修改 `files`、`upload_sessions`、`upload_chunks` 记录
+- **交付记录（2026-12-24）**：新增 `settings/settings.controller.ts`、`storage-connection-test.service.ts` 及测试；实现 `POST /api/settings/storage/test`，900s STS AssumeRole、前缀下 `__arkiv_connection_test__/<uuid>` 探针写入/读取/删除并 `finally` 清理，成功返回 `{ success: true, message }` 与 `no-store`。专项 3 套件 14 用例、server 60 套件 394 用例、lint、typecheck、format:check 通过。低风险备注：前缀含反斜杠时 STS 策略拒绝返回 502（无安全隐患）；配置非法路径可补接口级集成测试。交接见 `docs/handoffs/1.4-storage-connection-test.md`。
 
 ### 1.5 存储设置查询与切换接口
 - **依赖**：1.1–1.4
