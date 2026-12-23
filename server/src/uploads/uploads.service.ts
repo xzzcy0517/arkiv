@@ -11,7 +11,7 @@ import {
   validationError,
 } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
-import { storageNotConfigured } from '../common/errors/storage-errors';
+import { createStorageError, storageNotConfigured } from '../common/errors/storage-errors';
 import { KeyedMutex } from '../common/keyed-mutex';
 import { sanitizeLogErrorReason } from '../common/logging/log-redaction';
 import { AppConfigService } from '../config/app-config.service';
@@ -27,9 +27,8 @@ import {
 import { FileItem, toFileItem } from '../files/file.types';
 import { PrismaService } from '../prisma/prisma.service';
 import { SystemSettingsService } from '../settings/system-settings.service';
-import { InjectOssClient, type OssClient } from '../storage/oss/oss-client.types';
-import { normalizeOssEtag } from '../storage/oss/oss-protocol';
 import { StorageService } from '../storage/storage.types';
+import { OssPartsReconcileService } from './oss-parts-reconcile.service';
 import { InitUploadDto } from './uploads.dto';
 import { resolveFileCrc64ForStorageType } from './uploads-crc64';
 
@@ -102,7 +101,7 @@ export class UploadsService implements OnApplicationBootstrap {
     private readonly storage: StorageService,
     private readonly config: AppConfigService,
     private readonly settings: SystemSettingsService,
-    @InjectOssClient() private readonly ossClient: OssClient,
+    private readonly ossPartReconciler: OssPartsReconcileService,
     private readonly logger: PinoLogger,
   ) {
     this.logger.setContext(UploadsService.name);
@@ -1168,9 +1167,11 @@ export class UploadsService implements OnApplicationBootstrap {
   }
 
   /**
-   * TODO 3.3 阶段的最小 OSS 续传分片对账：通过 0.4 客户端 ListParts 读取真实已上传分片，
-   * 校验分片编号范围、预期大小与 ETag 非空后计算已完成/缺失列表。
-   * 完整的 DB 补写、checksum/ETag 损坏判定与 NoSuchUpload 自动重建由 3.4、3.7 接入。
+   * OSS 会话分片对账：委托可复用的 OssPartsReconcileService 访问 ListParts 并同步 MySQL，
+   * 返回真实的已完成/缺失分片列表。
+   * TODO 3.7 将基于对账结果的 noSuchUpload/retryableError 实现自动重建与明确错误分类；
+   * 当前除会话变更返回 409 CONFLICT 外，其余失败统一转换为 OSS_UPLOAD_FAILED，
+   * 避免把对账失败误当作分片缺失。
    */
   private async getOssChunkState(session: UploadSession): Promise<UploadSessionChunkState> {
     const totalChunks = session.totalChunks;
@@ -1183,33 +1184,31 @@ export class UploadsService implements OnApplicationBootstrap {
       return this.getOssPersistedChunkState(session);
     }
 
-    const listed = await this.ossClient.listParts({ objectKey, uploadId });
-    const totalSize = Number(session.totalSize);
-    const uploadedSet = new Set<number>();
-    for (const part of listed.parts) {
-      if (
-        !Number.isInteger(part.partNumber) ||
-        part.partNumber < 1 ||
-        part.partNumber > totalChunks
-      ) {
-        continue;
-      }
-      const chunkIndex = part.partNumber - 1;
-      const expectedSize = getExpectedChunkSize(
-        chunkIndex,
-        totalChunks,
-        totalSize,
-        session.chunkSize,
-      );
-      if (part.size !== expectedSize) {
-        continue;
-      }
-      if (typeof part.etag !== 'string' || normalizeOssEtag(part.etag).length === 0) {
-        continue;
-      }
-      uploadedSet.add(chunkIndex);
+    const result = await this.ossPartReconciler.reconcile(session);
+    if (result.status === 'ok') {
+      return {
+        uploadedChunks: result.uploadedChunks,
+        missingChunks: result.missingChunks,
+      };
     }
-    return this.buildChunkState(uploadedSet, totalChunks);
+    if (result.status === 'session_changed') {
+      throw new AppException(
+        ErrorCode.CONFLICT,
+        result.error?.message ?? '上传会话已变更，请刷新后重试',
+        409,
+      );
+    }
+
+    const details: Record<string, unknown> = {
+      reason: result.noSuchUpload ? 'no_such_upload' : 'oss_reconcile_failed',
+      retryable: result.retryableError,
+      ...(result.error?.ossCode ? { ossCode: result.error.ossCode } : {}),
+      ...(result.error?.requestId ? { requestId: result.error.requestId } : {}),
+    };
+    throw createStorageError('OSS_UPLOAD_FAILED', {
+      message: result.error?.message ?? '访问 OSS 服务失败，请稍后重试',
+      details,
+    });
   }
 
   /**

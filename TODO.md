@@ -321,13 +321,14 @@
 - **依赖**：0.4
 - **功能目标**：实现可复用的 OSS 分片真实状态对账逻辑，分页读取 `ListParts` 并与数据库分片记录比对，及时更新 MySQL。
 - **实现清单**：
-  - [ ] 调用 `ListParts` 使用分页（Marker/PartNumberMarker）取完全部分片，支持最多 10000 片；单次最多 1000 片
-  - [ ] 对账规则：OSS 存在且大小/ETag 合法且与预期分片大小匹配视为已完成（DB 缺失则补写）；DB 有但 OSS 不存在/大小或 ETag 不一致/checksum 与规范化 ETag 不一致视为缺失/损坏，从已完成排除并返回缺失列表（0 起始 `chunkIndex`）；规范化 ETag（去引号、转小写）后比较
-  - [ ] 对账结果更新 MySQL 分片记录（写入 `size`/`checksum`/`etag` 等），保证重复查询一致；`NoSuchUpload`、网络超时等与普通缺失明确区分
-  - [ ] 返回结构化结果（已完成、缺失、损坏、是否 NoSuchUpload、是否网络可重试错误）；网络异常不误删数据库记录、不返回所有分片缺失
+  - [x] 调用 `ListParts` 使用分页（Marker/PartNumberMarker）取完全部分片，支持最多 10000 片；单次最多 1000 片
+  - [x] 对账规则：OSS 存在且大小/ETag 合法且与预期分片大小匹配视为已完成（DB 缺失则补写）；DB 有但 OSS 不存在/大小或 ETag 不一致/checksum 与规范化 ETag 不一致视为缺失/损坏，从已完成排除并返回缺失列表（0 起始 `chunkIndex`）；规范化 ETag（去引号、转小写）后比较
+  - [x] 对账结果更新 MySQL 分片记录（写入 `size`/`checksum`/`etag` 等），保证重复查询一致；`NoSuchUpload`、网络超时等与普通缺失明确区分
+  - [x] 返回结构化结果（已完成、缺失、损坏、是否 NoSuchUpload、是否网络可重试错误）；网络异常不误删数据库记录、不返回所有分片缺失
 - **独立交付测试 / 完成标准**：
-  - [ ] 单测/mock 集成：分页（>1000 片）、DB 缺失补写、OSS 缺失、大小/ETag/checksum 不一致、ETag 引号大小写差异、网络失败错误分类、NoSuchUpload 分类
-  - [ ] 断言对账失败（网络异常）不修改数据库分片记录、不返回误导性缺失列表
+  - [x] 单测/mock 集成：分页（>1000 片）、DB 缺失补写、OSS 缺失、大小/ETag/checksum 不一致、ETag 引号大小写差异、网络失败错误分类、NoSuchUpload 分类
+  - [x] 断言对账失败（网络异常）不修改数据库分片记录、不返回误导性缺失列表
+- **交付记录（2026-12-24）**：新增 `uploads/oss-parts-reconcile.service.ts` 与测试，接入 `getOssChunkState`；支持分页聚合、DB 缺失补写、ETag 规范化、损坏/缺失判定与失效记录条件清除（供 3.9 补传）、事务内复核会话状态/uploadId/objectKey（变化返回 409 CONFLICT）、结构化结果与 NoSuchUpload/网络错误分类。验收修复后专项 14 用例（含两页 Marker 1000+2）、server 67 套件 500 用例、lint、typecheck、format:check 通过。低风险备注：损坏记录清除后若未补传再次对账，可能按 OSS 有效分片自动补写，需 4.x CRC64/完整性校验兜底。交接见 `docs/handoffs/3.4-list-parts-reconcile.md`。
 
 ### 3.5 OSS 新会话准备：对象键、分片约束与 `InitiateMultipartUpload`
 - **依赖**：3.1、3.2、3.3、3.4、0.4、1.1、1.2
