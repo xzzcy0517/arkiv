@@ -2,15 +2,31 @@ import axios from 'axios';
 import { markRaw, ref } from 'vue';
 import { defineStore } from 'pinia';
 import { getErrorMessage, isApiError } from '../api/http';
-import { cancelUpload, completeUpload, initUpload, putUploadChunk } from '../api/uploads';
-import type { FileItem, UploadInitResponse } from '../types';
+import {
+  cancelUpload,
+  completeUpload,
+  initUpload,
+  putUploadChunk,
+  reportUploadPart,
+} from '../api/uploads';
+import type { FileItem, StorageType, UploadInitResponse, UploadOssCredentials } from '../types';
 import { createAbortError, isAbortError, sleepWithAbort } from '../utils/abort';
 import { computeChunkMd5, computeFileFingerprint } from '../utils/file-hash';
 import { formatFileSize } from '../utils/file';
+import { isOssUploadError, uploadOssPart } from '../utils/oss-part-upload';
 import { useConfigStore } from './config';
 
 export type UploadTaskStatus =
   'waiting' | 'hashing' | 'uploading' | 'paused' | 'merging' | 'success' | 'error';
+
+/** OSS 上传任务的内存会话信息（仅存在任务状态中，不写入浏览器长期存储）。 */
+export interface UploadTaskOssSession {
+  bucket: string;
+  uploadId: string | null;
+  objectKey: string;
+  customDomain: string;
+  credentials: UploadOssCredentials;
+}
 
 export interface UploadTask {
   id: string;
@@ -25,12 +41,18 @@ export interface UploadTask {
   fileCrc64: string;
   hashProgress: number;
   sessionId: string | null;
+  /** 本次上传的存储类型，以服务端 init 响应为准；init 前为 null。 */
+  storageType: StorageType | null;
+  /** OSS 会话直传参数与临时凭证；LOCAL 会话为 null。 */
+  ossSession: UploadTaskOssSession | null;
   chunkSize: number;
   totalChunks: number;
   uploadedChunks: number[];
   uploadedBytes: number;
   progress: number;
   errorMessage: string;
+  /** OSS 分片已直传成功但服务端上报失败的索引，由后续续传/complete 的 ListParts 对账恢复。 */
+  pendingReportChunks: number[];
   retryCount: number;
   finalName: string | null;
   resumedSkipped: number;
@@ -57,6 +79,9 @@ const DEFAULT_CHUNK_CONCURRENCY = 3;
 const DEFAULT_CHUNK_RETRY = 3;
 const CHUNK_RETRY_BASE_DELAY_MS = 500;
 const MAX_COMPLETE_FIX_ATTEMPTS = 2;
+/** OSS 分片已直传到 OSS 后的上报尝试次数（含首次）；耗尽后记录并忽略，不重传分片字节。 */
+const PART_REPORT_MAX_ATTEMPTS = 3;
+const PART_REPORT_RETRY_BASE_DELAY_MS = 100;
 
 const IN_PROGRESS_STATUSES: ReadonlySet<UploadTaskStatus> = new Set([
   'waiting',
@@ -86,6 +111,15 @@ function extractMissingChunks(details: unknown): number[] {
   );
 }
 
+const STORAGE_ERROR_FALLBACK_MESSAGES: Readonly<Record<string, string>> = {
+  OSS_STS_FAILED: '获取 OSS 临时凭证失败，请稍后重试',
+  OSS_UPLOAD_FAILED: '访问 OSS 服务失败，请稍后重试',
+  OSS_COMPLETE_FAILED: '合并 OSS 文件失败，请稍后重试',
+  OSS_OBJECT_NOT_FOUND: '文件内容不存在或已失效',
+  OSS_PART_LIMIT_EXCEEDED: '文件分片参数超出 OSS 限制，请调整分片配置后重试',
+  OSS_PART_INVALID: '分片信息不合法，请重新上传该分片',
+};
+
 function describeUploadError(error: unknown): string {
   if (isApiError(error)) {
     if (error.code === 'FILE_HASH_MISMATCH') {
@@ -97,7 +131,16 @@ function describeUploadError(error: unknown): string {
     if (error.code === 'UPLOAD_IN_PROGRESS') {
       return '文件正在合并中，请稍后重试';
     }
-    return error.message || '上传失败，请稍后重试';
+    if (error.code === 'STORAGE_NOT_CONFIGURED') {
+      return 'OSS 存储暂不可用，请联系超级管理员切换存储方式或补全配置';
+    }
+    if (error.code === 'STORAGE_TYPE_MISMATCH') {
+      return '存储类型不匹配，当前上传会话与操作不一致，请取消后重新上传';
+    }
+    return error.message || STORAGE_ERROR_FALLBACK_MESSAGES[error.code] || '上传失败，请稍后重试';
+  }
+  if (isOssUploadError(error)) {
+    return error.message || 'OSS 分片上传失败，请稍后重试';
   }
   return getErrorMessage(error, '上传失败，请稍后重试');
 }
@@ -110,6 +153,25 @@ function shouldRetryChunk(error: unknown): boolean {
     return true;
   }
   return error.status >= 500;
+}
+
+/** OSS 分片直传错误按模块给出的 retryable 策略判断（鉴权/参数/协议错误不重试）。 */
+function shouldRetryOssPart(error: unknown): boolean {
+  if (isOssUploadError(error)) {
+    return error.retryable;
+  }
+  return shouldRetryChunk(error);
+}
+
+/** 分片上报失败的重试策略：仅网络错误、超时、408/429/5xx 等可重试错误做有限重试。 */
+function shouldRetryPartReport(error: unknown): boolean {
+  if (!isApiError(error)) {
+    return true;
+  }
+  if (error.status === undefined) {
+    return true;
+  }
+  return error.status >= 500 || error.status === 408 || error.status === 429;
 }
 
 export const useUploadStore = defineStore('upload', () => {
@@ -162,11 +224,51 @@ export const useUploadStore = defineStore('upload', () => {
     task.progress = Math.min(100, Math.round((task.uploadedBytes / task.size) * 10000) / 100);
   }
 
+  function markChunkUploaded(task: UploadTask, chunkIndex: number): void {
+    if (!task.uploadedChunks.includes(chunkIndex)) {
+      task.uploadedChunks = [...task.uploadedChunks, chunkIndex].sort((a, b) => a - b);
+      updateProgress(task);
+    }
+  }
+
+  function markChunkReportPending(task: UploadTask, chunkIndex: number): void {
+    if (!task.pendingReportChunks.includes(chunkIndex)) {
+      task.pendingReportChunks = [...task.pendingReportChunks, chunkIndex].sort((a, b) => a - b);
+    }
+  }
+
+  function clearChunkReportPending(task: UploadTask, chunkIndex: number): void {
+    if (task.pendingReportChunks.includes(chunkIndex)) {
+      task.pendingReportChunks = task.pendingReportChunks.filter((index) => index !== chunkIndex);
+    }
+  }
+
   function applyInitResponse(task: UploadTask, init: UploadInitResponse): void {
     task.sessionId = init.sessionId;
+    task.storageType = init.storageType;
+    if (init.storageType === 'OSS') {
+      if (!init.oss) {
+        throw new Error('OSS 直传参数缺失，请稍后重试');
+      }
+      if (task.size > 0 && !init.oss.uploadId) {
+        throw new Error('OSS 上传任务缺少 uploadId，请稍后重试');
+      }
+      task.ossSession = {
+        bucket: init.oss.bucket,
+        uploadId: init.oss.uploadId,
+        objectKey: init.oss.objectKey,
+        customDomain: init.oss.customDomain,
+        credentials: { ...init.oss.credentials },
+      };
+    } else if (init.storageType === 'LOCAL') {
+      task.ossSession = null;
+    } else {
+      throw new Error('不支持的存储类型，请稍后重试');
+    }
     task.chunkSize = init.chunkSize;
     task.totalChunks = init.totalChunks;
     task.uploadedChunks = [...init.uploadedChunks].sort((a, b) => a - b);
+    task.pendingReportChunks = [];
     task.resumedSkipped =
       init.status === 'resumed' && init.uploadedChunks.length > 0 ? init.uploadedChunks.length : 0;
     if (task.size === 0) {
@@ -202,10 +304,7 @@ export const useUploadStore = defineStore('upload', () => {
         if (signal.aborted) {
           throw createAbortError();
         }
-        if (!task.uploadedChunks.includes(chunkIndex)) {
-          task.uploadedChunks = [...task.uploadedChunks, chunkIndex].sort((a, b) => a - b);
-          updateProgress(task);
-        }
+        markChunkUploaded(task, chunkIndex);
         return;
       } catch (error) {
         if (signal.aborted || isAbortError(error) || axios.isCancel(error)) {
@@ -217,6 +316,111 @@ export const useUploadStore = defineStore('upload', () => {
         await sleepWithAbort(CHUNK_RETRY_BASE_DELAY_MS * 2 ** attempt, signal);
       }
     }
+  }
+
+  /**
+   * 上报已直传到 OSS 的分片；失败时有限重试后记录到 task.pendingReportChunks 并忽略，
+   * 绝不抛错触发分片字节重传（后续续传/complete 由服务端 ListParts 对账恢复）。
+   */
+  async function reportOssPart(
+    task: UploadTask,
+    chunkIndex: number,
+    size: number,
+    checksum: string,
+    etag: string,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const sessionId = task.sessionId;
+    if (!sessionId) {
+      markChunkReportPending(task, chunkIndex);
+      return;
+    }
+    for (let attempt = 0; attempt < PART_REPORT_MAX_ATTEMPTS; attempt += 1) {
+      if (signal.aborted) {
+        throw createAbortError();
+      }
+      try {
+        await reportUploadPart(sessionId, chunkIndex, { size, checksum, etag }, { signal });
+        clearChunkReportPending(task, chunkIndex);
+        return;
+      } catch (error) {
+        if (signal.aborted || isAbortError(error) || axios.isCancel(error)) {
+          throw createAbortError();
+        }
+        if (!shouldRetryPartReport(error) || attempt >= PART_REPORT_MAX_ATTEMPTS - 1) {
+          break;
+        }
+        await sleepWithAbort(PART_REPORT_RETRY_BASE_DELAY_MS * 2 ** attempt, signal);
+      }
+    }
+    if (signal.aborted) {
+      throw createAbortError();
+    }
+    markChunkReportPending(task, chunkIndex);
+  }
+
+  async function uploadSingleOssChunk(
+    task: UploadTask,
+    chunkIndex: number,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (!task.sessionId) {
+      throw new Error('上传会话尚未创建');
+    }
+    const ossSession = task.ossSession;
+    if (!ossSession) {
+      throw new Error('OSS 上传会话信息缺失，请稍后重试');
+    }
+    const uploadId = ossSession.uploadId;
+    if (!uploadId) {
+      throw new Error('OSS 上传任务缺少 uploadId，请稍后重试');
+    }
+    const start = chunkIndex * task.chunkSize;
+    const end = Math.min(task.size, start + task.chunkSize);
+    const blob = task.file.slice(start, end);
+    const maxRetries = chunkRetryLimit();
+    let checksum = '';
+    let etag = '';
+
+    for (let attempt = 0; ; attempt += 1) {
+      if (signal.aborted) {
+        throw createAbortError();
+      }
+      try {
+        checksum = await computeChunkMd5(blob, { signal });
+        if (signal.aborted) {
+          throw createAbortError();
+        }
+        const result = await uploadOssPart({
+          bucket: ossSession.bucket,
+          customDomain: ossSession.customDomain,
+          objectKey: ossSession.objectKey,
+          uploadId,
+          partNumber: chunkIndex + 1,
+          md5Hex: checksum,
+          credentials: ossSession.credentials,
+          data: blob,
+          signal,
+        });
+        if (signal.aborted) {
+          throw createAbortError();
+        }
+        etag = result.etag;
+        break;
+      } catch (error) {
+        if (signal.aborted || isAbortError(error) || axios.isCancel(error)) {
+          throw createAbortError();
+        }
+        if (!shouldRetryOssPart(error) || attempt >= maxRetries) {
+          throw error;
+        }
+        await sleepWithAbort(CHUNK_RETRY_BASE_DELAY_MS * 2 ** attempt, signal);
+      }
+    }
+
+    // 分片已成功写入 OSS：立即按成功字节数计入进度，再上报服务端。
+    markChunkUploaded(task, chunkIndex);
+    await reportOssPart(task, chunkIndex, blob.size, checksum, etag, signal);
   }
 
   async function uploadChunks(
@@ -251,7 +455,13 @@ export const useUploadStore = defineStore('upload', () => {
           return;
         }
         try {
-          await uploadSingleChunk(task, index, batchSignal);
+          if (task.storageType === 'OSS') {
+            await uploadSingleOssChunk(task, index, batchSignal);
+          } else if (task.storageType === 'LOCAL') {
+            await uploadSingleChunk(task, index, batchSignal);
+          } else {
+            throw new Error('不支持的存储类型，请稍后重试');
+          }
         } catch (error) {
           if (!hasError) {
             firstError = error;
@@ -353,6 +563,7 @@ export const useUploadStore = defineStore('upload', () => {
         task.finalName = file.originalName;
         task.uploadedBytes = task.size;
         task.progress = 100;
+        task.pendingReportChunks = [];
         task.errorMessage = '';
         task.status = 'success';
         lastCompletedFile.value = file;
@@ -465,12 +676,15 @@ export const useUploadStore = defineStore('upload', () => {
         fileCrc64: '',
         hashProgress: 0,
         sessionId: null,
+        storageType: null,
+        ossSession: null,
         chunkSize: 0,
         totalChunks: 0,
         uploadedChunks: [],
         uploadedBytes: 0,
         progress: 0,
         errorMessage: '',
+        pendingReportChunks: [],
         retryCount: 0,
         finalName: null,
         resumedSkipped: 0,

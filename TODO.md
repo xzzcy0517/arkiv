@@ -619,13 +619,14 @@
 - **依赖**：5.3、5.4、阶段 3 API
 - **功能目标**：上传状态机根据 `init` 返回的 `storageType` 选择本地分片或 OSS 直传分支，并在 OSS 分片成功后上报服务端。
 - **实现清单**：
-  - [ ] 根据 init 响应记录任务 `storageType` 与 OSS 会话信息（uploadId、objectKey、customDomain、credentials）；本地分支保持现有二进制分片上传流程不变
-  - [ ] OSS 分支：仅上传 `missingChunks`，每片计算分片 MD5 → `UploadPart` 直传 OSS → 成功后调用 `PUT /api/uploads/:sessionId/parts/:index` 上报 `{ size, checksum, etag }`
-  - [ ] 上报失败不丢失已上传的 OSS 分片：允许重试上报或忽略，后续续传/完成依赖服务端 ListParts 对账恢复；不因单次上报失败直接重传字节
-  - [ ] 进度按已成功分片总字节数计算（OSS 模式同样实时更新）；本地模式不得调用 parts 上报接口，OSS 模式不得调用本地 chunks 接口；错误码如 `STORAGE_NOT_CONFIGURED` 展示明确中文提示
+  - [x] 根据 init 响应记录任务 `storageType` 与 OSS 会话信息（uploadId、objectKey、customDomain、credentials）；本地分支保持现有二进制分片上传流程不变
+  - [x] OSS 分支：仅上传 `missingChunks`，每片计算分片 MD5 → `UploadPart` 直传 OSS → 成功后调用 `PUT /api/uploads/:sessionId/parts/:index` 上报 `{ size, checksum, etag }`
+  - [x] 上报失败不丢失已上传的 OSS 分片：允许重试上报或忽略，后续续传/完成依赖服务端 ListParts 对账恢复；不因单次上报失败直接重传字节
+  - [x] 进度按已成功分片总字节数计算（OSS 模式同样实时更新）；本地模式不得调用 parts 上报接口，OSS 模式不得调用本地 chunks 接口；错误码如 `STORAGE_NOT_CONFIGURED` 展示明确中文提示
 - **独立交付测试 / 完成标准**：
-  - [ ] Vitest（mock API/Worker/直传模块）：OSS init 分支不调用本地 chunks、每个成功分片上报一次；上报失败不重传分片；本地分支流程与现有测试一致
-  - [ ] 断言本地模式不调用 OSS 直传/上报接口；错误提示正确（含 OSS 不可用场景）
+  - [x] Vitest（mock API/Worker/直传模块）：OSS init 分支不调用本地 chunks、每个成功分片上报一次；上报失败不重传分片；本地分支流程与现有测试一致
+  - [x] 断言本地模式不调用 OSS 直传/上报接口；错误提示正确（含 OSS 不可用场景）
+- **交付记录（2026-12-24）**：扩展 `web/src/stores/upload.ts` 与测试；任务记录 storageType、ossSession（含 bucket/uploadId/objectKey/customDomain/credentials）与 pendingReportChunks；按 init 分支：本地保持原流程，OSS 仅上传 missingChunks，逐片 computeChunkMd5→uploadOssPart→reportUploadPart，失败仅重试上报（最多 3 次）后记录忽略不重传字节；进度按成功 OSS 字节累计；0 字节/无缺失分片安全；STORAGE_NOT_CONFIGURED/STORAGE_TYPE_MISMATCH 中文提示；临时凭证仅内存。新增 10 用例，web 21 套件 200 用例（upload 专项连续 3 次 25/25）、typecheck、lint、format:check 通过。低风险备注：上报失败重试同步等待最坏 3×30s；OSS 重试重算分片 MD5；非重试类上报失败无专项断言。交接见 `docs/handoffs/5.5-upload-store-oss.md`。
 
 ### 5.6 OSS 分片调度：并发、重试、进度、暂停与取消
 - **依赖**：5.5
