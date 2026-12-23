@@ -1,6 +1,6 @@
 import { Injectable, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
 import { SchedulerRegistry } from '@nestjs/schedule';
-import { UploadSessionStatus } from '@prisma/client';
+import { StorageType, UploadSessionStatus } from '@prisma/client';
 import { CronJob } from 'cron';
 import { PinoLogger } from 'nestjs-pino';
 import { sanitizeLogErrorReason } from '../common/logging/log-redaction';
@@ -11,6 +11,10 @@ import { UploadsService } from '../uploads/uploads.service';
 
 export type CleanupCounterKey =
   | 'expiredSessions'
+  | 'expiredOssSessions'
+  | 'abortedOssSessions'
+  | 'failedOssAborts'
+  | 'skippedOssAborts'
   | 'recoveredMerging'
   | 'deletedEndedSessions'
   | 'orphanChunkDirs'
@@ -32,6 +36,14 @@ export interface CleanupStats {
   startedAt: string;
   finishedAt?: string;
   expiredSessions: number;
+  /** 本次标记为 EXPIRED 的 OSS 会话数（为 expiredSessions 的子集）。 */
+  expiredOssSessions: number;
+  /** 本次成功中止 OSS 分片上传任务的会话数（含 NoSuchUpload 视为成功）。 */
+  abortedOssSessions: number;
+  /** 本次 OSS 会话中止/清理失败次数（含缺少 uploadId/对象键而无法中止的情况）。 */
+  failedOssAborts: number;
+  /** 本次无需调用 OSS 的已清空/0 字节会话数。 */
+  skippedOssAborts: number;
   recoveredMerging: number;
   deletedEndedSessions: number;
   orphanChunkDirs: number;
@@ -45,6 +57,10 @@ export interface CleanupStats {
 
 const CLEANUP_COUNTER_KEYS: readonly CleanupCounterKey[] = [
   'expiredSessions',
+  'expiredOssSessions',
+  'abortedOssSessions',
+  'failedOssAborts',
+  'skippedOssAborts',
   'recoveredMerging',
   'deletedEndedSessions',
   'orphanChunkDirs',
@@ -56,6 +72,10 @@ const CLEANUP_COUNTER_KEYS: readonly CleanupCounterKey[] = [
 function snapshotCounters(stats: CleanupStats): Record<CleanupCounterKey, number> {
   return {
     expiredSessions: stats.expiredSessions,
+    expiredOssSessions: stats.expiredOssSessions,
+    abortedOssSessions: stats.abortedOssSessions,
+    failedOssAborts: stats.failedOssAborts,
+    skippedOssAborts: stats.skippedOssAborts,
     recoveredMerging: stats.recoveredMerging,
     deletedEndedSessions: stats.deletedEndedSessions,
     orphanChunkDirs: stats.orphanChunkDirs,
@@ -81,6 +101,39 @@ const CLEANUP_JOB_NAME = 'arkiv-upload-cleanup';
 const SESSION_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ORPHAN_SCAN_LIMIT = 1000;
 const STALE_TEMP_DELETE_LIMIT = 1000;
+/** 单次清理最多处理的 OSS 会话数量（含过期活跃会话与待重试中止的已结束会话）。 */
+const OSS_CLEANUP_BATCH_LIMIT = 50;
+/** 清理 OSS 会话时的有限并发，避免慢请求过多时长时间阻塞清理任务。 */
+const OSS_ABORT_CONCURRENCY = 3;
+const ENDED_OSS_ABORT_STATUSES = [
+  UploadSessionStatus.CANCELED,
+  UploadSessionStatus.EXPIRED,
+  UploadSessionStatus.FAILED,
+];
+
+/** 以有限并发依次处理列表项；调用方需在 worker 内自行隔离单项失败。 */
+async function forEachWithConcurrency<T>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) {
+    return;
+  }
+  let nextIndex = 0;
+  const workerCount = Math.min(Math.max(1, limit), items.length);
+  const workers = Array.from({ length: workerCount }, async () => {
+    for (;;) {
+      const index = nextIndex;
+      if (index >= items.length) {
+        return;
+      }
+      nextIndex += 1;
+      await worker(items[index]);
+    }
+  });
+  await Promise.all(workers);
+}
 
 @Injectable()
 export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
@@ -169,10 +222,15 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
     }
   }
 
+  /** 清理过期本地 ACTIVE 会话（OSS 会话由 cleanupOssUploadSessions 单独处理，需额外中止分片任务）。 */
   private async expireUploadSessions(stats: CleanupStats): Promise<void> {
     const now = new Date();
     const candidates = await this.prisma.uploadSession.findMany({
-      where: { status: UploadSessionStatus.ACTIVE, expiresAt: { lte: now } },
+      where: {
+        status: UploadSessionStatus.ACTIVE,
+        expiresAt: { lte: now },
+        storageType: StorageType.LOCAL,
+      },
       select: { id: true, storageType: true },
     });
     for (const item of candidates) {
@@ -207,6 +265,143 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
     }
   }
 
+  /**
+   * OSS 上传会话清理（TODO 3.13）：
+   * 1. 过期 ACTIVE OSS 会话：条件更新为 EXPIRED、删除分片记录，并调用（复用 3.12）
+   *    AbortMultipartUpload；失败时保留 uploadId/对象键，由后续清理继续重试；
+   * 2. 已结束（CANCELED/EXPIRED/FAILED）且仍有 uploadId 的 OSS 会话：重试中止
+   *    （包括取消接口后台 Abort 失败、NoSuchUpload 重建等遗留的会话）。
+   *
+   * 单次最多处理 OSS_CLEANUP_BATCH_LIMIT 个会话、有限并发；单个会话失败仅计数与记录
+   * 脱敏日志，不影响其他会话及后续清理步骤。成功中止或无需中止后清空 uploadId/对象键，
+   * cleanupEndedSessions 才会在保留期后删除记录。
+   */
+  private async cleanupOssUploadSessions(stats: CleanupStats): Promise<void> {
+    const now = new Date();
+    const expiredActive = await this.prisma.uploadSession.findMany({
+      where: {
+        storageType: StorageType.OSS,
+        status: UploadSessionStatus.ACTIVE,
+        expiresAt: { lte: now },
+      },
+      select: { id: true },
+      orderBy: [{ expiresAt: 'asc' }, { id: 'asc' }],
+      take: OSS_CLEANUP_BATCH_LIMIT,
+    });
+
+    const newlyExpiredIds: string[] = [];
+    await forEachWithConcurrency(expiredActive, OSS_ABORT_CONCURRENCY, async (item) => {
+      try {
+        const updated = await this.prisma.uploadSession.updateMany({
+          where: {
+            id: item.id,
+            storageType: StorageType.OSS,
+            status: UploadSessionStatus.ACTIVE,
+            expiresAt: { lte: now },
+          },
+          data: { status: UploadSessionStatus.EXPIRED },
+        });
+        if (updated.count === 0) {
+          return;
+        }
+        newlyExpiredIds.push(item.id);
+        stats.expiredSessions += 1;
+        stats.expiredOssSessions += 1;
+        await this.deleteOssSessionChunkRecords(item.id);
+        await this.abortOssSession(item.id, stats);
+      } catch (error) {
+        stats.failedOssAborts += 1;
+        this.logger.warn(
+          {
+            step: 'cleanupOssUploadSessions',
+            storageType: StorageType.OSS,
+            sessionId: item.id,
+            outcome: 'failure',
+            err: sanitizeLogErrorReason(error),
+          },
+          '清理过期 OSS 上传会话失败',
+        );
+      }
+    });
+
+    const remainingBudget = OSS_CLEANUP_BATCH_LIMIT - newlyExpiredIds.length;
+    if (remainingBudget <= 0) {
+      return;
+    }
+    const pendingAbort = await this.prisma.uploadSession.findMany({
+      where: {
+        storageType: StorageType.OSS,
+        status: { in: ENDED_OSS_ABORT_STATUSES },
+        ossUploadId: { not: null },
+        ...(newlyExpiredIds.length > 0 ? { id: { notIn: newlyExpiredIds } } : {}),
+      },
+      select: { id: true },
+      orderBy: [{ updatedAt: 'asc' }, { id: 'asc' }],
+      take: remainingBudget,
+    });
+    await forEachWithConcurrency(pendingAbort, OSS_ABORT_CONCURRENCY, async (item) => {
+      try {
+        await this.deleteOssSessionChunkRecords(item.id);
+        await this.abortOssSession(item.id, stats);
+      } catch (error) {
+        stats.failedOssAborts += 1;
+        this.logger.warn(
+          {
+            step: 'cleanupOssUploadSessions',
+            storageType: StorageType.OSS,
+            sessionId: item.id,
+            outcome: 'failure',
+            err: sanitizeLogErrorReason(error),
+          },
+          '重试清理已结束 OSS 上传会话失败',
+        );
+      }
+    });
+  }
+
+  private async deleteOssSessionChunkRecords(sessionId: string): Promise<void> {
+    try {
+      await this.prisma.uploadChunk.deleteMany({ where: { sessionId } });
+    } catch (error) {
+      this.logger.warn(
+        {
+          step: 'cleanupOssUploadSessions',
+          storageType: StorageType.OSS,
+          sessionId,
+          outcome: 'failure',
+          err: sanitizeLogErrorReason(error),
+        },
+        '清理 OSS 上传会话分片记录失败',
+      );
+    }
+  }
+
+  /** 调用 3.12 中止重试方法并归类统计；异常在单个会话内隔离并记录脱敏日志。 */
+  private async abortOssSession(sessionId: string, stats: CleanupStats): Promise<void> {
+    try {
+      const result = await this.uploadsService.retryAbortEndedOssSession(sessionId);
+      if (result === 'aborted') {
+        stats.abortedOssSessions += 1;
+      } else if (result === 'skipped') {
+        stats.skippedOssAborts += 1;
+      } else {
+        stats.failedOssAborts += 1;
+      }
+    } catch (error) {
+      stats.failedOssAborts += 1;
+      this.logger.warn(
+        {
+          step: 'cleanupOssUploadSessions',
+          storageType: StorageType.OSS,
+          sessionId,
+          outcome: 'failure',
+          err: sanitizeLogErrorReason(error),
+        },
+        '重试中止 OSS 上传会话异常',
+      );
+    }
+  }
+
   private async cleanupEndedSessions(stats: CleanupStats): Promise<void> {
     const cutoff = new Date(Date.now() - this.config.uploadSessionTtlDays * 24 * 60 * 60 * 1000);
     const result = await this.prisma.uploadSession.deleteMany({
@@ -220,6 +415,15 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
           ],
         },
         updatedAt: { lte: cutoff },
+        // 已结束的 OSS 会话在确认 Abort 成功/无需 Abort 前保留记录：
+        // 仅当非 OSS、已完成，或 uploadId 已清空（中止成功/无需中止）后才允许按保留期删除。
+        // 0 字节会话本就没有 uploadId；已结束但缺少 uploadId 的异常会话无 uploadId 可中止，
+        // 残留的 OSS 分片任务由 3.14 的 ListMultipartUploads 孤儿清理兜底。
+        OR: [
+          { storageType: { not: StorageType.OSS } },
+          { status: UploadSessionStatus.COMPLETED },
+          { ossUploadId: null },
+        ],
       },
     });
     stats.deletedEndedSessions = result.count;
@@ -332,6 +536,10 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
     const stats: CleanupStats = {
       startedAt: new Date().toISOString(),
       expiredSessions: 0,
+      expiredOssSessions: 0,
+      abortedOssSessions: 0,
+      failedOssAborts: 0,
+      skippedOssAborts: 0,
       recoveredMerging: 0,
       deletedEndedSessions: 0,
       orphanChunkDirs: 0,
@@ -343,6 +551,9 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
     };
     try {
       await this.runStep(stats, 'expireUploadSessions', () => this.expireUploadSessions(stats));
+      await this.runStep(stats, 'cleanupOssUploadSessions', () =>
+        this.cleanupOssUploadSessions(stats),
+      );
       await this.runStep(stats, 'recoverStaleMerging', async () => {
         stats.recoveredMerging = await this.uploadsService.recoverStaleMergingSessions();
       });

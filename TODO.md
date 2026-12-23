@@ -436,12 +436,13 @@
 - **依赖**：3.12、0.4、现有清理服务
 - **功能目标**：过期 ACTIVE OSS 会话按 TTL 清理并中止 OSS 分片任务，Abort 失败可后续重试，不提前丢失 uploadId。
 - **实现清单**：
-  - [ ] 扩展清理服务步骤：过期（超过 `expires_at`）ACTIVE OSS 会话 → 标记 `EXPIRED`、删除分片记录、调用 `AbortMultipartUpload`
-  - [ ] Abort 失败保留清理所需信息（如 uploadId/对象键）并在后续清理重试；确保已结束 OSS 会话记录在确认 abort 成功或无需 abort 前不被清理逻辑删除
-  - [ ] 本地过期会话清理步骤与现有行为保持不变；记录清理计数与失败原因（脱敏）；单飞与失败隔离保持
+  - [x] 扩展清理服务步骤：过期（超过 `expires_at`）ACTIVE OSS 会话 → 标记 `EXPIRED`、删除分片记录、调用 `AbortMultipartUpload`
+  - [x] Abort 失败保留清理所需信息（如 uploadId/对象键）并在后续清理重试；确保已结束 OSS 会话记录在确认 abort 成功或无需 abort 前不被清理逻辑删除
+  - [x] 本地过期会话清理步骤与现有行为保持不变；记录清理计数与失败原因（脱敏）；单飞与失败隔离保持
 - **独立交付测试 / 完成标准**：
-  - [ ] 集成测试：TTL 缩短后过期 OSS 会话被标记 EXPIRED、分片记录删除、mock Abort 被调用；Abort 首次失败后记录保留、下次清理重试成功
-  - [ ] 断言本地清理步骤无回归；日志无密钥/签名
+  - [x] 集成测试：TTL 缩短后过期 OSS 会话被标记 EXPIRED、分片记录删除、mock Abort 被调用；Abort 首次失败后记录保留、下次清理重试成功
+  - [x] 断言本地清理步骤无回归；日志无密钥/签名
+- **交付记录（2026-12-24）**：扩展 `tasks/cleanup.service.ts`，新增 `cleanup-oss.spec.ts` 并更新 `cleanup.spec.ts`；新增 `cleanupOssUploadSessions`（过期 ACTIVE OSS→EXPIRED、删分片、复用 3.12 Abort 重试；结束态有 uploadId 后续重试），单次批量 50、并发 3、失败隔离与脱敏统计；`cleanupEndedSessions` 对结束态 OSS 且 uploadId 非空的记录延后删除；本地步骤不变，单飞保持。专项 3 套件 15 用例（连续 3 次稳定）、server 78 套件 635 用例、lint、typecheck、format:check 通过。低风险备注：待重试按 updatedAt 取前 50，失败不更新，>50 个持续失败可能饥饿；缺 objectKey 异常行会反复失败不删。交接见 `docs/handoffs/3.13-expired-oss-cleanup.md`。
 
 ### 3.14 孤儿 OSS 分片上传任务清理
 - **依赖**：3.13、0.4
