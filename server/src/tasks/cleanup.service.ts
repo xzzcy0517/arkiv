@@ -3,9 +3,20 @@ import { SchedulerRegistry } from '@nestjs/schedule';
 import { StorageType, UploadSessionStatus } from '@prisma/client';
 import { CronJob } from 'cron';
 import { PinoLogger } from 'nestjs-pino';
+import { AppException } from '../common/errors/app.exception';
+import { ErrorCode } from '../common/errors/error-codes';
 import { sanitizeLogErrorReason } from '../common/logging/log-redaction';
 import { AppConfigService } from '../config/app-config.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { getOssClientErrorInfo, isOssNoSuchUploadError } from '../storage/oss/oss-client.errors';
+import {
+  InjectOssClient,
+  OSS_MAX_UPLOADS_PER_PAGE,
+  type OssClient,
+  type OssListMultipartUploadsResult,
+} from '../storage/oss/oss-client.types';
+import { resolveOssObjectKeyPrefix } from '../storage/oss/oss-object-key';
+import { isValidOssObjectKey, isValidOssUploadId } from '../storage/oss/oss-protocol';
 import { StorageService } from '../storage/storage.types';
 import { UploadsService } from '../uploads/uploads.service';
 
@@ -15,6 +26,11 @@ export type CleanupCounterKey =
   | 'abortedOssSessions'
   | 'failedOssAborts'
   | 'skippedOssAborts'
+  | 'scannedOrphanOssUploads'
+  | 'orphanOssUploads'
+  | 'failedOrphanOssAborts'
+  | 'skippedOrphanOssUploads'
+  | 'deferredOrphanOssUploads'
   | 'recoveredMerging'
   | 'deletedEndedSessions'
   | 'orphanChunkDirs'
@@ -44,6 +60,16 @@ export interface CleanupStats {
   failedOssAborts: number;
   /** 本次无需调用 OSS 的已清空/0 字节会话数。 */
   skippedOssAborts: number;
+  /** 本次通过 ListMultipartUploads 扫描的未完成分片上传任务数（仅配置前缀）。 */
+  scannedOrphanOssUploads: number;
+  /** 本次成功中止的孤儿 OSS 分片上传任务数（NoSuchUpload 视为成功）。 */
+  orphanOssUploads: number;
+  /** 本次中止孤儿 OSS 分片上传任务失败次数（单个失败不影响其他任务）。 */
+  failedOrphanOssAborts: number;
+  /** 扫描中因活动会话、未超阈值、前缀外或时间非法而跳过的任务数。 */
+  skippedOrphanOssUploads: number;
+  /** 符合清理条件但受单次中止数量限制而留待下次清理的任务数。 */
+  deferredOrphanOssUploads: number;
   recoveredMerging: number;
   deletedEndedSessions: number;
   orphanChunkDirs: number;
@@ -61,6 +87,11 @@ const CLEANUP_COUNTER_KEYS: readonly CleanupCounterKey[] = [
   'abortedOssSessions',
   'failedOssAborts',
   'skippedOssAborts',
+  'scannedOrphanOssUploads',
+  'orphanOssUploads',
+  'failedOrphanOssAborts',
+  'skippedOrphanOssUploads',
+  'deferredOrphanOssUploads',
   'recoveredMerging',
   'deletedEndedSessions',
   'orphanChunkDirs',
@@ -76,6 +107,11 @@ function snapshotCounters(stats: CleanupStats): Record<CleanupCounterKey, number
     abortedOssSessions: stats.abortedOssSessions,
     failedOssAborts: stats.failedOssAborts,
     skippedOssAborts: stats.skippedOssAborts,
+    scannedOrphanOssUploads: stats.scannedOrphanOssUploads,
+    orphanOssUploads: stats.orphanOssUploads,
+    failedOrphanOssAborts: stats.failedOrphanOssAborts,
+    skippedOrphanOssUploads: stats.skippedOrphanOssUploads,
+    deferredOrphanOssUploads: stats.deferredOrphanOssUploads,
     recoveredMerging: stats.recoveredMerging,
     deletedEndedSessions: stats.deletedEndedSessions,
     orphanChunkDirs: stats.orphanChunkDirs,
@@ -103,13 +139,38 @@ const ORPHAN_SCAN_LIMIT = 1000;
 const STALE_TEMP_DELETE_LIMIT = 1000;
 /** 单次清理最多处理的 OSS 会话数量（含过期活跃会话与待重试中止的已结束会话）。 */
 const OSS_CLEANUP_BATCH_LIMIT = 50;
-/** 清理 OSS 会话时的有限并发，避免慢请求过多时长时间阻塞清理任务。 */
+/** OSS ListMultipartUploads 单页数量（OSS 接口单页上限 1000）。 */
+const OSS_ORPHAN_SCAN_PAGE_SIZE = OSS_MAX_UPLOADS_PER_PAGE;
+/** 孤儿分片任务扫描单次最多翻页数，限制 OSS API 调用量。 */
+const OSS_ORPHAN_SCAN_MAX_PAGES = 5;
+/** 单次清理最多中止的孤儿 OSS 分片上传任务数，超出部分留待下次清理。 */
+const OSS_ORPHAN_ABORT_LIMIT = 50;
+/** 清理 OSS 会话/中止分片任务时的有限并发，避免慢请求过多时长时间阻塞清理任务。 */
 const OSS_ABORT_CONCURRENCY = 3;
 const ENDED_OSS_ABORT_STATUSES = [
   UploadSessionStatus.CANCELED,
   UploadSessionStatus.EXPIRED,
   UploadSessionStatus.FAILED,
 ];
+/** 孤儿分片任务清理需要跳过的活动会话状态（ACTIVE 与 MERGING 对应的上传任务仍在进行）。 */
+const ACTIVE_OSS_ABORT_STATUSES = [
+  UploadSessionStatus.ACTIVE,
+  UploadSessionStatus.MERGING,
+] as const;
+
+/** 解析 OSS ListMultipartUploads 返回的 Initiated 时间；缺失或非法返回 null（保守不清理）。 */
+function parseOssUploadInitiatedMs(initiated: string | undefined): number | null {
+  if (typeof initiated !== 'string' || initiated.trim().length === 0) {
+    return null;
+  }
+  const parsed = Date.parse(initiated);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/** 判断是否为 OSS 配置未就绪错误（本地/测试未配置 OSS 时清理步骤应安全跳过）。 */
+function isStorageNotConfiguredError(error: unknown): boolean {
+  return error instanceof AppException && error.code === ErrorCode.STORAGE_NOT_CONFIGURED;
+}
 
 /** 以有限并发依次处理列表项；调用方需在 worker 内自行隔离单项失败。 */
 async function forEachWithConcurrency<T>(
@@ -145,6 +206,7 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
     private readonly storage: StorageService,
     private readonly uploadsService: UploadsService,
     private readonly config: AppConfigService,
+    @InjectOssClient() private readonly ossClient: OssClient,
     private readonly logger: PinoLogger,
     private readonly schedulerRegistry: SchedulerRegistry,
   ) {
@@ -402,6 +464,250 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
     }
   }
 
+  /**
+   * 孤儿 OSS 分片上传任务清理（TODO 3.14）：
+   * 1. 按 OSS_UPLOAD_PREFIX 分页扫描 ListMultipartUploads（单页最多 1000、单次最多 5 页），
+   *    绝不调用 ListObjects/ListBuckets，并防御性跳过前缀外对象；
+   * 2. 与数据库 ACTIVE/MERGING OSS 会话的 uploadId 做全局比对（按当前页 uploadId 查询整表），
+   *    跳过仍在进行的活动会话对应任务；
+   * 3. 仅对早于 UPLOAD_SESSION_TTL_DAYS 阈值的孤儿任务执行 AbortMultipartUpload，
+   *    单次最多中止 OSS_ORPHAN_ABORT_LIMIT 个，NoSuchUpload 视为成功；
+   * 4. 单个中止失败隔离计数并记录截断脱敏日志，不影响其他任务与后续清理步骤；
+   * 5. 配置未就绪（STORAGE_NOT_CONFIGURED）时安全跳过，不记为步骤失败。
+   */
+  private async cleanupOrphanOssUploads(stats: CleanupStats): Promise<void> {
+    let prefix: string;
+    try {
+      prefix = resolveOssObjectKeyPrefix(this.config.ossUploadPrefix);
+    } catch (error) {
+      if (isStorageNotConfiguredError(error)) {
+        this.logScanSkipped();
+        return;
+      }
+      throw error;
+    }
+
+    const ttlMs = this.config.uploadSessionTtlDays * 24 * 60 * 60 * 1000;
+    const cutoffMs = Date.now() - ttlMs;
+    const candidates: Array<{ objectKey: string; uploadId: string }> = [];
+    let keyMarker: string | undefined;
+    let uploadIdMarker: string | undefined;
+    let pages = 0;
+    let scanned = 0;
+    let skippedActive = 0;
+    let skippedRecent = 0;
+    let skippedOutsidePrefix = 0;
+    let skippedInvalid = 0;
+    let eligible = 0;
+    let deferred = 0;
+    let scanTruncatedAtLimit = false;
+
+    for (let pageIndex = 0; pageIndex < OSS_ORPHAN_SCAN_MAX_PAGES; pageIndex += 1) {
+      let page: OssListMultipartUploadsResult;
+      try {
+        page = await this.ossClient.listMultipartUploads({
+          prefix,
+          maxUploads: OSS_ORPHAN_SCAN_PAGE_SIZE,
+          ...(keyMarker !== undefined ? { keyMarker } : {}),
+          ...(uploadIdMarker !== undefined ? { uploadIdMarker } : {}),
+        });
+      } catch (error) {
+        if (pages === 0 && isStorageNotConfiguredError(error)) {
+          this.logScanSkipped();
+          return;
+        }
+        throw error;
+      }
+      pages += 1;
+
+      const pageUploads = page.uploads;
+      scanned += pageUploads.length;
+      const inPrefixUploads = pageUploads.filter((upload) => upload.key.startsWith(prefix));
+      skippedOutsidePrefix += pageUploads.length - inPrefixUploads.length;
+
+      const pageUploadIds = [
+        ...new Set(
+          inPrefixUploads
+            .map((upload) => upload.uploadId)
+            .filter((uploadId): uploadId is string => isValidOssUploadId(uploadId)),
+        ),
+      ];
+      const activeUploadIds = new Set<string>();
+      if (pageUploadIds.length > 0) {
+        const activeSessions = await this.prisma.uploadSession.findMany({
+          where: {
+            storageType: StorageType.OSS,
+            status: { in: [...ACTIVE_OSS_ABORT_STATUSES] },
+            ossUploadId: { in: pageUploadIds },
+          },
+          select: { ossUploadId: true },
+        });
+        for (const session of activeSessions) {
+          if (session.ossUploadId) {
+            activeUploadIds.add(session.ossUploadId);
+          }
+        }
+      }
+
+      for (const upload of pageUploads) {
+        if (!upload.key.startsWith(prefix)) {
+          // ListMultipartUploads 已按 prefix 过滤；此防御保证任何异常响应也不会触碰前缀外对象。
+          continue;
+        }
+        if (!isValidOssObjectKey(upload.key) || !isValidOssUploadId(upload.uploadId)) {
+          skippedInvalid += 1;
+          continue;
+        }
+        if (activeUploadIds.has(upload.uploadId)) {
+          skippedActive += 1;
+          continue;
+        }
+        const initiatedMs = parseOssUploadInitiatedMs(upload.initiated);
+        if (initiatedMs === null) {
+          skippedInvalid += 1;
+          continue;
+        }
+        if (initiatedMs >= cutoffMs) {
+          skippedRecent += 1;
+          continue;
+        }
+        eligible += 1;
+        if (candidates.length < OSS_ORPHAN_ABORT_LIMIT) {
+          candidates.push({ objectKey: upload.key, uploadId: upload.uploadId });
+        } else {
+          deferred += 1;
+        }
+      }
+
+      if (!page.isTruncated) {
+        scanTruncatedAtLimit = false;
+        break;
+      }
+      const nextKeyMarker = page.nextKeyMarker;
+      if (!nextKeyMarker) {
+        throw new Error('OSS ListMultipartUploads 响应缺少 NextKeyMarker，无法继续扫描');
+      }
+      const nextUploadIdMarker = page.nextUploadIdMarker;
+      if (nextKeyMarker === keyMarker && (nextUploadIdMarker ?? '') === (uploadIdMarker ?? '')) {
+        throw new Error('OSS ListMultipartUploads 分页游标未推进，停止扫描以避免死循环');
+      }
+      scanTruncatedAtLimit = pageIndex + 1 >= OSS_ORPHAN_SCAN_MAX_PAGES;
+      keyMarker = nextKeyMarker;
+      uploadIdMarker = nextUploadIdMarker;
+    }
+
+    const skipped = skippedActive + skippedRecent + skippedOutsidePrefix + skippedInvalid;
+    stats.scannedOrphanOssUploads = scanned;
+    stats.skippedOrphanOssUploads = skipped;
+    stats.deferredOrphanOssUploads = deferred;
+
+    let aborted = 0;
+    let failed = 0;
+    let noSuchUpload = 0;
+    await forEachWithConcurrency(candidates, OSS_ABORT_CONCURRENCY, async (candidate) => {
+      const startedAt = Date.now();
+      try {
+        await this.ossClient.abortMultipartUpload({
+          objectKey: candidate.objectKey,
+          uploadId: candidate.uploadId,
+        });
+        aborted += 1;
+        stats.orphanOssUploads += 1;
+        this.logger.info(
+          {
+            step: 'cleanupOrphanOssUploads',
+            storageType: StorageType.OSS,
+            objectKey: candidate.objectKey,
+            uploadId: candidate.uploadId,
+            operation: 'abortOrphanOssUpload',
+            outcome: 'success',
+            durationMs: Date.now() - startedAt,
+          },
+          '已中止孤儿 OSS 分片上传任务',
+        );
+      } catch (error) {
+        if (isOssNoSuchUploadError(error)) {
+          // NoSuchUpload：上传任务已不存在（取消/过期/生命周期回收/人工删除），视为成功。
+          aborted += 1;
+          noSuchUpload += 1;
+          stats.orphanOssUploads += 1;
+          this.logger.info(
+            {
+              step: 'cleanupOrphanOssUploads',
+              storageType: StorageType.OSS,
+              objectKey: candidate.objectKey,
+              uploadId: candidate.uploadId,
+              operation: 'abortOrphanOssUpload',
+              outcome: 'success',
+              ossCode: 'NoSuchUpload',
+              durationMs: Date.now() - startedAt,
+            },
+            '已中止孤儿 OSS 分片上传任务',
+          );
+          return;
+        }
+        failed += 1;
+        stats.failedOrphanOssAborts += 1;
+        const info = getOssClientErrorInfo(error);
+        this.logger.warn(
+          {
+            step: 'cleanupOrphanOssUploads',
+            storageType: StorageType.OSS,
+            objectKey: candidate.objectKey,
+            uploadId: candidate.uploadId,
+            operation: 'abortOrphanOssUpload',
+            outcome: 'failure',
+            ...(info?.ossCode ? { ossCode: info.ossCode } : {}),
+            ...(info?.requestId ? { requestId: info.requestId } : {}),
+            ...(info !== undefined ? { retryable: info.retryable } : {}),
+            err: sanitizeLogErrorReason(error),
+            durationMs: Date.now() - startedAt,
+          },
+          '中止孤儿 OSS 分片上传任务失败',
+        );
+      }
+    });
+
+    if (scanned > 0) {
+      this.logger.info(
+        {
+          step: 'cleanupOrphanOssUploads',
+          storageType: StorageType.OSS,
+          prefix,
+          pages,
+          scanned,
+          skipped,
+          skippedActive,
+          skippedRecent,
+          skippedOutsidePrefix,
+          skippedInvalid,
+          eligible,
+          aborted,
+          noSuchUpload,
+          failed,
+          deferred,
+          maxPages: OSS_ORPHAN_SCAN_MAX_PAGES,
+          abortLimit: OSS_ORPHAN_ABORT_LIMIT,
+          truncated: scanTruncatedAtLimit,
+          outcome: 'success',
+        },
+        '孤儿 OSS 分片上传任务扫描完成',
+      );
+    }
+  }
+
+  private logScanSkipped(): void {
+    this.logger.info(
+      {
+        step: 'cleanupOrphanOssUploads',
+        storageType: StorageType.OSS,
+        outcome: 'skipped',
+        reason: 'storage_not_configured',
+      },
+      'OSS 配置未就绪，跳过孤儿 OSS 分片上传任务清理',
+    );
+  }
+
   private async cleanupEndedSessions(stats: CleanupStats): Promise<void> {
     const cutoff = new Date(Date.now() - this.config.uploadSessionTtlDays * 24 * 60 * 60 * 1000);
     const result = await this.prisma.uploadSession.deleteMany({
@@ -540,6 +846,11 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
       abortedOssSessions: 0,
       failedOssAborts: 0,
       skippedOssAborts: 0,
+      scannedOrphanOssUploads: 0,
+      orphanOssUploads: 0,
+      failedOrphanOssAborts: 0,
+      skippedOrphanOssUploads: 0,
+      deferredOrphanOssUploads: 0,
       recoveredMerging: 0,
       deletedEndedSessions: 0,
       orphanChunkDirs: 0,
@@ -553,6 +864,9 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
       await this.runStep(stats, 'expireUploadSessions', () => this.expireUploadSessions(stats));
       await this.runStep(stats, 'cleanupOssUploadSessions', () =>
         this.cleanupOssUploadSessions(stats),
+      );
+      await this.runStep(stats, 'cleanupOrphanOssUploads', () =>
+        this.cleanupOrphanOssUploads(stats),
       );
       await this.runStep(stats, 'recoverStaleMerging', async () => {
         stats.recoveredMerging = await this.uploadsService.recoverStaleMergingSessions();

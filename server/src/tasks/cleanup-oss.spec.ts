@@ -353,7 +353,13 @@ describe('清理任务：过期 OSS 会话清理与 Abort 重试（TODO 3.13）'
     expect(ossFake.getMultipartUploads().map((item) => item.uploadId)).not.toContain(
       ossExpired.uploadId,
     );
-    expect(ossFake.calls.every((call) => call.operation === 'abortMultipartUpload')).toBe(true);
+    // 孤儿分片扫描步骤会调用 ListMultipartUploads，但除 Abort 外不得发起其他 OSS 操作。
+    expect(
+      ossFake.calls.every(
+        (call) =>
+          call.operation === 'abortMultipartUpload' || call.operation === 'listMultipartUploads',
+      ),
+    ).toBe(true);
 
     // 未过期 OSS 会话不受影响。
     const freshRow = await prisma.uploadSession.findUniqueOrThrow({
@@ -641,7 +647,8 @@ describe('清理任务：过期 OSS 会话清理与 Abort 重试（TODO 3.13）'
       skippedOssAborts: 1,
       deletedEndedSessions: 6,
     });
-    expect(ossFake.calls).toHaveLength(0);
+    // 无待中止任务：仅孤儿分片扫描步骤可调用 ListMultipartUploads，不得调用 Abort 或其他 OSS 操作。
+    expect(ossFake.calls.every((call) => call.operation === 'listMultipartUploads')).toBe(true);
     expect(abortCalls()).toHaveLength(0);
 
     // 超保留期且无需 Abort 的结束会话均被清理；本地结束会话行为不变。
@@ -827,7 +834,8 @@ describe('清理任务：过期 OSS 会话清理与 Abort 重试（TODO 3.13）'
       abortedOssSessions: 0,
       failedOssAborts: 1,
     });
-    expect(ossFake.calls).toHaveLength(0);
+    expect(abortCalls()).toHaveLength(0);
+    expect(ossFake.calls.every((call) => call.operation === 'listMultipartUploads')).toBe(true);
     const retained = await prisma.uploadSession.findUniqueOrThrow({
       where: { id: session.sessionId },
     });

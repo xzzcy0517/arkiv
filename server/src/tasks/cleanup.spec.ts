@@ -2,12 +2,18 @@ import { createHash, randomUUID } from 'node:crypto';
 import { utimes, writeFile } from 'node:fs/promises';
 import * as path from 'node:path';
 import { Readable } from 'node:stream';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { SchedulerRegistry } from '@nestjs/schedule';
-import { createTestApp, TestAppContext } from '../test-utils/app';
+import { Test } from '@nestjs/testing';
+import { AppModule } from '../app.module';
+import { configureApplication } from '../app.setup';
+import { PrismaService } from '../prisma/prisma.service';
+import { OSS_CLIENT } from '../storage/oss/oss-client.types';
+import { StorageService } from '../storage/storage.types';
 import { createTestUser } from '../test-utils/auth';
 import { resetTestDatabase } from '../test-utils/database';
+import { OssFakeClient } from '../test-utils/oss-fake.client';
 import { getTestDataDir, resetTestStorage } from '../test-utils/storage';
-import { StorageService } from '../storage/storage.types';
 import { CleanupService } from './cleanup.service';
 
 function md5(data: Buffer): string {
@@ -15,23 +21,35 @@ function md5(data: Buffer): string {
 }
 
 describe('过期清理与服务重启恢复', () => {
-  let ctx: TestAppContext;
+  let app: NestExpressApplication;
+  let prisma: PrismaService;
   let storage: StorageService;
   let cleanupService: CleanupService;
+  let ossFake: OssFakeClient;
 
   beforeAll(async () => {
-    ctx = await createTestApp();
-    storage = ctx.app.get(StorageService);
-    cleanupService = ctx.app.get(CleanupService);
+    // 使用内存 OSS 替身，避免测试环境读取本机 .env 后对真实 OSS 发起 ListMultipartUploads。
+    ossFake = new OssFakeClient({ bucket: 'arkiv-cleanup-local-test-bucket' });
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(OSS_CLIENT)
+      .useValue(ossFake)
+      .compile();
+    app = moduleRef.createNestApplication<NestExpressApplication>();
+    configureApplication(app);
+    await app.init();
+    prisma = app.get(PrismaService);
+    storage = app.get(StorageService);
+    cleanupService = app.get(CleanupService);
   });
 
   afterAll(async () => {
-    await ctx.app.close();
+    await app.close();
   });
 
   beforeEach(async () => {
-    await resetTestDatabase(ctx.prisma);
+    await resetTestDatabase(prisma);
     await resetTestStorage(storage);
+    ossFake.reset();
     jest.restoreAllMocks();
   });
 
@@ -46,7 +64,7 @@ describe('过期清理与服务重启恢复', () => {
   ): Promise<string> {
     const sessionId = randomUUID();
     const content = options.chunkData ?? Buffer.from('chunkdata');
-    await ctx.prisma.uploadSession.create({
+    await prisma.uploadSession.create({
       data: {
         id: sessionId,
         userId,
@@ -61,12 +79,11 @@ describe('过期清理与服务重启恢复', () => {
       },
     });
     if (options.updatedAt) {
-      await ctx.prisma
-        .$executeRaw`UPDATE upload_sessions SET updated_at = ${options.updatedAt} WHERE id = ${sessionId}`;
+      await prisma.$executeRaw`UPDATE upload_sessions SET updated_at = ${options.updatedAt} WHERE id = ${sessionId}`;
     }
     if (options.chunkData) {
       await storage.writeChunk(sessionId, 0, Readable.from([options.chunkData]));
-      await ctx.prisma.uploadChunk.create({
+      await prisma.uploadChunk.create({
         data: {
           sessionId,
           chunkIndex: 0,
@@ -85,7 +102,7 @@ describe('过期清理与服务重启恢复', () => {
   }
 
   it('清理过期 ACTIVE 会话、过期结束会话、孤儿分片目录、过期临时文件与过期登录会话', async () => {
-    const user = await createTestUser(ctx.prisma, { username: 'cleanup_user' });
+    const user = await createTestUser(prisma, { username: 'cleanup_user' });
     const now = new Date();
 
     const expiredActive = await seedSession(user.id, {
@@ -137,14 +154,14 @@ describe('过期清理与服务重启恢复', () => {
       Readable.from([Buffer.from('fresh-orphan-temp')]),
     );
 
-    const expiredAuth = await ctx.prisma.authSession.create({
+    const expiredAuth = await prisma.authSession.create({
       data: {
         userId: user.id,
         tokenHash: createHash('sha256').update('expired-auth').digest('hex'),
         expiresAt: new Date(now.getTime() - 60_000),
       },
     });
-    const validAuth = await ctx.prisma.authSession.create({
+    const validAuth = await prisma.authSession.create({
       data: {
         userId: user.id,
         tokenHash: createHash('sha256').update('valid-auth').digest('hex'),
@@ -162,30 +179,32 @@ describe('过期清理与服务重启恢复', () => {
     });
     expect(stats!.orphanChunkDirs).toBeGreaterThanOrEqual(1);
     expect(stats!.staleTempFiles).toBeGreaterThanOrEqual(2);
+    // 本地清理回归：本地步骤只处理本地数据，OSS 仅做前缀分片任务扫描，不中止/不触碰对象。
+    expect(ossFake.calls).toHaveLength(1);
+    expect(ossFake.calls[0].operation).toBe('listMultipartUploads');
+    expect(ossFake.calls[0].input).toMatchObject({ prefix: 'dev/', maxUploads: 1000 });
 
     // 过期会话被标记 EXPIRED、分片记录/磁盘/临时文件清理
-    const expiredRow = await ctx.prisma.uploadSession.findUniqueOrThrow({
+    const expiredRow = await prisma.uploadSession.findUniqueOrThrow({
       where: { id: expiredActive },
     });
     expect(expiredRow.status).toBe('EXPIRED');
-    expect(await ctx.prisma.uploadChunk.count({ where: { sessionId: expiredActive } })).toBe(0);
+    expect(await prisma.uploadChunk.count({ where: { sessionId: expiredActive } })).toBe(0);
     expect(await storage.statChunk(expiredActive, 0)).toBeNull();
     expect(await tmpFiles()).not.toContain(path.basename(expiredTemp.storageKey));
 
     // 活跃未过期会话不受影响
-    const freshRow = await ctx.prisma.uploadSession.findUniqueOrThrow({
+    const freshRow = await prisma.uploadSession.findUniqueOrThrow({
       where: { id: freshActive },
     });
     expect(freshRow.status).toBe('ACTIVE');
-    expect(await ctx.prisma.uploadChunk.count({ where: { sessionId: freshActive } })).toBe(1);
+    expect(await prisma.uploadChunk.count({ where: { sessionId: freshActive } })).toBe(1);
     expect(await storage.statChunk(freshActive, 0)).not.toBeNull();
     expect(await tmpFiles()).toContain(path.basename(freshTemp.storageKey));
 
     // 超期已结束会话被删除，近期结束会话保留
-    expect(await ctx.prisma.uploadSession.findUnique({ where: { id: oldEnded } })).toBeNull();
-    expect(
-      await ctx.prisma.uploadSession.findUnique({ where: { id: recentEnded } }),
-    ).not.toBeNull();
+    expect(await prisma.uploadSession.findUnique({ where: { id: oldEnded } })).toBeNull();
+    expect(await prisma.uploadSession.findUnique({ where: { id: recentEnded } })).not.toBeNull();
 
     // 孤儿分片目录被清理
     expect(await storage.statChunk(orphanSessionId, 0)).toBeNull();
@@ -197,12 +216,12 @@ describe('过期清理与服务重启恢复', () => {
     expect(remainingTmp).toContain(path.basename(freshOrphanTemp.storageKey));
 
     // 过期登录会话被清理，有效会话保留
-    expect(await ctx.prisma.authSession.findUnique({ where: { id: expiredAuth.id } })).toBeNull();
-    expect(await ctx.prisma.authSession.findUnique({ where: { id: validAuth.id } })).not.toBeNull();
+    expect(await prisma.authSession.findUnique({ where: { id: expiredAuth.id } })).toBeNull();
+    expect(await prisma.authSession.findUnique({ where: { id: validAuth.id } })).not.toBeNull();
   });
 
   it('恢复卡住的 MERGING 会话而不影响未超时或活跃的合并', async () => {
-    const user = await createTestUser(ctx.prisma, { username: 'merging_user' });
+    const user = await createTestUser(prisma, { username: 'merging_user' });
     const oldDate = new Date(Date.now() - 31 * 60 * 1000);
     const stale = await seedSession(user.id, {
       status: 'MERGING',
@@ -219,24 +238,24 @@ describe('过期清理与服务重启恢复', () => {
 
     const stats = await cleanupService.runCleanup('manual');
     expect(stats).toMatchObject({ recoveredMerging: 1, failedSteps: 0 });
-    expect(
-      (await ctx.prisma.uploadSession.findUniqueOrThrow({ where: { id: stale } })).status,
-    ).toBe('ACTIVE');
-    expect(
-      (await ctx.prisma.uploadSession.findUniqueOrThrow({ where: { id: fresh } })).status,
-    ).toBe('MERGING');
+    expect((await prisma.uploadSession.findUniqueOrThrow({ where: { id: stale } })).status).toBe(
+      'ACTIVE',
+    );
+    expect((await prisma.uploadSession.findUniqueOrThrow({ where: { id: fresh } })).status).toBe(
+      'MERGING',
+    );
     const remaining = await tmpFiles();
     expect(remaining).not.toContain(path.basename(staleTemp.storageKey));
     expect(remaining).toContain(path.basename(freshTemp.storageKey));
   });
 
   it('清理磁盘孤儿最终文件：超过阈值且无数据库记录的文件被删除', async () => {
-    const user = await createTestUser(ctx.prisma, { username: 'orphan_file_user' });
+    const user = await createTestUser(prisma, { username: 'orphan_file_user' });
     // 正常记录与文件（保留）
     const content = Buffer.from('valid-file');
     const temp = await storage.writeTempMerge(randomUUID(), Readable.from([content]));
     const key = await storage.commitTempToFinal(temp.storageKey, 'txt');
-    await ctx.prisma.file.create({
+    await prisma.file.create({
       data: {
         originalName: 'valid.txt',
         storageKey: key,
@@ -268,8 +287,8 @@ describe('过期清理与服务重启恢复', () => {
   });
 
   it('清理任务单飞：并发触发时第二次直接跳过；单项失败不中断其他步骤', async () => {
-    const user = await createTestUser(ctx.prisma, { username: 'singleflight_user' });
-    const expiredAuth = await ctx.prisma.authSession.create({
+    const user = await createTestUser(prisma, { username: 'singleflight_user' });
+    const expiredAuth = await prisma.authSession.create({
       data: {
         userId: user.id,
         tokenHash: createHash('sha256').update('expired-sf').digest('hex'),
@@ -284,12 +303,12 @@ describe('过期清理与服务重启恢复', () => {
     expect(second).toBeNull();
     expect(first?.failedSteps).toBe(1);
     expect(first?.expiredAuthSessions).toBe(1);
-    expect(await ctx.prisma.authSession.findUnique({ where: { id: expiredAuth.id } })).toBeNull();
+    expect(await prisma.authSession.findUnique({ where: { id: expiredAuth.id } })).toBeNull();
   });
 
   it('清理任务输出每步统计、耗时与截断脱敏后的失败原因', async () => {
-    const user = await createTestUser(ctx.prisma, { username: 'cleanup_log_user' });
-    await ctx.prisma.authSession.create({
+    const user = await createTestUser(prisma, { username: 'cleanup_log_user' });
+    await prisma.authSession.create({
       data: {
         userId: user.id,
         tokenHash: createHash('sha256').update('expired-auth-log').digest('hex'),
@@ -316,10 +335,11 @@ describe('过期清理与服务重启恢复', () => {
     const stats = await cleanupService.runCleanup('manual');
     expect(stats).not.toBeNull();
     expect(stats!.failedSteps).toBe(1);
-    expect(stats!.steps).toHaveLength(8);
+    expect(stats!.steps).toHaveLength(9);
     expect(stats!.steps.map((step) => step.step)).toEqual([
       'expireUploadSessions',
       'cleanupOssUploadSessions',
+      'cleanupOrphanOssUploads',
       'recoverStaleMerging',
       'cleanupEndedSessions',
       'cleanupOrphanChunkDirs',
@@ -359,7 +379,7 @@ describe('过期清理与服务重启恢复', () => {
         fields !== null &&
         typeof (fields as { step?: unknown }).step === 'string',
     );
-    expect(stepInfoLogs).toHaveLength(7);
+    expect(stepInfoLogs).toHaveLength(8);
     const failureLog = errorSpy.mock.calls.find(
       ([fields]) =>
         typeof fields === 'object' &&
@@ -387,13 +407,13 @@ describe('过期清理与服务重启恢复', () => {
       | undefined;
     expect(finalFields).toMatchObject({ trigger: 'manual', outcome: 'partial' });
     expect(typeof finalFields?.durationMs).toBe('number');
-    expect(finalFields?.stats?.steps).toHaveLength(8);
+    expect(finalFields?.stats?.steps).toHaveLength(9);
     infoSpy.mockRestore();
     errorSpy.mockRestore();
   });
 
   it('已注册清理定时任务（CronJob）', () => {
-    const registry = ctx.app.get(SchedulerRegistry);
+    const registry = app.get(SchedulerRegistry);
     expect(registry.getCronJobs().has('arkiv-upload-cleanup')).toBe(true);
   });
 });

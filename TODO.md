@@ -448,12 +448,13 @@
 - **依赖**：3.13、0.4
 - **功能目标**：利用 `ListMultipartUploads` 清理配置前缀下早于阈值且无活动会话对应的遗留分片任务（不依赖 `ListObjects`）。
 - **实现清单**：
-  - [ ] 按配置前缀分页扫描 `ListMultipartUploads`（单次批量/分页限制）；与数据库 ACTIVE/MERGING OSS 会话 `uploadId` 比对
-  - [ ] 对早于阈值（`UPLOAD_SESSION_TTL_DAYS`）且无有效活动会话对应的上传任务执行 `AbortMultipartUpload`；跳过活动会话；`NoSuchUpload` 视为成功
-  - [ ] 单次清理数量限制、失败隔离并记录脱敏日志与统计；不调用 `ListObjects`/`ListBuckets`；不触碰前缀外对象
+  - [x] 按配置前缀分页扫描 `ListMultipartUploads`（单次批量/分页限制）；与数据库 ACTIVE/MERGING OSS 会话 `uploadId` 比对
+  - [x] 对早于阈值（`UPLOAD_SESSION_TTL_DAYS`）且无有效活动会话对应的上传任务执行 `AbortMultipartUpload`；跳过活动会话；`NoSuchUpload` 视为成功
+  - [x] 单次清理数量限制、失败隔离并记录脱敏日志与统计；不调用 `ListObjects`/`ListBuckets`；不触碰前缀外对象
 - **独立交付测试 / 完成标准**：
-  - [ ] 集成测试（mock）：分页扫描、跳过活动会话、清理超阈值孤儿、保留未超阈值任务、单个 abort 失败不影响其他项、计数日志正确
-  - [ ] 断言不发起 ListObjects 调用、不清理前缀外/活动任务
+  - [x] 集成测试（mock）：分页扫描、跳过活动会话、清理超阈值孤儿、保留未超阈值任务、单个 abort 失败不影响其他项、计数日志正确
+  - [x] 断言不发起 ListObjects 调用、不清理前缀外/活动任务
+- **交付记录（2026-12-24）**：扩展 `tasks/cleanup.service.ts`，新增 `cleanup-orphan-oss.spec.ts` 并更新清理测试；`cleanupOrphanOssUploads` 步骤按规范化前缀分页 ListMultipartUploads（单页 1000、最多 5 页）、全局比对 ACTIVE/MERGING OSS uploadId 跳过活动、按 `UPLOAD_SESSION_TTL_DAYS` 阈值清理并单次最多中止 50/并发 3、NoSuchUpload 视为成功、失败隔离与脱敏统计；绝不调用 ListObjects/ListBuckets、不触碰前缀外。专项 4 套件 24 用例（连续 3 次）、server 79 套件 644 用例、lint、typecheck、format:check 通过。低风险备注：无跨轮游标，前部持续失败/超过 5000 条可能饥饿；测试可补并发上限/跨用户/前缀边界。交接见 `docs/handoffs/3.14-orphan-oss-cleanup.md`。
 
 ---
 
