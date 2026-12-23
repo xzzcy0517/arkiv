@@ -19,6 +19,7 @@ import { FileItem } from '../files/file.types';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { InitUploadDto } from './uploads.dto';
 import {
+  OssPartReportResult,
   UploadChunkResult,
   UploadInitResult,
   UploadSessionQueryResult,
@@ -96,5 +97,20 @@ export class UploadsController {
   ): Promise<UploadChunkResult> {
     const chunkIndex = parseChunkIndex(indexRaw);
     return this.uploadsService.uploadChunk(requireUserId(user), sessionId, chunkIndex, req);
+  }
+
+  /**
+   * 上报已直传到 OSS 的分片（仅 OSS 会话）。
+   * 索引/请求体校验由 service 在会话归属、存储类型与状态检查之后执行，
+   * 确保本地会话、状态错误与非本人场景返回对应语义。
+   */
+  @Put(':sessionId/parts/:index')
+  async reportOssPart(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('sessionId') sessionId: string,
+    @Param('index') indexRaw: string,
+    @Body() body: unknown,
+  ): Promise<OssPartReportResult> {
+    return this.uploadsService.reportOssPart(requireUserId(user), sessionId, indexRaw, body);
   }
 }

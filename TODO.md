@@ -387,14 +387,15 @@
 - **依赖**：3.5、3.4
 - **功能目标**：新增 OSS 分片上报接口，记录浏览器已成功直传的分片，幂等且严格校验。
 - **实现清单**：
-  - [ ] 路由：仅 OSS 会话可用；本地会话调用返回 `STORAGE_TYPE_MISMATCH`
-  - [ ] body `{ size, checksum, etag }` 校验：分片索引范围、预期分片大小、`checksum` 32 位 hex MD5、`etag` 规范化校验；非法返回 `OSS_PART_INVALID`
-  - [ ] 校验登录、会话归属（非本人 404）、状态必须 `ACTIVE` 且未过期；状态错误沿用现有语义
-  - [ ] 幂等 upsert `upload_chunks`（`chunk_index` 0 起始，etag 规范化存储）；重复上报相同值返回成功；相同序号但 size/checksum/etag 冲突时不静默覆盖并返回明确冲突/非法错误；并发上报安全
-  - [ ] 上报失败不影响已上传到 OSS 的字节；成功更新会话 `updated_at`/滑动续期（与现有本地语义一致或按需求确认）
+  - [x] 路由：仅 OSS 会话可用；本地会话调用返回 `STORAGE_TYPE_MISMATCH`
+  - [x] body `{ size, checksum, etag }` 校验：分片索引范围、预期分片大小、`checksum` 32 位 hex MD5、`etag` 规范化校验；非法返回 `OSS_PART_INVALID`
+  - [x] 校验登录、会话归属（非本人 404）、状态必须 `ACTIVE` 且未过期；状态错误沿用现有语义
+  - [x] 幂等 upsert `upload_chunks`（`chunk_index` 0 起始，etag 规范化存储）；重复上报相同值返回成功；相同序号但 size/checksum/etag 冲突时不静默覆盖并返回明确冲突/非法错误；并发上报安全
+  - [x] 上报失败不影响已上传到 OSS 的字节；成功更新会话 `updated_at`/滑动续期（与现有本地语义一致或按需求确认）
 - **独立交付测试 / 完成标准**：
-  - [ ] 集成测试：正常上报、重复幂等、冲突拒绝、索引/大小/校验格式非法、非 OSS 会话 `STORAGE_TYPE_MISMATCH`、非本人 404、过期/取消/合并状态拒绝
-  - [ ] 并发重复上报无脏数据；数据库记录 `etag` 已规范化
+  - [x] 集成测试：正常上报、重复幂等、冲突拒绝、索引/大小/校验格式非法、非 OSS 会话 `STORAGE_TYPE_MISMATCH`、非本人 404、过期/取消/合并状态拒绝
+  - [x] 并发重复上报无脏数据；数据库记录 `etag` 已规范化
+- **交付记录（2026-12-24）**：扩展 `uploads.controller.ts`/service，新增 `uploads/oss-part-report.ts` 及专项测试；实现 OSS 分片上报幂等 upsert（行锁+P2002 重试），白名单 body 校验、0 起始索引与末片/整倍数大小校验、MD5/ETag 归一化小写 32 位 hex；本地 409 `STORAGE_TYPE_MISMATCH`，非法 400 `OSS_PART_INVALID`，冲突 409 无副作用；状态 410/409、归属 404、匿名 401；成功滑动续期，失败不触碰 OSS 字节；`storage_key=oss-parts/<sessionId>/<index>`。专项 2 套件 57 用例、server 74 套件 601 用例、lint、typecheck、format:check 通过。低风险备注：未校验 checksum 与 etag 一致（对账兜底）；P2002 分支未实测。交接见 `docs/handoffs/3.9-upload-parts-report.md`。
 
 ### 3.10 本地分片接口存储类型守卫
 - **依赖**：3.5

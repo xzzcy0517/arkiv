@@ -17,6 +17,7 @@ import {
   ossStsFailed,
   ossUploadFailed,
   storageNotConfigured,
+  storageTypeMismatch,
 } from '../common/errors/storage-errors';
 import { KeyedMutex } from '../common/keyed-mutex';
 import { sanitizeLogErrorReason } from '../common/logging/log-redaction';
@@ -44,9 +45,16 @@ import { getStsClientErrorInfo } from '../storage/oss/sts-client.errors';
 import { StorageService } from '../storage/storage.types';
 import { checkOssPartConstraints, ossPartConstraintLimits } from './oss-part-limits';
 import {
+  buildOssChunkStorageKey,
   OssPartsReconcileService,
   type OssPartReconcileResult,
 } from './oss-parts-reconcile.service';
+import {
+  isOssPartRecordCompatible,
+  ossPartConflict,
+  parseOssPartIndex,
+  parseOssPartReport,
+} from './oss-part-report';
 import { InitUploadDto } from './uploads.dto';
 import { FILE_CRC64_REQUIRED_MESSAGE, resolveFileCrc64ForStorageType } from './uploads-crc64';
 
@@ -93,6 +101,13 @@ export interface UploadChunkResult {
   chunkIndex: number;
   size: number;
   checksum: string;
+}
+
+export interface OssPartReportResult {
+  chunkIndex: number;
+  size: number;
+  checksum: string;
+  etag: string;
 }
 
 export interface UploadSessionQueryResult {
@@ -1662,6 +1677,166 @@ export class UploadsService implements OnApplicationBootstrap {
       );
       return { chunkIndex, size: expectedSize, checksum: expectedMd5 };
     });
+  }
+
+  /**
+   * 上报浏览器已成功直传到 OSS 的分片（仅 OSS 会话）：
+   * - 校验登录用户归属（非本人/不存在统一 404）、存储类型（本地会话返回 STORAGE_TYPE_MISMATCH）；
+   * - 仅 ACTIVE 且未过期会话可上报，状态错误沿用现有语义；
+   * - 严格校验 0 起始索引、预期分片大小、32 位 MD5 与 ETag 规范化格式（400 OSS_PART_INVALID）；
+   * - 事务内锁会话行并幂等 upsert `upload_chunks`（`storage_key` 使用 OSS 占位格式）；
+   *   归一化后相同的重复上报返回成功并滑动续期，值冲突时不覆盖并返回 409 OSS_PART_INVALID；
+   * - 不调用任何 OSS 接口，失败不影响已上传到 OSS 的分片字节。
+   */
+  async reportOssPart(
+    userId: bigint,
+    sessionId: string,
+    indexRaw: string,
+    payload: unknown,
+  ): Promise<OssPartReportResult> {
+    const startedAt = Date.now();
+    const session = await this.requireSessionForUser(sessionId, userId);
+    if (session.storageType !== StorageType.OSS) {
+      throw storageTypeMismatch();
+    }
+    this.assertSessionActive(session);
+
+    const chunkIndex = parseOssPartIndex(indexRaw, session.totalChunks);
+    const expectedSize = getExpectedChunkSize(
+      chunkIndex,
+      session.totalChunks,
+      Number(session.totalSize),
+      session.chunkSize,
+    );
+    const report = parseOssPartReport(payload, expectedSize);
+
+    type ReportOutcome =
+      | { kind: 'ok'; idempotent: boolean }
+      | { kind: 'conflict' }
+      | { kind: 'state'; error: AppException };
+
+    const runTransaction = (): Promise<ReportOutcome> =>
+      this.prisma.$transaction<ReportOutcome>(
+        async (tx) => {
+          // 与取消/完成/对账串行化同一会话的分片写入
+          await tx.$queryRaw`SELECT id FROM upload_sessions WHERE id = ${sessionId} FOR UPDATE`;
+          const current = await tx.uploadSession.findUnique({ where: { id: sessionId } });
+          if (!current || current.userId !== userId) {
+            return { kind: 'state', error: notFound('上传会话不存在') };
+          }
+          if (current.storageType !== StorageType.OSS) {
+            return { kind: 'state', error: storageTypeMismatch() };
+          }
+          if (
+            current.status !== UploadSessionStatus.ACTIVE ||
+            current.expiresAt.getTime() <= Date.now()
+          ) {
+            return { kind: 'state', error: this.stateException(current) };
+          }
+          if (
+            current.totalSize !== session.totalSize ||
+            current.chunkSize !== session.chunkSize ||
+            current.totalChunks !== session.totalChunks
+          ) {
+            return {
+              kind: 'state',
+              error: new AppException(ErrorCode.CONFLICT, '上传会话参数已变化，请重试', 409),
+            };
+          }
+
+          const existing = await tx.uploadChunk.findUnique({
+            where: { sessionId_chunkIndex: { sessionId, chunkIndex } },
+          });
+          if (existing) {
+            if (!isOssPartRecordCompatible(existing, report, expectedSize)) {
+              return { kind: 'conflict' };
+            }
+            if (
+              existing.checksum !== report.checksum ||
+              existing.etag !== report.etag ||
+              existing.chunkSize !== report.size
+            ) {
+              // 归一化回写（如补齐空 etag、小写化历史数据），不改动已有 storage_key
+              await tx.uploadChunk.update({
+                where: { id: existing.id },
+                data: {
+                  chunkSize: report.size,
+                  checksum: report.checksum,
+                  etag: report.etag,
+                },
+              });
+            }
+            await tx.uploadSession.update({
+              where: { id: sessionId },
+              data: { expiresAt: new Date(Date.now() + this.sessionTtlMs) },
+            });
+            return { kind: 'ok', idempotent: true };
+          }
+
+          await tx.uploadChunk.create({
+            data: {
+              sessionId,
+              chunkIndex,
+              chunkSize: report.size,
+              checksum: report.checksum,
+              etag: report.etag,
+              storageKey: buildOssChunkStorageKey(sessionId, chunkIndex),
+            },
+          });
+          await tx.uploadSession.update({
+            where: { id: sessionId },
+            data: { expiresAt: new Date(Date.now() + this.sessionTtlMs) },
+          });
+          return { kind: 'ok', idempotent: false };
+        },
+        { timeout: 10_000, maxWait: 5_000 },
+      );
+
+    let outcome: ReportOutcome;
+    try {
+      outcome = await runTransaction();
+    } catch (error) {
+      if (!isUniqueConstraintError(error)) {
+        throw error;
+      }
+      // 并发插入同一 (session_id, chunk_index) 时重试一次，按幂等/冲突规则重新判定
+      try {
+        outcome = await runTransaction();
+      } catch (retryError) {
+        if (isUniqueConstraintError(retryError)) {
+          throw ossPartConflict(chunkIndex);
+        }
+        throw retryError;
+      }
+    }
+
+    if (outcome.kind === 'conflict') {
+      throw ossPartConflict(chunkIndex);
+    }
+    if (outcome.kind === 'state') {
+      throw outcome.error;
+    }
+
+    this.logger.debug(
+      {
+        storageType: session.storageType,
+        sessionId,
+        ...(session.ossObjectKey ? { objectKey: session.ossObjectKey } : {}),
+        chunkIndex,
+        size: report.size,
+        operation: 'reportOssPart',
+        outcome: outcome.idempotent ? 'idempotent' : 'success',
+        durationMs: Date.now() - startedAt,
+      },
+      'OSS 分片上报完成',
+    );
+
+    return {
+      chunkIndex,
+      size: report.size,
+      checksum: report.checksum,
+      etag: report.etag,
+    };
   }
 
   /**
