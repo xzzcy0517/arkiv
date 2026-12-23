@@ -476,12 +476,13 @@
 - **依赖**：3.4、4.1、0.4
 - **功能目标**：合并前以 OSS `ListParts` 为事实来源核对分片数量、编号、大小与校验，缺片/坏片不调用合并并返回缺失列表。
 - **实现清单**：
-  - [ ] 调用 ListParts（分页）对账，检查：分片数量、编号连续 `1..totalChunks`（对应 0 起始索引）、每片大小符合预期、`ETag`/MD5 与记录一致、总大小等于 `totalSize`
-  - [ ] 缺片返回回退 `MERGING → ACTIVE` + `409 UPLOAD_INCOMPLETE` + `details.missingChunks`（0 起始）；单分片损坏返回 `CHUNK_CORRUPTED` + `details.missingChunks`（可复用/更新损坏分片记录供补传）
-  - [ ] 任何缺失/损坏时不得调用 `CompleteMultipartUpload`；对账网络失败返回可重试错误并回退 ACTIVE
+  - [x] 调用 ListParts（分页）对账，检查：分片数量、编号连续 `1..totalChunks`（对应 0 起始索引）、每片大小符合预期、`ETag`/MD5 与记录一致、总大小等于 `totalSize`
+  - [x] 缺片返回回退 `MERGING → ACTIVE` + `409 UPLOAD_INCOMPLETE` + `details.missingChunks`（0 起始）；单分片损坏返回 `CHUNK_CORRUPTED` + `details.missingChunks`（可复用/更新损坏分片记录供补传）
+  - [x] 任何缺失/损坏时不得调用 `CompleteMultipartUpload`；对账网络失败返回可重试错误并回退 ACTIVE
 - **独立交付测试 / 完成标准**：
-  - [ ] 集成测试：完整通过；缺片返回正确缺失列表；坏片（size/ETag/checksum 不一致）返回 `CHUNK_CORRUPTED` 与索引；确认未调用 Complete
-  - [ ] 对账网络异常时状态回退 ACTIVE、分片记录保留、返回可重试错误
+  - [x] 集成测试：完整通过；缺片返回正确缺失列表；坏片（size/ETag/checksum 不一致）返回 `CHUNK_CORRUPTED` 与索引；确认未调用 Complete
+  - [x] 对账网络异常时状态回退 ACTIVE、分片记录保留、返回可重试错误
+- **交付记录（2026-12-24）**：扩展 `oss-complete.service.ts`，新增 `oss-complete-integrity.spec.ts` 并适配分发测试；MERGING 阶段复用 3.4 对账（显式允许 MERGING），校验数量/编号连续 1..totalChunks/大小/ETag/MD5/总大小；缺片回退 ACTIVE+409 `UPLOAD_INCOMPLETE`+0 起始 missingChunks，坏片返回 422 `CHUNK_CORRUPTED`+missingChunks 且清除失效记录供补传；网络失败回退 ACTIVE 可重试，NoSuchUpload 410，session_changed 409；所有失败不调用 Complete；核对通过后进入 4.3 占位，0 字节安全。专项 9 用例（3 次稳定）、相关 4 套件 44 用例、server 81 套件 662 用例、lint、typecheck、format:check 通过。低风险备注：损坏记录清除后未补传直接重试可能被当正常分片写入（依赖 4.5 CRC64）；`VerifiedOssParts` 未带 ETag，4.3 需重新获取。交接见 `docs/handoffs/4.2-complete-integrity.md`。
 
 ### 4.3 `CompleteMultipartUpload` 执行与不确定结果处理
 - **依赖**：4.2、0.4

@@ -407,7 +407,7 @@ describe('POST /api/uploads/:sessionId/complete 状态机与存储类型分发',
     expect(stsFake.calls).toHaveLength(0);
   });
 
-  it('OSS ACTIVE：分发到 OSS 完成服务骨架，安全失败并回退 ACTIVE，不写库/不触盘/不访问 OSS', async () => {
+  it('OSS ACTIVE：分发到 OSS 完成服务，核对通过后由 4.3 占位失败并回退 ACTIVE，不写文件/不调用 Complete', async () => {
     const { userId, cookie } = await setupUser('dispatch_oss_active');
     const seeded = await seedOssSession(userId, {
       fileName: 'OSS 活跃.pdf',
@@ -415,6 +415,16 @@ describe('POST /api/uploads/:sessionId/complete 状态机与存储类型分发',
       chunkSize: 4,
     });
     await seedOssChunk(seeded.sessionId, 0, 4);
+    await seedOssChunk(seeded.sessionId, 1, 4);
+    ossFake.seedMultipartUpload({
+      objectKey: seeded.objectKey as string,
+      uploadId: seeded.uploadId as string,
+      parts: [0, 1].map((chunkIndex) => ({
+        partNumber: chunkIndex + 1,
+        size: 4,
+        etag: `"${md5(`dispatch-chunk-${seeded.sessionId}-${chunkIndex}`)}"`,
+      })),
+    });
 
     const res = await completeRequest(app, cookie, seeded.sessionId);
     expect(res.status).toBe(502);
@@ -441,12 +451,17 @@ describe('POST /api/uploads/:sessionId/complete 状态机与存储类型分发',
     expect(await prisma.file.count()).toBe(0);
     const chunks = await prisma.uploadChunk.findMany({
       where: { sessionId: seeded.sessionId },
+      orderBy: { chunkIndex: 'asc' },
     });
-    expect(chunks).toHaveLength(1);
+    expect(chunks).toHaveLength(2);
+    expect(chunks.map((chunk) => chunk.chunkIndex)).toEqual([0, 1]);
     expect(chunks[0]).toMatchObject({ chunkIndex: 0, chunkSize: 4 });
     expect(await storage.statChunk(seeded.sessionId, 0)).toBeNull();
     expect(await listTmp()).toEqual([]);
-    expect(ossFake.calls).toHaveLength(0);
+    expect(ossFake.calls.filter((call) => call.operation === 'listParts')).toHaveLength(1);
+    expect(
+      ossFake.calls.filter((call) => call.operation === 'completeMultipartUpload'),
+    ).toHaveLength(0);
     expect(stsFake.calls).toHaveLength(0);
 
     const logs = serializedLogs();
@@ -456,7 +471,7 @@ describe('POST /api/uploads/:sessionId/complete 状态机与存储类型分发',
     expect(logs).toContain('"storageType":"OSS"');
     expectNoCredentialLeaks(logs);
 
-    // 失败后状态已回退，可再次重试且不会卡在 MERGING
+    // 占位失败后状态已回退，可再次核对重试且不会卡在 MERGING
     const retry = await completeRequest(app, cookie, seeded.sessionId);
     expect(retry.status).toBe(502);
     expect(retry.body).toMatchObject({ code: 'OSS_COMPLETE_FAILED' });
@@ -465,8 +480,11 @@ describe('POST /api/uploads/:sessionId/complete 状态机与存储类型分发',
     });
     expect(retried.status).toBe('ACTIVE');
     expect(await prisma.file.count()).toBe(0);
-    expect(await prisma.uploadChunk.count({ where: { sessionId: seeded.sessionId } })).toBe(1);
-    expect(ossFake.calls).toHaveLength(0);
+    expect(await prisma.uploadChunk.count({ where: { sessionId: seeded.sessionId } })).toBe(2);
+    expect(ossFake.calls.filter((call) => call.operation === 'listParts')).toHaveLength(2);
+    expect(
+      ossFake.calls.filter((call) => call.operation === 'completeMultipartUpload'),
+    ).toHaveLength(0);
   });
 
   it('OSS COMPLETED：幂等返回对应文件记录（含 storageType=OSS）且不暴露内部字段、不访问 OSS', async () => {
