@@ -407,7 +407,7 @@ describe('POST /api/uploads/:sessionId/complete 状态机与存储类型分发',
     expect(stsFake.calls).toHaveLength(0);
   });
 
-  it('OSS ACTIVE：分发到 OSS 完成服务，核对通过后执行 Complete 并进入 4.5/4.6 占位，回退 ACTIVE 且不写文件', async () => {
+  it('OSS ACTIVE：分发到 OSS 完成服务，核对、合并、最终校验并落库，重复 complete 幂等', async () => {
     const { userId, cookie } = await setupUser('dispatch_oss_active');
     const seeded = await seedOssSession(userId, {
       fileName: 'OSS 活跃.pdf',
@@ -419,22 +419,24 @@ describe('POST /api/uploads/:sessionId/complete 状态机与存储类型分发',
     ossFake.seedMultipartUpload({
       objectKey: seeded.objectKey as string,
       uploadId: seeded.uploadId as string,
+      contentType: 'application/pdf',
       parts: [0, 1].map((chunkIndex) => ({
         partNumber: chunkIndex + 1,
         size: 4,
         etag: `"${md5(`dispatch-chunk-${seeded.sessionId}-${chunkIndex}`)}"`,
       })),
+      hashCrc64Ecma: '123456789',
     });
 
     const res = await completeRequest(app, cookie, seeded.sessionId);
-    expect(res.status).toBe(502);
-    expect(res.body).toMatchObject({
-      code: 'OSS_COMPLETE_FAILED',
-      message: 'OSS 合并已完成，最终校验与落库步骤尚未接入',
-    });
-    expect((res.body as { details?: Record<string, unknown> }).details).toMatchObject({
-      reason: 'oss_finalize_not_implemented',
+    expect(res.status).toBe(200);
+    const body = res.body as Record<string, unknown>;
+    expect(body).toMatchObject({
+      originalName: 'OSS 活跃.pdf',
+      mimeType: 'application/pdf',
+      size: 8,
       storageType: 'OSS',
+      uploaderUsername: 'dispatch_oss_active',
     });
     const serializedBody = JSON.stringify(res.body);
     expect(serializedBody).not.toContain(seeded.objectKey ?? '');
@@ -444,49 +446,40 @@ describe('POST /api/uploads/:sessionId/complete 状态机与存储类型分发',
     const session = await prisma.uploadSession.findUniqueOrThrow({
       where: { id: seeded.sessionId },
     });
-    expect(session.status).toBe('ACTIVE');
+    expect(session.status).toBe('COMPLETED');
     expect(session.ossUploadId).toBe(seeded.uploadId);
     expect(session.ossObjectKey).toBe(seeded.objectKey);
-    expect(session.completedFileId).toBeNull();
-    expect(await prisma.file.count()).toBe(0);
-    const chunks = await prisma.uploadChunk.findMany({
-      where: { sessionId: seeded.sessionId },
-      orderBy: { chunkIndex: 'asc' },
-    });
-    expect(chunks).toHaveLength(2);
-    expect(chunks.map((chunk) => chunk.chunkIndex)).toEqual([0, 1]);
-    expect(chunks[0]).toMatchObject({ chunkIndex: 0, chunkSize: 4 });
+    expect(session.completedFileId).not.toBeNull();
+    expect(await prisma.file.count()).toBe(1);
+    expect(await prisma.uploadChunk.count({ where: { sessionId: seeded.sessionId } })).toBe(0);
     expect(await storage.statChunk(seeded.sessionId, 0)).toBeNull();
     expect(await listTmp()).toEqual([]);
     expect(ossFake.calls.filter((call) => call.operation === 'listParts')).toHaveLength(1);
     expect(
       ossFake.calls.filter((call) => call.operation === 'completeMultipartUpload'),
     ).toHaveLength(1);
+    expect(ossFake.calls.filter((call) => call.operation === 'headObject')).toHaveLength(1);
     expect(ossFake.hasObject(seeded.objectKey as string)).toBe(true);
     expect(stsFake.calls).toHaveLength(0);
 
     const logs = serializedLogs();
-    expect(logs).toContain('上传完成失败');
+    expect(logs).toContain('上传完成');
+    expect(logs).toContain('"outcome":"success"');
     expect(logs).toContain(seeded.sessionId);
     expect(logs).toContain(seeded.objectKey ?? '');
     expect(logs).toContain('"storageType":"OSS"');
     expectNoCredentialLeaks(logs);
 
-    // 占位失败后状态已回退，可再次重试且不会卡在 MERGING；
-    // 对象已存在（ListParts NoSuchUpload + HeadObject 确认）时不再重复调用 Complete。
+    // 完成后重复 complete 幂等返回同一文件，不再访问 OSS 或重复合并。
     const retry = await completeRequest(app, cookie, seeded.sessionId);
-    expect(retry.status).toBe(502);
-    expect(retry.body).toMatchObject({
-      code: 'OSS_COMPLETE_FAILED',
-      details: { reason: 'oss_finalize_not_implemented', storageType: 'OSS' },
-    });
+    expect(retry.status).toBe(200);
+    expect((retry.body as { id: string }).id).toBe((body as { id: string }).id);
     const retried = await prisma.uploadSession.findUniqueOrThrow({
       where: { id: seeded.sessionId },
     });
-    expect(retried.status).toBe('ACTIVE');
-    expect(await prisma.file.count()).toBe(0);
-    expect(await prisma.uploadChunk.count({ where: { sessionId: seeded.sessionId } })).toBe(2);
-    expect(ossFake.calls.filter((call) => call.operation === 'listParts')).toHaveLength(2);
+    expect(retried.status).toBe('COMPLETED');
+    expect(await prisma.file.count()).toBe(1);
+    expect(ossFake.calls.filter((call) => call.operation === 'listParts')).toHaveLength(1);
     expect(ossFake.calls.filter((call) => call.operation === 'headObject')).toHaveLength(1);
     expect(
       ossFake.calls.filter((call) => call.operation === 'completeMultipartUpload'),

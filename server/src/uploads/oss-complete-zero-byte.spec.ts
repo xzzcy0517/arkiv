@@ -755,6 +755,62 @@ describe('POST /api/uploads/:sessionId/complete OSS 0 字节文件完成', () =>
     expect(stsFake.calls).toHaveLength(0);
   });
 
+  it('会话缺少 fileCrc64：严格策略返回 422 FILE_HASH_MISMATCH（reason=crc64_expected_missing），清理对象且不落库', async () => {
+    const { userId, cookie } = await setupUser('zero_crc_expected_missing');
+    const session = await seedZeroByteSession(userId, 'zero_crc_expected_missing', {
+      fileCrc64: null,
+    });
+
+    const res = await completeRequest(cookie, session.sessionId);
+    expect(res.status).toBe(422);
+    const body = res.body as ErrorBody;
+    expect(body).toMatchObject({
+      code: 'FILE_HASH_MISMATCH',
+      details: { reason: 'crc64_expected_missing' },
+    });
+    expectNoInternalLeak(body, session.objectKey);
+    expect(ossOperations()).toEqual(['putObject', 'headObject', 'deleteObject']);
+    expect(ossFake.hasObject(session.objectKey as string)).toBe(false);
+    await expectSessionActiveAndClean(session.sessionId);
+    expect(serializedLogs()).toContain('"outcome":"crc64_expected_missing"');
+    expect(stsFake.calls).toHaveLength(0);
+  });
+
+  it('OSS 未返回 x-oss-hash-crc64ecma：严格策略返回 422 FILE_HASH_MISMATCH（reason=crc64_actual_missing），清理对象且不落库', async () => {
+    const { userId, cookie } = await setupUser('zero_crc_actual_missing');
+    const session = await seedZeroByteSession(userId, 'zero_crc_actual_missing', {
+      fileCrc64: '0',
+    });
+    const originalPut = ossFake.putObject.bind(ossFake);
+    const putSpy = jest.spyOn(ossFake, 'putObject').mockImplementation(async (input) => {
+      const result = await originalPut(input);
+      return { ...result, hashCrc64Ecma: undefined };
+    });
+    const originalHead = ossFake.headObject.bind(ossFake);
+    const headSpy = jest.spyOn(ossFake, 'headObject').mockImplementation(async (input) => {
+      const result = await originalHead(input);
+      return result ? { ...result, hashCrc64Ecma: undefined } : result;
+    });
+    try {
+      const res = await completeRequest(cookie, session.sessionId);
+      expect(res.status).toBe(422);
+      const body = res.body as ErrorBody;
+      expect(body).toMatchObject({
+        code: 'FILE_HASH_MISMATCH',
+        details: { reason: 'crc64_actual_missing' },
+      });
+      expectNoInternalLeak(body, session.objectKey);
+      expect(ossOperations()).toEqual(['putObject', 'headObject', 'deleteObject']);
+      expect(ossFake.hasObject(session.objectKey as string)).toBe(false);
+      await expectSessionActiveAndClean(session.sessionId);
+      expect(serializedLogs()).toContain('"outcome":"crc64_actual_missing"');
+      expect(stsFake.calls).toHaveLength(0);
+    } finally {
+      putSpy.mockRestore();
+      headSpy.mockRestore();
+    }
+  });
+
   it('HeadObject Content-Type 与预期不一致：记录告警并继续，文件记录 MIME 以扩展名映射为准', async () => {
     const { userId, cookie } = await setupUser('zero_content_type_warn');
     const session = await seedZeroByteSession(userId, 'zero_content_type_warn', {

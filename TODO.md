@@ -512,13 +512,14 @@
 - **依赖**：4.3、4.4、3.2
 - **功能目标**：合并完成后校验 OSS 对象存在、大小、Content-Type 与整文件 CRC64-ECMA，校验失败不落库并清理异常对象。
 - **实现清单**：
-  - [ ] `HeadObject` 校验对象存在、`Content-Length == totalSize`、Content-Type 与预期（按扩展名 MIME 映射）一致；不一致时按规则修正或记录告警（以不破坏内容与预览为准）
-  - [ ] 整文件 CRC64-ECMA 校验：对比 OSS 返回的 `x-oss-hash-crc64ecma`（CompleteMultipartUpload 响应或 HeadObject）与会话 `file_crc64`（十进制字符串，统一无符号 64 位比较），不一致返回 `FILE_HASH_MISMATCH`
-  - [ ] 校验失败：不得写入文件记录；尽力删除已合并的异常对象；会话回退/标记失败供重试或清理，返回明确错误
-  - [ ] 保留客户端 SHA-256 作为 `file_hash`/指纹字段记录；不对 OSS 对象做服务端回读计算 SHA-256
+  - [x] `HeadObject` 校验对象存在、`Content-Length == totalSize`、Content-Type 与预期（按扩展名 MIME 映射）一致；不一致时按规则修正或记录告警（以不破坏内容与预览为准）
+  - [x] 整文件 CRC64-ECMA 校验：对比 OSS 返回的 `x-oss-hash-crc64ecma`（CompleteMultipartUpload 响应或 HeadObject）与会话 `file_crc64`（十进制字符串，统一无符号 64 位比较），不一致返回 `FILE_HASH_MISMATCH`
+  - [x] 校验失败：不得写入文件记录；尽力删除已合并的异常对象；会话回退/标记失败供重试或清理，返回明确错误
+  - [x] 保留客户端 SHA-256 作为 `file_hash`/指纹字段记录；不对 OSS 对象做服务端回读计算 SHA-256
 - **独立交付测试 / 完成标准**：
-  - [ ] 集成测试：大小/CRC64 一致通过；大小不一致、CRC64 不一致（`FILE_HASH_MISMATCH`）、对象缺失分别正确拒绝且无 `files` 记录、异常对象被清理
-  - [ ] 验证不产生服务端 `GetObject` 整文件读取调用；Content-Type 校验/记录正确
+  - [x] 集成测试：大小/CRC64 一致通过；大小不一致、CRC64 不一致（`FILE_HASH_MISMATCH`）、对象缺失分别正确拒绝且无 `files` 记录、异常对象被清理
+  - [x] 验证不产生服务端 `GetObject` 整文件读取调用；Content-Type 校验/记录正确
+- **交付记录（2026-12-24）**：新增 `uploads/oss-final-verification.ts` 与专项测试，扩展 `oss-complete.service.ts`；合并后 HeadObject 校验存在/大小/Content-Type（忽略参数与大小写，不一致告警并按扩展名映射落库）；CRC64 用 BigInt 无符号比较，缺失/不一致均 422 `FILE_HASH_MISMATCH`（reason 区分）；失败不写 files、尽力 DeleteObject、非 0 字节会话标 FAILED；HeadObject/落库瞬时失败保留对象回退 ACTIVE，重试不重复合并；保留客户端 SHA-256，无 GetObject/STS；通过后复用共享事务落库。新专项 38 用例（3 次稳定）、相关 5 套件 63 用例、server 85 套件 735 用例、lint、typecheck、format:check 通过。低风险备注：对象缺失 retryable=true 但会话已 FAILED 重试得 409；DeleteObject 失败仅告警暂无清理重试（阶段 8 可补）。交接见 `docs/handoffs/4.5-final-verification.md`。
 
 ### 4.6 完成落库事务与同名去重
 - **依赖**：4.5、3.3
