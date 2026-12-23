@@ -21,6 +21,7 @@ import { PublicConfigController } from './config/public-config.controller';
 import { OssModule } from './storage/oss/oss.module';
 import { StsModule } from './storage/oss/sts.module';
 import { PrismaModule } from './prisma/prisma.module';
+import { SettingsModule } from './settings/settings.module';
 import { StorageModule } from './storage/storage.module';
 import { TasksModule } from './tasks/tasks.module';
 import { UploadsModule } from './uploads/uploads.module';
@@ -47,6 +48,7 @@ const FRONTEND_MODULES = HAS_WEB_DIST
     FilesModule,
     LoggingModule,
     PrismaModule,
+    SettingsModule,
     StorageModule,
     OssModule,
     StsModule,

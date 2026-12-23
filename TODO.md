@@ -118,12 +118,13 @@
 - **依赖**：0.2
 - **功能目标**：持久化读写当前上传目标，未配置时默认 `LOCAL`，切换立即对之后新建上传会话生效。
 - **实现清单**：
-  - [ ] 实现 `SystemSettingsService`：读取 `storage.mode`（缺省/非法值按 `LOCAL` 处理并记录告警）、更新模式（写入 `value`、`updated_by`、`updated_at`）
-  - [ ] 模式值限定 `LOCAL|OSS`；不存储任何 OSS 密钥/凭证；切换不修改已有 `files` 记录与已有 `upload_sessions.storage_type`
-  - [ ] 确保每次新建上传会话读取最新模式（若使用缓存则切换时立即失效），无需重启服务
+  - [x] 实现 `SystemSettingsService`：读取 `storage.mode`（缺省/非法值按 `LOCAL` 处理并记录告警）、更新模式（写入 `value`、`updated_by`、`updated_at`）
+  - [x] 模式值限定 `LOCAL|OSS`；不存储任何 OSS 密钥/凭证；切换不修改已有 `files` 记录与已有 `upload_sessions.storage_type`
+  - [x] 确保每次新建上传会话读取最新模式（若使用缓存则切换时立即失效），无需重启服务
 - **独立交付测试 / 完成标准**：
-  - [ ] 集成测试：未配置返回 `LOCAL`；更新为 `OSS` 后读取为 `OSS`，重启新应用实例后保持；`updated_by`/`updated_at` 正确记录
-  - [ ] 测试直接写入非法值时的保守回退与日志提示；确认不写入任何密钥
+  - [x] 集成测试：未配置返回 `LOCAL`；更新为 `OSS` 后读取为 `OSS`，重启新应用实例后保持；`updated_by`/`updated_at` 正确记录
+  - [x] 测试直接写入非法值时的保守回退与日志提示；确认不写入任何密钥
+- **交付记录（2026-12-24）**：新增 `settings/system-settings.service.ts`、`settings.module.ts` 及测试并注册 `SettingsModule`；无缓存直读数据库，原子 upsert 更新，非法值保守回退且告警不含原始值。settings 2 套件 12 用例、server 55 套件 358 用例、lint、typecheck、format:check 通过。交接见 `docs/handoffs/1.1-system-settings-service.md`。
 
 ### 1.2 OSS 配置就绪检查与非敏感展示快照
 - **依赖**：0.1、1.1
