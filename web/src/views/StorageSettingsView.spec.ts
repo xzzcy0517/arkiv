@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { createPinia, setActivePinia } from 'pinia';
 import { flushPromises, mount } from '@vue/test-utils';
-import ElementPlus, { ElMessage } from 'element-plus';
+import ElementPlus, { ElMessage, ElMessageBox } from 'element-plus';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../api/http';
 import { useStorageStore } from '../stores/storage';
@@ -10,6 +10,7 @@ import type {
   OssConfigSnapshot,
   OssRequiredVariable,
   StorageConnectionTestResult,
+  StorageMode,
   StorageSettingsResponse,
 } from '../types';
 
@@ -52,6 +53,9 @@ const FULL_SNAPSHOT: OssConfigSnapshot = {
 
 const LOCAL_MODE_NOTE =
   '切换只影响之后新建的上传会话，已有文件与进行中上传不受影响，不会自动迁移或重新上传';
+
+/** 二次确认弹窗必须包含的固定影响说明文案。 */
+const SWITCH_CONFIRM_FRAGMENT = '切换只影响之后新建的上传；已有文件与进行中的上传不受影响';
 
 function makeSettings(overrides: Partial<StorageSettingsResponse> = {}): StorageSettingsResponse {
   return {
@@ -115,6 +119,24 @@ function mountView(pinia = createPinia()): ReturnType<typeof mount> {
       plugins: [pinia, ElementPlus],
     },
   });
+}
+
+/** 切换页面模式单选并等待视图更新。 */
+async function selectMode(wrapper: ReturnType<typeof mount>, mode: StorageMode): Promise<void> {
+  const radioGroup = wrapper.findComponent({ name: 'ElRadioGroup' });
+  radioGroup.vm.$emit('update:modelValue', mode);
+  await flushPromises();
+}
+
+/** 模拟二次确认弹窗结果：true 确认，false 取消/关闭。 */
+function mockConfirm(isConfirmed: boolean) {
+  const spy = vi.spyOn(ElMessageBox, 'confirm');
+  if (isConfirmed) {
+    spy.mockResolvedValueOnce('confirm' as never);
+  } else {
+    spy.mockRejectedValueOnce(new Error('cancel'));
+  }
+  return spy;
 }
 
 function assertNoSecretRendered(wrapper: ReturnType<typeof mount>): void {
@@ -482,14 +504,17 @@ describe('系统存储设置页面展示', () => {
     expect(wrapper.find('.access-key-status').text()).toBe('已配置');
   });
 
-  it('单选可切换选中项但不直接保存，页面提供测试按钮且不含保存按钮', async () => {
+  it('单选可切换选中项但不直接保存，仅模式变化时启用保存按钮', async () => {
     mocks.getStorageSettings.mockResolvedValueOnce(makeSettings());
     const wrapper = mountView();
     await flushPromises();
 
     const buttonTexts = wrapper.findAll('button').map((button) => button.text());
     expect(buttonTexts.some((text) => text.includes('测试 OSS 连接'))).toBe(true);
-    expect(buttonTexts.some((text) => text.includes('保存'))).toBe(false);
+    const saveButton = wrapper.find('.save-mode-button');
+    expect(saveButton.exists()).toBe(true);
+    expect(saveButton.text()).toBe('保存');
+    expect(saveButton.attributes('disabled')).toBeDefined();
 
     const radioGroup = wrapper.findComponent({ name: 'ElRadioGroup' });
     expect(radioGroup.props('modelValue')).toBe('LOCAL');
@@ -498,6 +523,7 @@ describe('系统存储设置页面展示', () => {
 
     expect(radioGroup.props('modelValue')).toBe('OSS');
     expect(wrapper.text()).toContain('当前生效：本地磁盘');
+    expect(saveButton.attributes('disabled')).toBeUndefined();
     expect(mocks.updateStorageSettings).not.toHaveBeenCalled();
     expect(mocks.testStorageConnection).not.toHaveBeenCalled();
     expect(mocks.getStorageTarget).not.toHaveBeenCalled();
@@ -771,5 +797,372 @@ describe('系统存储设置页面展示', () => {
     expect(remounted.find('.test-result-success').exists()).toBe(false);
     expect(remounted.find('.test-result-error').exists()).toBe(false);
     expect(remounted.find('.test-connection-button').classes()).not.toContain('is-loading');
+  });
+
+  it('未改变模式时保存按钮禁用，点击不弹窗也不请求接口', async () => {
+    const confirmSpy = vi.spyOn(ElMessageBox, 'confirm');
+    mocks.getStorageSettings.mockResolvedValueOnce(makeSettings());
+    const wrapper = mountView();
+    await flushPromises();
+
+    const saveButton = wrapper.find('.save-mode-button');
+    expect(saveButton.attributes('disabled')).toBeDefined();
+    await saveButton.trigger('click');
+    await flushPromises();
+
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(mocks.updateStorageSettings).not.toHaveBeenCalled();
+    expect(mocks.testStorageConnection).not.toHaveBeenCalled();
+    expect(wrapper.find('.save-error').exists()).toBe(false);
+    expect(messageCalls.success).toEqual([]);
+    expect(messageCalls.error).toEqual([]);
+  });
+
+  it('选择 OSS 点击保存弹出二次确认，取消后不请求接口且保持原状态', async () => {
+    mocks.getStorageSettings.mockResolvedValueOnce(makeSettings());
+    const wrapper = mountView();
+    await flushPromises();
+    const store = useStorageStore();
+    const settingsSnapshot: unknown = JSON.parse(JSON.stringify(store.settings));
+    await selectMode(wrapper, 'OSS');
+    const confirmSpy = mockConfirm(false);
+
+    const saveButton = wrapper.find('.save-mode-button');
+    expect(saveButton.attributes('disabled')).toBeUndefined();
+    await saveButton.trigger('click');
+    await flushPromises();
+
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    const [message, title, options] = confirmSpy.mock.calls[0] as unknown as [
+      string,
+      string,
+      Record<string, unknown>,
+    ];
+    expect(message).toContain(SWITCH_CONFIRM_FRAGMENT);
+    expect(message).toContain('本地磁盘');
+    expect(message).toContain('阿里云 OSS');
+    expect(message).toContain('校验失败时保持当前生效模式不变');
+    expect(title).toBe('确认切换存储模式');
+    expect(options).toMatchObject({
+      confirmButtonText: '确认切换',
+      cancelButtonText: '取消',
+      type: 'warning',
+    });
+
+    expect(mocks.updateStorageSettings).not.toHaveBeenCalled();
+    expect(mocks.testStorageConnection).not.toHaveBeenCalled();
+    expect(mocks.getStorageTarget).not.toHaveBeenCalled();
+    expect(store.settings).toEqual(settingsSnapshot);
+    expect(store.settingsSaving).toBe(false);
+    expect(store.target).toEqual({ mode: 'LOCAL' });
+    expect(store.targetMode).toBe('LOCAL');
+    expect(wrapper.findComponent({ name: 'ElRadioGroup' }).props('modelValue')).toBe('OSS');
+    expect(wrapper.text()).toContain('当前生效：本地磁盘');
+    expect(saveButton.classes()).not.toContain('is-loading');
+    expect(saveButton.attributes('disabled')).toBeUndefined();
+    expect(wrapper.find('.save-error').exists()).toBe(false);
+    expect(messageCalls.success).toEqual([]);
+    expect(messageCalls.error).toEqual([]);
+  });
+
+  it('确认切换 OSS 后调用更新接口，loading 防重复，成功后更新设置与上传目标并提示成功', async () => {
+    mocks.getStorageSettings.mockResolvedValueOnce(makeSettings());
+    const wrapper = mountView();
+    await flushPromises();
+    const store = useStorageStore();
+    await selectMode(wrapper, 'OSS');
+    const confirmSpy = mockConfirm(true);
+
+    const pending = deferred<StorageSettingsResponse>();
+    mocks.updateStorageSettings.mockReturnValueOnce(pending.promise);
+    const saveButton = wrapper.find('.save-mode-button');
+    await saveButton.trigger('click');
+    await flushPromises();
+
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    const confirmMessage = confirmSpy.mock.calls[0][0] as unknown as string;
+    expect(confirmMessage).toContain(SWITCH_CONFIRM_FRAGMENT);
+    expect(mocks.updateStorageSettings).toHaveBeenCalledTimes(1);
+    expect(mocks.updateStorageSettings).toHaveBeenCalledWith('OSS', { skipErrorToast: true });
+    expect(store.settingsSaving).toBe(true);
+    expect(saveButton.classes()).toContain('is-loading');
+    expect(saveButton.attributes('disabled')).toBeDefined();
+
+    // loading 期间重复点击不会再次弹窗或请求接口
+    await saveButton.trigger('click');
+    await flushPromises();
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(mocks.updateStorageSettings).toHaveBeenCalledTimes(1);
+
+    const updatedSettings = makeSettings({
+      mode: 'OSS',
+      ready: true,
+      updatedBy: { id: '2', username: 'root', displayName: '新管理员' },
+      updatedAt: '2026-12-24T04:30:00.000Z',
+    });
+    pending.resolve(updatedSettings);
+    await flushPromises();
+
+    expect(store.settingsSaving).toBe(false);
+    expect(store.settings).toEqual(updatedSettings);
+    expect(store.target).toEqual({ mode: 'OSS' });
+    expect(store.targetMode).toBe('OSS');
+    expect(saveButton.classes()).not.toContain('is-loading');
+    expect(saveButton.attributes('disabled')).toBeDefined();
+    expect(wrapper.findComponent({ name: 'ElRadioGroup' }).props('modelValue')).toBe('OSS');
+    expect(wrapper.text()).toContain('当前生效：阿里云 OSS');
+    expect(wrapper.find('.mode-meta').text()).toContain('新管理员（root）');
+    expect(wrapper.find('.save-error').exists()).toBe(false);
+    expect(wrapper.find('.oss-error-banner').exists()).toBe(false);
+    expect(messageCalls.success).toEqual(['存储模式已切换为「阿里云 OSS」']);
+    expect(messageCalls.error).toEqual([]);
+    expect(mocks.getStorageSettings).toHaveBeenCalledTimes(1);
+    expect(mocks.getStorageTarget).not.toHaveBeenCalled();
+  });
+
+  it('当前为 OSS 且配置缺失时仍可切回本地，前端不阻断且不调用测试连接接口', async () => {
+    const incompleteSettings = makeSettings({
+      mode: 'OSS',
+      ready: false,
+      oss: {
+        complete: false,
+        valid: false,
+        missingVariables: ['OSS_REGION'],
+        issues: [],
+        snapshot: { ...FULL_SNAPSHOT, region: null },
+      },
+    });
+    mocks.getStorageSettings.mockResolvedValueOnce(incompleteSettings);
+    const wrapper = mountView();
+    await flushPromises();
+    const store = useStorageStore();
+    expect(wrapper.find('.oss-error-banner').exists()).toBe(true);
+
+    await selectMode(wrapper, 'LOCAL');
+    const confirmSpy = mockConfirm(true);
+    const localSettings = makeSettings({
+      mode: 'LOCAL',
+      ready: true,
+      oss: incompleteSettings.oss,
+      updatedBy: { id: '1', username: 'admin', displayName: '超级管理员' },
+      updatedAt: '2026-12-24T05:00:00.000Z',
+    });
+    mocks.updateStorageSettings.mockResolvedValueOnce(localSettings);
+
+    const saveButton = wrapper.find('.save-mode-button');
+    expect(saveButton.attributes('disabled')).toBeUndefined();
+    await saveButton.trigger('click');
+    await flushPromises();
+
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    const confirmMessage = confirmSpy.mock.calls[0][0] as unknown as string;
+    expect(confirmMessage).toContain(SWITCH_CONFIRM_FRAGMENT);
+    expect(confirmMessage).toContain('阿里云 OSS');
+    expect(confirmMessage).toContain('本地磁盘');
+    expect(confirmMessage).toContain('无需校验 OSS 配置与连接');
+    expect(mocks.testStorageConnection).not.toHaveBeenCalled();
+    expect(mocks.updateStorageSettings).toHaveBeenCalledTimes(1);
+    expect(mocks.updateStorageSettings).toHaveBeenCalledWith('LOCAL', { skipErrorToast: true });
+
+    expect(store.settings).toEqual(localSettings);
+    expect(store.target).toEqual({ mode: 'LOCAL' });
+    expect(store.targetMode).toBe('LOCAL');
+    expect(wrapper.findComponent({ name: 'ElRadioGroup' }).props('modelValue')).toBe('LOCAL');
+    expect(wrapper.text()).toContain('当前生效：本地磁盘');
+    expect(wrapper.find('.oss-error-banner').exists()).toBe(false);
+    expect(wrapper.find('.save-error').exists()).toBe(false);
+    expect(messageCalls.success).toEqual(['存储模式已切换为「本地磁盘」']);
+    expect(messageCalls.error).toEqual([]);
+  });
+
+  it('保存 OSS 失败（配置缺失）时保持原生效模式，页面内展示脱敏错误且不重复 Toast', async () => {
+    mocks.getStorageSettings.mockResolvedValueOnce(makeSettings());
+    const wrapper = mountView();
+    await flushPromises();
+    const store = useStorageStore();
+    const settingsSnapshot: unknown = JSON.parse(JSON.stringify(store.settings));
+    await selectMode(wrapper, 'OSS');
+    mockConfirm(true);
+    mocks.updateStorageSettings.mockRejectedValueOnce(
+      new ApiError(
+        'STORAGE_NOT_CONFIGURED',
+        'OSS 存储配置不完整或无效，请检查服务器环境变量配置',
+        503,
+        {
+          step: 'config',
+          missingVariables: ['OSS_REGION', 'OSS_ACCESS_KEY_SECRET'],
+          issues: [{ variable: 'OSS_CUSTOM_DOMAIN', rule: '必须为 HTTPS 地址且不带结尾 /' }],
+          accessKeyId: SECRET_ACCESS_KEY_ID,
+          accessKeySecret: SECRET_ACCESS_KEY_SECRET,
+          securityToken: SECRET_SECURITY_TOKEN,
+          signedUrl: `https://oss.iwujiang.cc/dev/x?Signature=${SECRET_SIGNED_URL}`,
+        },
+      ),
+    );
+
+    const saveButton = wrapper.find('.save-mode-button');
+    await saveButton.trigger('click');
+    await flushPromises();
+
+    expect(mocks.updateStorageSettings).toHaveBeenCalledTimes(1);
+    const errorAlert = wrapper.find('.save-error');
+    expect(errorAlert.exists()).toBe(true);
+    expect(errorAlert.text()).toContain('保存存储模式失败，当前生效模式保持不变');
+    expect(errorAlert.text()).toContain('OSS 存储配置不完整或无效，请检查服务器环境变量配置');
+    expect(errorAlert.find('.test-result-code').text()).toContain('STORAGE_NOT_CONFIGURED');
+    expect(errorAlert.find('.test-result-step').text()).toContain('配置校验');
+    expect(errorAlert.find('.test-result-missing').text()).toContain('OSS_REGION');
+    expect(errorAlert.find('.test-result-missing').text()).toContain('OSS_ACCESS_KEY_SECRET');
+    expect(errorAlert.find('.test-result-issues').text()).toContain('OSS_CUSTOM_DOMAIN');
+    expect(errorAlert.find('.test-result-issues').text()).toContain(
+      '必须为 HTTPS 地址且不带结尾 /',
+    );
+
+    expect(store.settingsSaving).toBe(false);
+    expect(saveButton.classes()).not.toContain('is-loading');
+    expect(saveButton.attributes('disabled')).toBeUndefined();
+    expect(store.settings).toEqual(settingsSnapshot);
+    expect(store.target).toEqual({ mode: 'LOCAL' });
+    expect(store.targetMode).toBe('LOCAL');
+    expect(wrapper.findComponent({ name: 'ElRadioGroup' }).props('modelValue')).toBe('OSS');
+    expect(wrapper.text()).toContain('当前生效：本地磁盘');
+    // 失败走页面内展示，跳过全局 Toast，避免重复提示
+    expect(messageCalls.success).toEqual([]);
+    expect(messageCalls.error).toEqual([]);
+
+    const html = wrapper.html();
+    for (const marker of [
+      SECRET_ACCESS_KEY_ID,
+      SECRET_ACCESS_KEY_SECRET,
+      SECRET_SECURITY_TOKEN,
+      SECRET_SIGNED_URL,
+      'OSSAccessKeyId',
+      'Signature=',
+    ]) {
+      expect(html).not.toContain(marker);
+    }
+
+    // 改选回与生效值一致的模式后清除旧错误并禁用保存
+    await selectMode(wrapper, 'LOCAL');
+    expect(wrapper.find('.save-error').exists()).toBe(false);
+    expect(saveButton.attributes('disabled')).toBeDefined();
+    expect(mocks.updateStorageSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('保存 OSS 失败（STS 失败）展示步骤与 RequestId，重试确认后成功切换并清除错误', async () => {
+    mocks.getStorageSettings.mockResolvedValueOnce(makeSettings());
+    const wrapper = mountView();
+    await flushPromises();
+    const store = useStorageStore();
+    await selectMode(wrapper, 'OSS');
+    const confirmSpy = vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never);
+
+    const rawMessage =
+      '获取 OSS 临时凭证失败，请稍后重试（RequestId：sts-req-save-001；' +
+      `AccessKeyId=${SECRET_ACCESS_KEY_ID}；AccessKeySecret=${SECRET_ACCESS_KEY_SECRET}；` +
+      `SecurityToken=${SECRET_SECURITY_TOKEN}）`;
+    mocks.updateStorageSettings.mockRejectedValueOnce(
+      new ApiError('OSS_STS_FAILED', rawMessage, 502, {
+        step: 'sts',
+        ossCode: 'InvalidAccessKeyId',
+        requestId: 'sts-req-save-001',
+        accessKeyId: SECRET_ACCESS_KEY_ID,
+        accessKeySecret: SECRET_ACCESS_KEY_SECRET,
+        securityToken: SECRET_SECURITY_TOKEN,
+      }),
+    );
+
+    const saveButton = wrapper.find('.save-mode-button');
+    await saveButton.trigger('click');
+    await flushPromises();
+
+    const errorAlert = wrapper.find('.save-error');
+    expect(errorAlert.exists()).toBe(true);
+    expect(errorAlert.text()).toContain('获取 OSS 临时凭证失败，请稍后重试');
+    expect(errorAlert.find('.test-result-code').text()).toContain('OSS_STS_FAILED');
+    expect(errorAlert.find('.test-result-step').text()).toContain('STS 临时凭证');
+    expect(errorAlert.find('.test-result-oss-code').text()).toContain('InvalidAccessKeyId');
+    expect(errorAlert.find('.test-result-request-id').text()).toContain('sts-req-save-001');
+    const failureHtml = wrapper.html();
+    for (const marker of [SECRET_ACCESS_KEY_ID, SECRET_ACCESS_KEY_SECRET, SECRET_SECURITY_TOKEN]) {
+      expect(failureHtml).not.toContain(marker);
+    }
+    expect(messageCalls.error).toEqual([]);
+    expect(store.settings).toEqual(makeSettings());
+    expect(store.targetMode).toBe('LOCAL');
+    expect(wrapper.text()).toContain('当前生效：本地磁盘');
+    expect(wrapper.findComponent({ name: 'ElRadioGroup' }).props('modelValue')).toBe('OSS');
+
+    // 失败后再次保存：重新二次确认并重试成功，清除错误提示
+    const updatedSettings = makeSettings({ mode: 'OSS', ready: true });
+    mocks.updateStorageSettings.mockResolvedValueOnce(updatedSettings);
+    await saveButton.trigger('click');
+    await flushPromises();
+
+    expect(confirmSpy).toHaveBeenCalledTimes(2);
+    expect(mocks.updateStorageSettings).toHaveBeenCalledTimes(2);
+    expect(wrapper.find('.save-error').exists()).toBe(false);
+    expect(wrapper.text()).toContain('当前生效：阿里云 OSS');
+    expect(store.settings).toEqual(updatedSettings);
+    expect(store.target).toEqual({ mode: 'OSS' });
+    expect(store.targetMode).toBe('OSS');
+    expect(messageCalls.success).toEqual(['存储模式已切换为「阿里云 OSS」']);
+    expect(messageCalls.error).toEqual([]);
+  });
+
+  it('保存失败且无法解析接口原因时展示兜底中文错误并保留原模式', async () => {
+    mocks.getStorageSettings.mockResolvedValueOnce(makeSettings());
+    const wrapper = mountView();
+    await flushPromises();
+    const store = useStorageStore();
+    await selectMode(wrapper, 'OSS');
+    mockConfirm(true);
+    mocks.updateStorageSettings.mockRejectedValueOnce(undefined);
+
+    const saveButton = wrapper.find('.save-mode-button');
+    await saveButton.trigger('click');
+    await flushPromises();
+
+    const errorAlert = wrapper.find('.save-error');
+    expect(errorAlert.exists()).toBe(true);
+    expect(errorAlert.text()).toContain('保存存储模式失败，请稍后重试');
+    expect(errorAlert.find('.test-result-code').exists()).toBe(false);
+    expect(store.settings).toEqual(makeSettings());
+    expect(store.settingsSaving).toBe(false);
+    expect(store.targetMode).toBe('LOCAL');
+    expect(wrapper.text()).toContain('当前生效：本地磁盘');
+    expect(wrapper.findComponent({ name: 'ElRadioGroup' }).props('modelValue')).toBe('OSS');
+    expect(messageCalls.success).toEqual([]);
+    expect(messageCalls.error).toEqual([]);
+  });
+
+  it('成功切换后重新进入页面（刷新）以服务端返回的设置与目标为准', async () => {
+    const pinia = createPinia();
+    mocks.getStorageSettings.mockResolvedValueOnce(makeSettings());
+    const wrapper = mountView(pinia);
+    await flushPromises();
+    await selectMode(wrapper, 'OSS');
+    mockConfirm(true);
+    const ossSettings = makeSettings({ mode: 'OSS', ready: true });
+    mocks.updateStorageSettings.mockResolvedValueOnce(ossSettings);
+    await wrapper.find('.save-mode-button').trigger('click');
+    await flushPromises();
+    expect(useStorageStore().targetMode).toBe('OSS');
+    wrapper.unmount();
+
+    // 模拟刷新：新 Pinia 实例仅依据服务端 GET 响应恢复状态
+    const refreshedPinia = createPinia();
+    mocks.getStorageSettings.mockResolvedValueOnce(ossSettings);
+    const refreshed = mountView(refreshedPinia);
+    await flushPromises();
+
+    expect(mocks.getStorageSettings).toHaveBeenCalledTimes(2);
+    expect(refreshed.findComponent({ name: 'ElRadioGroup' }).props('modelValue')).toBe('OSS');
+    expect(refreshed.text()).toContain('当前生效：阿里云 OSS');
+    expect(refreshed.find('.save-mode-button').attributes('disabled')).toBeDefined();
+    const refreshedStore = useStorageStore();
+    expect(refreshedStore.settings).toEqual(ossSettings);
+    expect(refreshedStore.target).toEqual({ mode: 'OSS' });
+    expect(refreshedStore.targetMode).toBe('OSS');
   });
 });

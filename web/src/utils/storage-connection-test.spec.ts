@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '../api/http';
 import {
+  DEFAULT_STORAGE_SAVE_ERROR_MESSAGE,
   DEFAULT_STORAGE_TEST_ERROR_MESSAGE,
   DEFAULT_STORAGE_TEST_SUCCESS_MESSAGE,
   parseStorageConnectionTestError,
@@ -195,6 +196,31 @@ describe('测试 OSS 连接失败原因解析与脱敏', () => {
     const truncated = parseStorageConnectionTestError({ message: longMessage });
     expect(truncated.message.length).toBe(500);
     expect(truncated.message.endsWith('…')).toBe(true);
+  });
+
+  it('支持保存存储模式失败场景的自定义兜底文案，默认兜底保持测试连接文案', () => {
+    expect(parseStorageConnectionTestError(undefined, DEFAULT_STORAGE_SAVE_ERROR_MESSAGE)).toEqual({
+      message: DEFAULT_STORAGE_SAVE_ERROR_MESSAGE,
+    });
+    expect(
+      parseStorageConnectionTestError({ message: '   ' }, DEFAULT_STORAGE_SAVE_ERROR_MESSAGE),
+    ).toEqual({ message: DEFAULT_STORAGE_SAVE_ERROR_MESSAGE });
+    expect(
+      parseStorageConnectionTestError(new Error('网络异常，请检查网络连接后重试'), '兜底'),
+    ).toEqual({ message: '网络异常，请检查网络连接后重试' });
+    expect(
+      parseStorageConnectionTestError(
+        new ApiError(
+          'STORAGE_NOT_CONFIGURED',
+          'OSS 存储配置不完整或无效，请检查服务器环境变量配置',
+          503,
+        ),
+        DEFAULT_STORAGE_SAVE_ERROR_MESSAGE,
+      ),
+    ).toEqual({
+      code: 'STORAGE_NOT_CONFIGURED',
+      message: 'OSS 存储配置不完整或无效，请检查服务器环境变量配置',
+    });
   });
 
   it('配置问题规则中的敏感值同样被脱敏并限制长度', () => {

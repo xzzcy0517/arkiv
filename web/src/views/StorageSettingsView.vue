@@ -4,11 +4,14 @@ import { ElMessage } from 'element-plus';
 import { getErrorMessage } from '../api/http';
 import { useStorageStore } from '../stores/storage';
 import type { OssConfigIssue, StorageConnectionTestStep, StorageMode } from '../types';
+import { confirmAction } from '../utils/confirm';
 import { formatDateTime } from '../utils/date';
 import {
+  DEFAULT_STORAGE_SAVE_ERROR_MESSAGE,
   DEFAULT_STORAGE_TEST_SUCCESS_MESSAGE,
   parseStorageConnectionTestError,
   sanitizeStorageConnectionTestMessage,
+  type StorageConnectionTestErrorInfo,
 } from '../utils/storage-connection-test';
 
 const storageStore = useStorageStore();
@@ -26,6 +29,10 @@ const TEST_STEP_LABELS: Record<StorageConnectionTestStep, string> = {
   delete: '删除探针对象',
 };
 
+/** 切换存储模式二次确认的固定影响说明（与需求文案保持一致）。 */
+const STORAGE_SWITCH_IMPACT_TEXT = '切换只影响之后新建的上传；已有文件与进行中的上传不受影响';
+const STORAGE_SWITCH_CONFIRM_TITLE = '确认切换存储模式';
+
 interface ConnectionTestDisplayResult {
   type: 'success' | 'error';
   message: string;
@@ -38,10 +45,14 @@ interface ConnectionTestDisplayResult {
 }
 
 const loadError = ref('');
-/** 页面单选中选中的模式，初始与当前生效模式同步（保存切换交互由后续任务接入）。 */
+/** 页面单选中选中的模式，初始与当前生效模式同步。 */
 const selectedMode = ref<StorageMode>('LOCAL');
 /** 测试连接结果仅保存在组件本地状态：不写入 store，切换页面/刷新后不保留。 */
 const testResult = ref<ConnectionTestDisplayResult | null>(null);
+/** 保存模式失败的展示信息（页面内展示，复用测试连接的安全错误解析/脱敏）。 */
+const saveError = ref<StorageConnectionTestErrorInfo | null>(null);
+/** 保存流程本地忙碌状态：覆盖二次确认弹窗与保存请求，防止重复弹窗/重复提交。 */
+const saveBusy = ref(false);
 const testingConnection = computed(() => storageStore.settingsTesting);
 
 const settings = computed(() => storageStore.settings);
@@ -49,6 +60,11 @@ const loading = computed(
   () => storageStore.settingsLoading || (!storageStore.settings && loadError.value === ''),
 );
 const loadFailed = computed(() => !loading.value && loadError.value !== '');
+const saving = computed(() => saveBusy.value || storageStore.settingsSaving);
+/** 单选值是否与当前生效模式不同；未变化时保存按钮禁用，不弹窗也不请求接口。 */
+const modeChanged = computed(
+  () => settings.value !== null && selectedMode.value !== settings.value.mode,
+);
 
 watch(
   () => storageStore.settings?.mode,
@@ -59,6 +75,11 @@ watch(
   },
   { immediate: true },
 );
+
+// 用户重新选择模式时清除上一次保存失败提示，避免错误与当前选择不一致
+watch(selectedMode, () => {
+  saveError.value = null;
+});
 
 const ossConfigState = computed<{
   type: 'success' | 'warning' | 'danger' | 'info';
@@ -162,6 +183,59 @@ async function handleTestConnection(): Promise<void> {
   }
 }
 
+/** 构造切换存储模式的二次确认文案，始终包含切换影响范围说明。 */
+function buildSwitchConfirmMessage(from: StorageMode, to: StorageMode): string {
+  const base = `确定将当前上传目标从「${MODE_LABELS[from]}」切换为「${MODE_LABELS[to]}」吗？\n${STORAGE_SWITCH_IMPACT_TEXT}。`;
+  if (to === 'OSS') {
+    return `${base}\n确认后服务端将校验 OSS 配置与连接（STS 临时凭证与 Bucket 读写删检查）；校验失败时保持当前生效模式不变。`;
+  }
+  return `${base}\n切回本地磁盘无需校验 OSS 配置与连接，确认后立即生效。`;
+}
+
+function confirmStorageModeSwitch(from: StorageMode, to: StorageMode): Promise<boolean> {
+  return confirmAction(buildSwitchConfirmMessage(from, to), {
+    title: STORAGE_SWITCH_CONFIRM_TITLE,
+    confirmButtonText: '确认切换',
+    cancelButtonText: '取消',
+    type: 'warning',
+  });
+}
+
+/**
+ * 保存存储模式切换：
+ * - 仅当单选值与当前生效模式不同才进入保存流程，否则不弹窗也不请求接口；
+ * - 先二次确认，取消不请求接口；确认后调用 PUT /api/settings/storage；
+ * - 保存中按钮 loading/禁用，防止重复弹窗与重复请求；
+ * - 成功后由 store 更新设置与当前上传目标（并同步最后更新人/时间），提示成功；
+ * - 失败保持原生效模式不变，在页面内展示脱敏后的中文错误（跳过全局 Toast，避免重复提示）；
+ * - 切回 LOCAL 不做任何前端前置校验，直接交由服务端处理（服务端始终允许切回本地）。
+ */
+async function handleSaveMode(): Promise<void> {
+  const current = settings.value;
+  if (!current || saving.value) {
+    return;
+  }
+  const targetMode = selectedMode.value;
+  if (targetMode === current.mode) {
+    return;
+  }
+  saveBusy.value = true;
+  try {
+    const confirmed = await confirmStorageModeSwitch(current.mode, targetMode);
+    if (!confirmed) {
+      return;
+    }
+    saveError.value = null;
+    const updated = await storageStore.updateStorageSettings(targetMode);
+    selectedMode.value = updated.mode;
+    ElMessage.success(`存储模式已切换为「${MODE_LABELS[updated.mode]}」`);
+  } catch (error) {
+    saveError.value = parseStorageConnectionTestError(error, DEFAULT_STORAGE_SAVE_ERROR_MESSAGE);
+  } finally {
+    saveBusy.value = false;
+  }
+}
+
 onMounted(() => {
   void loadSettings();
 });
@@ -243,7 +317,79 @@ onMounted(() => {
           </p>
 
           <div class="mode-meta">最后更新：{{ lastUpdatedText }}</div>
+
+          <div class="mode-actions">
+            <el-button
+              type="primary"
+              class="save-mode-button"
+              :loading="saving"
+              :disabled="saving || !modeChanged"
+              @click="handleSaveMode"
+            >
+              保存
+            </el-button>
+            <span class="mode-save-hint">
+              {{
+                modeChanged
+                  ? `保存前需二次确认，确认后将切换为「${MODE_LABELS[selectedMode]}」`
+                  : '当前已选中生效的存储模式'
+              }}
+            </span>
+          </div>
         </div>
+
+        <el-alert
+          v-if="saveError"
+          class="test-result save-result save-error"
+          type="error"
+          show-icon
+          :closable="false"
+          title="保存存储模式失败，当前生效模式保持不变"
+        >
+          <div class="test-result-content">
+            <p class="test-result-message">{{ saveError.message }}</p>
+            <div
+              v-if="saveError.code || saveError.step || saveError.ossCode || saveError.requestId"
+              class="test-result-meta"
+            >
+              <span v-if="saveError.code" class="test-result-meta-item test-result-code">
+                <span class="meta-label">错误码：</span>
+                <code class="meta-value">{{ saveError.code }}</code>
+              </span>
+              <span v-if="saveError.step" class="test-result-meta-item test-result-step">
+                <span class="meta-label">失败步骤：</span>
+                <span class="meta-value">{{ getStepLabel(saveError.step) }}</span>
+              </span>
+              <span v-if="saveError.ossCode" class="test-result-meta-item test-result-oss-code">
+                <span class="meta-label">OSS 错误码：</span>
+                <code class="meta-value">{{ saveError.ossCode }}</code>
+              </span>
+              <span v-if="saveError.requestId" class="test-result-meta-item test-result-request-id">
+                <span class="meta-label">RequestId：</span>
+                <code class="meta-value">{{ saveError.requestId }}</code>
+              </span>
+            </div>
+            <p
+              v-if="saveError.missingVariables?.length"
+              class="test-result-line test-result-missing"
+            >
+              <span class="test-result-label">缺失的必填变量：</span>
+              <span>{{ saveError.missingVariables.join('、') }}</span>
+            </p>
+            <div v-if="saveError.issues?.length" class="test-result-line test-result-issues">
+              <span class="test-result-label">配置问题：</span>
+              <span class="test-result-issues-list">
+                <span
+                  v-for="issue in saveError.issues"
+                  :key="`${issue.variable}:${issue.rule}`"
+                  class="test-result-issue"
+                >
+                  {{ issue.variable }}（{{ issue.rule }}）
+                </span>
+              </span>
+            </div>
+          </div>
+        </el-alert>
       </el-card>
 
       <el-card shadow="never" class="settings-card oss-config-card">
@@ -604,6 +750,18 @@ onMounted(() => {
 }
 
 .mode-meta {
+  color: #909399;
+  font-size: 13px;
+}
+
+.mode-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.mode-save-hint {
   color: #909399;
   font-size: 13px;
 }

@@ -6,6 +6,9 @@ export const DEFAULT_STORAGE_TEST_SUCCESS_MESSAGE = 'OSS 连接测试成功';
 /** OSS 连接测试失败且无法获取接口原因时的兜底文案。 */
 export const DEFAULT_STORAGE_TEST_ERROR_MESSAGE = 'OSS 连接测试失败，请稍后重试';
 
+/** 保存存储模式失败且无法获取接口原因时的兜底文案。 */
+export const DEFAULT_STORAGE_SAVE_ERROR_MESSAGE = '保存存储模式失败，请稍后重试';
+
 /** 失败展示信息：仅包含经白名单校验与脱敏的安全字段，绝不包含任何密钥或签名。 */
 export interface StorageConnectionTestErrorInfo {
   message: string;
@@ -209,18 +212,18 @@ function parseDetails(raw: unknown): ParsedErrorDetails {
 }
 
 /**
- * 解析测试连接失败原因（兼容 ApiError 与 `{ code, message, details }` 结构）。
+ * 解析存储测试连接 / 保存存储模式失败原因（兼容 ApiError 与 `{ code, message, details }` 结构）。
  * 仅提取白名单安全字段并对文案做兜底脱敏，未知字段一律丢弃。
+ * 保存失败与测试连接失败共用同一套错误体与探针步骤，可按场景传入不同的兜底文案。
  */
-export function parseStorageConnectionTestError(error: unknown): StorageConnectionTestErrorInfo {
+export function parseStorageConnectionTestError(
+  error: unknown,
+  fallbackMessage = DEFAULT_STORAGE_TEST_ERROR_MESSAGE,
+): StorageConnectionTestErrorInfo {
   if (!isRecord(error)) {
-    return { message: DEFAULT_STORAGE_TEST_ERROR_MESSAGE };
+    return { message: fallbackMessage };
   }
-  const message = normalizeDisplayText(
-    error.message,
-    DEFAULT_STORAGE_TEST_ERROR_MESSAGE,
-    MAX_MESSAGE_LENGTH,
-  );
+  const message = normalizeDisplayText(error.message, fallbackMessage, MAX_MESSAGE_LENGTH);
   const code = sanitizeIdentifier(error.code, UNIFIED_CODE_PATTERN);
   const details = parseDetails(error.details);
   return {
