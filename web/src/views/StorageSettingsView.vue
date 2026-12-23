@@ -1,9 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
+import { ElMessage } from 'element-plus';
 import { getErrorMessage } from '../api/http';
 import { useStorageStore } from '../stores/storage';
-import type { OssConfigIssue, StorageMode } from '../types';
+import type { OssConfigIssue, StorageConnectionTestStep, StorageMode } from '../types';
 import { formatDateTime } from '../utils/date';
+import {
+  DEFAULT_STORAGE_TEST_SUCCESS_MESSAGE,
+  parseStorageConnectionTestError,
+  sanitizeStorageConnectionTestMessage,
+} from '../utils/storage-connection-test';
 
 const storageStore = useStorageStore();
 
@@ -12,9 +18,31 @@ const MODE_LABELS: Record<StorageMode, string> = {
   OSS: '阿里云 OSS',
 };
 
+const TEST_STEP_LABELS: Record<StorageConnectionTestStep, string> = {
+  config: '配置校验',
+  sts: 'STS 临时凭证',
+  write: '写入探针对象',
+  read: '读取探针对象',
+  delete: '删除探针对象',
+};
+
+interface ConnectionTestDisplayResult {
+  type: 'success' | 'error';
+  message: string;
+  code?: string;
+  step?: StorageConnectionTestStep;
+  ossCode?: string;
+  requestId?: string;
+  missingVariables?: string[];
+  issues?: Array<{ variable: string; rule: string }>;
+}
+
 const loadError = ref('');
 /** 页面单选中选中的模式，初始与当前生效模式同步（保存切换交互由后续任务接入）。 */
 const selectedMode = ref<StorageMode>('LOCAL');
+/** 测试连接结果仅保存在组件本地状态：不写入 store，切换页面/刷新后不保留。 */
+const testResult = ref<ConnectionTestDisplayResult | null>(null);
+const testingConnection = computed(() => storageStore.settingsTesting);
 
 const settings = computed(() => storageStore.settings);
 const loading = computed(
@@ -103,6 +131,34 @@ async function loadSettings(): Promise<void> {
     await storageStore.loadSettings();
   } catch (error) {
     loadError.value = getErrorMessage(error, '加载存储设置失败，请稍后重试');
+  }
+}
+
+function getStepLabel(step: StorageConnectionTestStep | undefined): string {
+  return step ? TEST_STEP_LABELS[step] : '';
+}
+
+/**
+ * 测试 OSS 连接：
+ * - loading 期间忽略重复点击；
+ * - 仅调用测试接口并更新组件本地结果，不修改当前设置、模式单选或上传目标状态；
+ * - 失败原因来自接口返回的统一错误体（已跳过全局 Toast，避免重复提示）。
+ */
+async function handleTestConnection(): Promise<void> {
+  if (testingConnection.value) {
+    return;
+  }
+  testResult.value = null;
+  try {
+    const result = await storageStore.testStorageConnection();
+    const message = sanitizeStorageConnectionTestMessage(
+      result?.message,
+      DEFAULT_STORAGE_TEST_SUCCESS_MESSAGE,
+    );
+    testResult.value = { type: 'success', message };
+    ElMessage.success(message);
+  } catch (error) {
+    testResult.value = { type: 'error', ...parseStorageConnectionTestError(error) };
   }
 }
 
@@ -324,6 +380,113 @@ onMounted(() => {
           </el-descriptions-item>
         </el-descriptions>
       </el-card>
+
+      <el-card shadow="never" class="settings-card test-connection-card">
+        <template #header>
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">测试 OSS 连接</h3>
+              <p class="card-desc">
+                服务端将校验 OSS 配置、获取短期 STS
+                临时凭证，并在上传前缀下创建随机测试对象完成写入、读取与删除检查。
+              </p>
+            </div>
+          </div>
+        </template>
+
+        <div class="test-connection-body">
+          <div class="test-connection-info">
+            <p class="test-connection-note">
+              测试只使用随机探针对象并会自动清理，不会创建或修改用户文件与上传会话，也不会改变当前存储模式与生效设置。
+            </p>
+            <p class="test-connection-note">测试结果仅在当前页面展示，切换页面或刷新后不保留。</p>
+          </div>
+          <div class="test-connection-actions">
+            <el-button
+              type="primary"
+              plain
+              class="test-connection-button"
+              :loading="testingConnection"
+              :disabled="testingConnection"
+              @click="handleTestConnection"
+            >
+              测试 OSS 连接
+            </el-button>
+          </div>
+        </div>
+
+        <el-alert
+          v-if="testResult && testResult.type === 'success'"
+          class="test-result test-result-success"
+          type="success"
+          show-icon
+          :closable="false"
+          :title="testResult.message"
+        >
+          <p class="test-result-note">
+            已通过配置校验、STS 临时凭证与 Bucket
+            读写删探针检查，测试对象已清理；当前存储模式与生效设置未被修改。
+          </p>
+        </el-alert>
+
+        <el-alert
+          v-else-if="testResult"
+          class="test-result test-result-error"
+          type="error"
+          show-icon
+          :closable="false"
+          title="OSS 连接测试失败"
+        >
+          <div class="test-result-content">
+            <p class="test-result-message">{{ testResult.message }}</p>
+            <div
+              v-if="
+                testResult.code || testResult.step || testResult.ossCode || testResult.requestId
+              "
+              class="test-result-meta"
+            >
+              <span v-if="testResult.code" class="test-result-meta-item test-result-code">
+                <span class="meta-label">错误码：</span>
+                <code class="meta-value">{{ testResult.code }}</code>
+              </span>
+              <span v-if="testResult.step" class="test-result-meta-item test-result-step">
+                <span class="meta-label">失败步骤：</span>
+                <span class="meta-value">{{ getStepLabel(testResult.step) }}</span>
+              </span>
+              <span v-if="testResult.ossCode" class="test-result-meta-item test-result-oss-code">
+                <span class="meta-label">OSS 错误码：</span>
+                <code class="meta-value">{{ testResult.ossCode }}</code>
+              </span>
+              <span
+                v-if="testResult.requestId"
+                class="test-result-meta-item test-result-request-id"
+              >
+                <span class="meta-label">RequestId：</span>
+                <code class="meta-value">{{ testResult.requestId }}</code>
+              </span>
+            </div>
+            <p
+              v-if="testResult.missingVariables?.length"
+              class="test-result-line test-result-missing"
+            >
+              <span class="test-result-label">缺失的必填变量：</span>
+              <span>{{ testResult.missingVariables.join('、') }}</span>
+            </p>
+            <div v-if="testResult.issues?.length" class="test-result-line test-result-issues">
+              <span class="test-result-label">配置问题：</span>
+              <span class="test-result-issues-list">
+                <span
+                  v-for="issue in testResult.issues"
+                  :key="`${issue.variable}:${issue.rule}`"
+                  class="test-result-issue"
+                >
+                  {{ issue.variable }}（{{ issue.rule }}）
+                </span>
+              </span>
+            </div>
+          </div>
+        </el-alert>
+      </el-card>
     </template>
   </div>
 </template>
@@ -507,5 +670,90 @@ onMounted(() => {
 .issue-rule {
   color: #606266;
   font-size: 13px;
+}
+
+.test-connection-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.test-connection-info {
+  flex: 1;
+  min-width: 260px;
+}
+
+.test-connection-note {
+  margin: 0;
+  color: #606266;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.test-connection-note + .test-connection-note {
+  margin-top: 4px;
+}
+
+.test-connection-actions {
+  flex-shrink: 0;
+}
+
+.test-result {
+  margin-top: 16px;
+  border-radius: 6px;
+}
+
+.test-result-content {
+  line-height: 1.7;
+}
+
+.test-result-message {
+  margin: 0;
+  word-break: break-word;
+}
+
+.test-result-note {
+  margin: 4px 0 0;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.test-result-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin-top: 8px;
+  font-size: 12px;
+}
+
+.test-result-meta-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.meta-label,
+.test-result-label {
+  color: #606266;
+  font-weight: 600;
+}
+
+.meta-value {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.test-result-line {
+  margin: 8px 0 0;
+  font-size: 13px;
+}
+
+.test-result-issues-list {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 2px;
 }
 </style>

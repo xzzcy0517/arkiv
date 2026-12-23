@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
 import { createPinia, setActivePinia } from 'pinia';
 import { flushPromises, mount } from '@vue/test-utils';
-import ElementPlus from 'element-plus';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import ElementPlus, { ElMessage } from 'element-plus';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../api/http';
+import { useStorageStore } from '../stores/storage';
 import type {
   OssConfigIssue,
   OssConfigSnapshot,
   OssRequiredVariable,
+  StorageConnectionTestResult,
   StorageSettingsResponse,
 } from '../types';
 
@@ -30,6 +32,9 @@ import StorageSettingsView from './StorageSettingsView.vue';
 /** 仅用于断言页面 HTML 绝不渲染这些测试密钥字符串。 */
 const SECRET_ACCESS_KEY_ID = 'LTAI5tTestAccessKeyIdExample123';
 const SECRET_ACCESS_KEY_SECRET = 'TestAccessKeySecretValueExample456';
+const SECRET_STS_KEY_ID = 'STS.testTemporaryAccessKeyIdMarker';
+const SECRET_SECURITY_TOKEN = 'test-temporary-security-token-marker';
+const SECRET_SIGNED_URL = 'signed-url-signature-secret-marker';
 
 const FULL_SNAPSHOT: OssConfigSnapshot = {
   region: 'oss-cn-shenzhen',
@@ -103,8 +108,7 @@ function deferred<T>(): Deferred<T> {
   return { promise, resolve, reject };
 }
 
-function mountView(): ReturnType<typeof mount> {
-  const pinia = createPinia();
+function mountView(pinia = createPinia()): ReturnType<typeof mount> {
   setActivePinia(pinia);
   return mount(StorageSettingsView, {
     global: {
@@ -124,11 +128,26 @@ function assertNoSecretRendered(wrapper: ReturnType<typeof mount>): void {
 }
 
 describe('系统存储设置页面展示', () => {
+  let messageCalls: { success: string[]; error: string[] };
+
   beforeEach(() => {
     mocks.getStorageSettings.mockReset();
     mocks.updateStorageSettings.mockReset();
     mocks.testStorageConnection.mockReset();
     mocks.getStorageTarget.mockReset();
+    messageCalls = { success: [], error: [] };
+    vi.spyOn(ElMessage, 'success').mockImplementation((options) => {
+      messageCalls.success.push(typeof options === 'string' ? options : '');
+      return undefined as never;
+    });
+    vi.spyOn(ElMessage, 'error').mockImplementation((options) => {
+      messageCalls.error.push(typeof options === 'string' ? options : '');
+      return undefined as never;
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it('加载中展示骨架屏，加载完成后展示完整配置与当前生效模式', async () => {
@@ -463,15 +482,14 @@ describe('系统存储设置页面展示', () => {
     expect(wrapper.find('.access-key-status').text()).toBe('已配置');
   });
 
-  it('单选可切换选中项但不直接保存，页面不包含测试连接/保存按钮', async () => {
+  it('单选可切换选中项但不直接保存，页面提供测试按钮且不含保存按钮', async () => {
     mocks.getStorageSettings.mockResolvedValueOnce(makeSettings());
     const wrapper = mountView();
     await flushPromises();
 
     const buttonTexts = wrapper.findAll('button').map((button) => button.text());
+    expect(buttonTexts.some((text) => text.includes('测试 OSS 连接'))).toBe(true);
     expect(buttonTexts.some((text) => text.includes('保存'))).toBe(false);
-    expect(buttonTexts.some((text) => text.includes('测试 OSS 连接'))).toBe(false);
-    expect(buttonTexts.some((text) => text.includes('测试连接'))).toBe(false);
 
     const radioGroup = wrapper.findComponent({ name: 'ElRadioGroup' });
     expect(radioGroup.props('modelValue')).toBe('LOCAL');
@@ -483,5 +501,275 @@ describe('系统存储设置页面展示', () => {
     expect(mocks.updateStorageSettings).not.toHaveBeenCalled();
     expect(mocks.testStorageConnection).not.toHaveBeenCalled();
     expect(mocks.getStorageTarget).not.toHaveBeenCalled();
+  });
+
+  it('点击测试按钮进入 loading 并防重复调用，成功后展示成功状态且不修改设置与单选', async () => {
+    mocks.getStorageSettings.mockResolvedValueOnce(makeSettings());
+    const wrapper = mountView();
+    await flushPromises();
+    const store = useStorageStore();
+    const settingsSnapshot: unknown = JSON.parse(JSON.stringify(store.settings));
+    const radioGroup = wrapper.findComponent({ name: 'ElRadioGroup' });
+    expect(radioGroup.props('modelValue')).toBe('LOCAL');
+
+    const pending = deferred<StorageConnectionTestResult>();
+    mocks.testStorageConnection.mockReturnValueOnce(pending.promise);
+    const button = wrapper.find('.test-connection-button');
+    expect(button.exists()).toBe(true);
+    expect(button.text()).toContain('测试 OSS 连接');
+
+    await button.trigger('click');
+    expect(mocks.testStorageConnection).toHaveBeenCalledTimes(1);
+    expect(mocks.testStorageConnection).toHaveBeenCalledWith({ skipErrorToast: true });
+    expect(store.settingsTesting).toBe(true);
+    expect(button.classes()).toContain('is-loading');
+    expect(button.attributes('disabled')).toBeDefined();
+    expect(wrapper.find('.test-result').exists()).toBe(false);
+
+    // loading 期间重复点击不会重复调用接口
+    await button.trigger('click');
+    expect(mocks.testStorageConnection).toHaveBeenCalledTimes(1);
+
+    // 测试过程中切换单选：用户选择保留，当前生效值与设置状态不因测试改变
+    radioGroup.vm.$emit('update:modelValue', 'OSS');
+    await flushPromises();
+    expect(radioGroup.props('modelValue')).toBe('OSS');
+    expect(wrapper.text()).toContain('当前生效：本地磁盘');
+    expect(store.settings).toEqual(settingsSnapshot);
+    expect(store.targetMode).toBe('LOCAL');
+    expect(store.target).toEqual({ mode: 'LOCAL' });
+
+    pending.resolve({ success: true, message: 'OSS 连接测试成功' });
+    await flushPromises();
+
+    expect(store.settingsTesting).toBe(false);
+    expect(button.classes()).not.toContain('is-loading');
+    expect(button.attributes('disabled')).toBeUndefined();
+    const successAlert = wrapper.find('.test-result-success');
+    expect(successAlert.exists()).toBe(true);
+    expect(wrapper.find('.test-result-error').exists()).toBe(false);
+    expect(successAlert.text()).toContain('OSS 连接测试成功');
+    expect(successAlert.text()).toContain('当前存储模式与生效设置未被修改');
+    expect(messageCalls.success).toEqual(['OSS 连接测试成功']);
+    expect(messageCalls.error).toEqual([]);
+
+    // 测试完成后单选仍为用户选择，当前生效值、设置与上传目标均未被测试修改
+    expect(radioGroup.props('modelValue')).toBe('OSS');
+    expect(wrapper.text()).toContain('当前生效：本地磁盘');
+    expect(store.settings).toEqual(settingsSnapshot);
+    expect(store.targetMode).toBe('LOCAL');
+    expect(store.target).toEqual({ mode: 'LOCAL' });
+    expect(mocks.updateStorageSettings).not.toHaveBeenCalled();
+    expect(mocks.getStorageSettings).toHaveBeenCalledTimes(1);
+    expect(mocks.getStorageTarget).not.toHaveBeenCalled();
+  });
+
+  it('测试失败展示接口中文原因、错误码、失败步骤与 RequestId，并保持原设置与单选不变', async () => {
+    mocks.getStorageSettings.mockResolvedValueOnce(makeSettings());
+    const wrapper = mountView();
+    await flushPromises();
+    const store = useStorageStore();
+    const settingsSnapshot: unknown = JSON.parse(JSON.stringify(store.settings));
+    const radioGroup = wrapper.findComponent({ name: 'ElRadioGroup' });
+    radioGroup.vm.$emit('update:modelValue', 'OSS');
+    await flushPromises();
+
+    const pending = deferred<StorageConnectionTestResult>();
+    mocks.testStorageConnection.mockReturnValueOnce(pending.promise);
+    const button = wrapper.find('.test-connection-button');
+    await button.trigger('click');
+    expect(button.classes()).toContain('is-loading');
+    expect(button.attributes('disabled')).toBeDefined();
+    pending.reject(
+      new ApiError(
+        'OSS_UPLOAD_FAILED',
+        '写入 OSS 探针对象失败，请检查 OSS 写入权限或网络后重试（错误码：AccessDenied，RequestId：probe-put-req-001）',
+        502,
+        {
+          step: 'write',
+          ossCode: 'AccessDenied',
+          requestId: 'probe-put-req-001',
+        },
+      ),
+    );
+    await flushPromises();
+
+    const errorAlert = wrapper.find('.test-result-error');
+    expect(errorAlert.exists()).toBe(true);
+    expect(wrapper.find('.test-result-success').exists()).toBe(false);
+    expect(errorAlert.text()).toContain('OSS 连接测试失败');
+    expect(errorAlert.text()).toContain('写入 OSS 探针对象失败，请检查 OSS 写入权限或网络后重试');
+    expect(errorAlert.find('.test-result-code').text()).toContain('OSS_UPLOAD_FAILED');
+    expect(errorAlert.find('.test-result-step').text()).toContain('写入探针对象');
+    expect(errorAlert.find('.test-result-oss-code').text()).toContain('AccessDenied');
+    expect(errorAlert.find('.test-result-request-id').text()).toContain('probe-put-req-001');
+
+    expect(store.settingsTesting).toBe(false);
+    expect(button.classes()).not.toContain('is-loading');
+    expect(radioGroup.props('modelValue')).toBe('OSS');
+    expect(wrapper.text()).toContain('当前生效：本地磁盘');
+    expect(store.settings).toEqual(settingsSnapshot);
+    expect(store.targetMode).toBe('LOCAL');
+    expect(store.target).toEqual({ mode: 'LOCAL' });
+    expect(mocks.updateStorageSettings).not.toHaveBeenCalled();
+    expect(mocks.getStorageSettings).toHaveBeenCalledTimes(1);
+    expect(mocks.getStorageTarget).not.toHaveBeenCalled();
+    // 失败走页面内展示，跳过全局 Toast，避免重复提示
+    expect(messageCalls.success).toEqual([]);
+    expect(messageCalls.error).toEqual([]);
+  });
+
+  it('配置缺失失败时展示缺失变量名与配置问题，且不渲染任何密钥或未知详情字段', async () => {
+    mocks.getStorageSettings.mockResolvedValueOnce(makeSettings());
+    const wrapper = mountView();
+    await flushPromises();
+
+    mocks.testStorageConnection.mockRejectedValueOnce(
+      new ApiError(
+        'STORAGE_NOT_CONFIGURED',
+        'OSS 存储配置不完整或无效，请检查服务器环境变量配置',
+        503,
+        {
+          missingVariables: ['OSS_REGION', 'OSS_ACCESS_KEY_SECRET'],
+          issues: [{ variable: 'OSS_CUSTOM_DOMAIN', rule: '必须为 HTTPS 地址且不带结尾 /' }],
+          accessKeyId: SECRET_ACCESS_KEY_ID,
+          accessKeySecret: SECRET_ACCESS_KEY_SECRET,
+          securityToken: SECRET_SECURITY_TOKEN,
+          signedUrl: `https://oss.iwujiang.cc/dev/x?Signature=${SECRET_SIGNED_URL}`,
+        },
+      ),
+    );
+    await wrapper.find('.test-connection-button').trigger('click');
+    await flushPromises();
+
+    const errorAlert = wrapper.find('.test-result-error');
+    expect(errorAlert.exists()).toBe(true);
+    expect(errorAlert.text()).toContain('OSS 存储配置不完整或无效，请检查服务器环境变量配置');
+    expect(errorAlert.find('.test-result-code').text()).toContain('STORAGE_NOT_CONFIGURED');
+    expect(errorAlert.find('.test-result-missing').text()).toContain('OSS_REGION');
+    expect(errorAlert.find('.test-result-missing').text()).toContain('OSS_ACCESS_KEY_SECRET');
+    expect(errorAlert.find('.test-result-issues').text()).toContain('OSS_CUSTOM_DOMAIN');
+    expect(errorAlert.find('.test-result-issues').text()).toContain(
+      '必须为 HTTPS 地址且不带结尾 /',
+    );
+    expect(errorAlert.find('.test-result-oss-code').exists()).toBe(false);
+    expect(errorAlert.find('.test-result-request-id').exists()).toBe(false);
+    expect(wrapper.find('.test-result-success').exists()).toBe(false);
+
+    const html = wrapper.html();
+    for (const marker of [
+      SECRET_ACCESS_KEY_ID,
+      SECRET_ACCESS_KEY_SECRET,
+      SECRET_SECURITY_TOKEN,
+      SECRET_SIGNED_URL,
+      'OSSAccessKeyId',
+      'Signature=',
+    ]) {
+      expect(html).not.toContain(marker);
+    }
+    expect(messageCalls.error).toEqual([]);
+  });
+
+  it('兼容 details.RequestId 大写字段，并对消息与详情中的凭证/签名做脱敏', async () => {
+    mocks.getStorageSettings.mockResolvedValueOnce(makeSettings());
+    const wrapper = mountView();
+    await flushPromises();
+
+    const rawMessage =
+      '获取 OSS 临时凭证失败，请稍后重试（RequestId：sts-req-upper-001；' +
+      `AccessKeyId=${SECRET_ACCESS_KEY_ID}；AccessKeySecret=${SECRET_ACCESS_KEY_SECRET}；` +
+      `SecurityToken=${SECRET_SECURITY_TOKEN}；` +
+      `url=https://oss.iwujiang.cc/dev/object?OSSAccessKeyId=${SECRET_STS_KEY_ID}&Signature=${SECRET_SIGNED_URL}）`;
+    mocks.testStorageConnection.mockRejectedValueOnce(
+      new ApiError('OSS_STS_FAILED', rawMessage, 502, {
+        RequestId: 'sts-req-upper-001',
+        OSSCode: 'InvalidAccessKeyId',
+        step: 'sts',
+        accessKeyId: SECRET_ACCESS_KEY_ID,
+        accessKeySecret: SECRET_ACCESS_KEY_SECRET,
+        securityToken: SECRET_SECURITY_TOKEN,
+        signedUrl: `https://oss.iwujiang.cc/dev/object?Signature=${SECRET_SIGNED_URL}`,
+      }),
+    );
+    await wrapper.find('.test-connection-button').trigger('click');
+    await flushPromises();
+
+    const errorAlert = wrapper.find('.test-result-error');
+    expect(errorAlert.exists()).toBe(true);
+    expect(errorAlert.text()).toContain('获取 OSS 临时凭证失败，请稍后重试');
+    expect(errorAlert.find('.test-result-code').text()).toContain('OSS_STS_FAILED');
+    expect(errorAlert.find('.test-result-step').text()).toContain('STS 临时凭证');
+    expect(errorAlert.find('.test-result-oss-code').text()).toContain('InvalidAccessKeyId');
+    expect(errorAlert.find('.test-result-request-id').text()).toContain('sts-req-upper-001');
+    expect(errorAlert.text()).toContain('sts-req-upper-001');
+
+    const html = wrapper.html();
+    for (const marker of [
+      SECRET_ACCESS_KEY_ID,
+      SECRET_ACCESS_KEY_SECRET,
+      SECRET_STS_KEY_ID,
+      SECRET_SECURITY_TOKEN,
+      SECRET_SIGNED_URL,
+      'OSSAccessKeyId',
+      'Signature=',
+    ]) {
+      expect(html).not.toContain(marker);
+    }
+  });
+
+  it('失败后再次测试会清除旧结果并在 loading 期间展示加载态，成功后展示成功状态', async () => {
+    mocks.getStorageSettings.mockResolvedValueOnce(makeSettings());
+    const wrapper = mountView();
+    await flushPromises();
+
+    mocks.testStorageConnection.mockRejectedValueOnce(
+      new ApiError('OSS_STS_FAILED', '获取 OSS 临时凭证失败，请稍后重试', 502),
+    );
+    const button = wrapper.find('.test-connection-button');
+    await button.trigger('click');
+    await flushPromises();
+    expect(wrapper.find('.test-result-error').exists()).toBe(true);
+    expect(wrapper.find('.test-result-success').exists()).toBe(false);
+
+    const pending = deferred<StorageConnectionTestResult>();
+    mocks.testStorageConnection.mockReturnValueOnce(pending.promise);
+    await button.trigger('click');
+    expect(mocks.testStorageConnection).toHaveBeenCalledTimes(2);
+    expect(wrapper.find('.test-result').exists()).toBe(false);
+    expect(button.classes()).toContain('is-loading');
+
+    pending.resolve({ success: true, message: 'OSS 连接测试成功' });
+    await flushPromises();
+    expect(wrapper.find('.test-result-error').exists()).toBe(false);
+    expect(wrapper.find('.test-result-success').exists()).toBe(true);
+    expect(messageCalls.success).toEqual(['OSS 连接测试成功']);
+    expect(messageCalls.error).toEqual([]);
+  });
+
+  it('测试结果仅保存在页面本地状态，重新进入页面后不保留', async () => {
+    const pinia = createPinia();
+    mocks.getStorageSettings.mockResolvedValueOnce(makeSettings());
+    const wrapper = mountView(pinia);
+    await flushPromises();
+
+    mocks.testStorageConnection.mockResolvedValueOnce({
+      success: true,
+      message: 'OSS 连接测试成功',
+    });
+    await wrapper.find('.test-connection-button').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('.test-result-success').exists()).toBe(true);
+
+    const store = useStorageStore();
+    expect(JSON.stringify(store.$state)).not.toContain('OSS 连接测试成功');
+    wrapper.unmount();
+
+    mocks.getStorageSettings.mockResolvedValueOnce(makeSettings());
+    const remounted = mountView(pinia);
+    await flushPromises();
+    expect(remounted.find('.test-result').exists()).toBe(false);
+    expect(remounted.find('.test-result-success').exists()).toBe(false);
+    expect(remounted.find('.test-result-error').exists()).toBe(false);
+    expect(remounted.find('.test-connection-button').classes()).not.toContain('is-loading');
   });
 });
