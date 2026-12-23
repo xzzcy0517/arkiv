@@ -142,12 +142,13 @@
 - **依赖**：0.5、1.2
 - **功能目标**：为上传会话（及测试连接）生成受限的短期 STS 凭证，最小权限仅限单个对象键的 `oss:PutObject`（含 `UploadPart`）。
 - **实现清单**：
-  - [ ] 生成 Session Policy：资源精确到 `acs:oss:*:*:<bucket>/<objectKey>`，Action 仅 `oss:PutObject`；禁止通配符对象/其他操作
-  - [ ] 会话名按 `sessionId` 唯一（满足长度限制）；有效期取 `OSS_STS_DURATION_SECONDS`（默认 3600，角色最大 1 小时）
-  - [ ] 封装调用方法，返回 `{ accessKeyId, accessKeySecret, securityToken, expiration }`；临时凭证不落库、不写日志；失败返回脱敏 `OSS_STS_FAILED`
+  - [x] 生成 Session Policy：资源精确到 `acs:oss:*:*:<bucket>/<objectKey>`，Action 仅 `oss:PutObject`；禁止通配符对象/其他操作
+  - [x] 会话名按 `sessionId` 唯一（满足长度限制）；有效期取 `OSS_STS_DURATION_SECONDS`（默认 3600，角色最大 1 小时）
+  - [x] 封装调用方法，返回 `{ accessKeyId, accessKeySecret, securityToken, expiration }`；临时凭证不落库、不写日志；失败返回脱敏 `OSS_STS_FAILED`
 - **独立交付测试 / 完成标准**：
-  - [ ] 单测验证 Session Policy JSON 的资源精确匹配 objectKey、Action 仅 `oss:PutObject`、不同 objectKey 不共享权限、会话名唯一、有效期配置生效
-  - [ ] 测试 mock AssumeRole 失败/超时返回 `OSS_STS_FAILED` 且不含密钥/签名；确认凭证不进入数据库与日志
+  - [x] 单测验证 Session Policy JSON 的资源精确匹配 objectKey、Action 仅 `oss:PutObject`、不同 objectKey 不共享权限、会话名唯一、有效期配置生效
+  - [x] 测试 mock AssumeRole 失败/超时返回 `OSS_STS_FAILED` 且不含密钥/签名；确认凭证不进入数据库与日志
+- **交付记录（2026-12-24）**：新增 `settings/oss-sts-credentials.service.ts` 及测试，导出 Session Policy 构建、唯一会话名生成与 `createUploadCredentials`；拒绝通配符/非法对象键/bucket，校验临时凭证 `STS.` 前缀，配置缺失返回 503 `STORAGE_NOT_CONFIGURED`，STS 失败脱敏 502 `OSS_STS_FAILED`。专项 2 套件 13 用例、server 58 套件 381 用例、lint、typecheck、format:check 通过。交接见 `docs/handoffs/1.3-sts-session-policy.md`。
 
 ### 1.4 测试 OSS 连接接口
 - **依赖**：0.4、0.5、1.2、1.3

@@ -4,6 +4,7 @@ import { PinoLogger } from 'nestjs-pino';
 import { AppConfigService } from '../config/app-config.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { OssConfigStatusService } from './oss-config-status.service';
+import { OssStsCredentialsService } from './oss-sts-credentials.service';
 import { SettingsModule } from './settings.module';
 import { SystemSettingsService } from './system-settings.service';
 
@@ -12,6 +13,7 @@ class SettingsConsumer {
   constructor(
     readonly settings: SystemSettingsService,
     readonly ossConfigStatus: OssConfigStatusService,
+    readonly ossStsCredentials: OssStsCredentialsService,
   ) {}
 }
 
@@ -49,7 +51,7 @@ class MockConfigModule {}
 class SettingsConsumerModule {}
 
 describe('SettingsModule', () => {
-  it('导出 SystemSettingsService 与 OssConfigStatusService，供其他模块导入并注入同一实例', async () => {
+  it('导出 SystemSettingsService、OssConfigStatusService 与 OssStsCredentialsService，供其他模块导入并注入同一实例', async () => {
     const moduleRef = await Test.createTestingModule({
       imports: [MockPrismaModule, MockLoggerModule, MockConfigModule, SettingsConsumerModule],
     }).compile();
@@ -61,6 +63,10 @@ describe('SettingsModule', () => {
       expect(consumer.ossConfigStatus).toBeInstanceOf(OssConfigStatusService);
       expect(consumer.ossConfigStatus).toBe(
         moduleRef.select(SettingsModule).get(OssConfigStatusService),
+      );
+      expect(consumer.ossStsCredentials).toBeInstanceOf(OssStsCredentialsService);
+      expect(consumer.ossStsCredentials).toBe(
+        moduleRef.select(SettingsModule).get(OssStsCredentialsService),
       );
     } finally {
       await moduleRef.close();
