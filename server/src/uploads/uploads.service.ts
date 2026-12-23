@@ -97,6 +97,7 @@ export interface UploadChunkResult {
 
 export interface UploadSessionQueryResult {
   sessionId: string;
+  storageType: StorageType;
   status: UploadSessionStatus;
   originalName: string;
   totalSize: number;
@@ -1663,15 +1664,40 @@ export class UploadsService implements OnApplicationBootstrap {
     });
   }
 
-  /** 查询上传会话状态与实际已完成/缺失分片（仅创建者可见）。 */
+  /**
+   * 查询上传会话状态与实际已完成/缺失分片（仅创建者可见）：
+   * - 本地 ACTIVE 会话核对磁盘分片存在性与大小；
+   * - OSS ACTIVE 会话通过 3.4 ListParts 对账返回真实分片状态并同步 MySQL；
+   *   NoSuchUpload 映射 SESSION_EXPIRED 供前端重新 init，网络/OSS 错误映射 OSS_UPLOAD_FAILED；
+   * - 非 ACTIVE 状态不调用 ListParts/磁盘核对，返回空分片列表与当前状态（沿用现有查询语义）；
+   * - 响应仅新增 storageType，不返回凭证、uploadId、对象键、Bucket 等内部字段。
+   */
   async getSession(userId: bigint, sessionId: string): Promise<UploadSessionQueryResult> {
+    const startedAt = Date.now();
     const session = await this.requireSessionForUser(sessionId, userId);
     const chunkState =
       session.status === UploadSessionStatus.ACTIVE
-        ? await this.getActualChunkState(session)
+        ? session.storageType === StorageType.OSS
+          ? await this.getOssChunkState(session, { noSuchUploadAsSessionExpired: true })
+          : await this.getActualChunkState(session)
         : { uploadedChunks: [], missingChunks: [] };
+    this.logger.info(
+      {
+        storageType: session.storageType,
+        sessionId: session.id,
+        ...(session.ossObjectKey ? { objectKey: session.ossObjectKey } : {}),
+        status: session.status,
+        uploadedChunks: chunkState.uploadedChunks.length,
+        missingChunks: chunkState.missingChunks.length,
+        operation: 'getSession',
+        outcome: 'success',
+        durationMs: Date.now() - startedAt,
+      },
+      '上传会话查询完成',
+    );
     return {
       sessionId: session.id,
+      storageType: session.storageType,
       status: session.status,
       originalName: session.originalName,
       totalSize: Number(session.totalSize),
@@ -2266,12 +2292,18 @@ export class UploadsService implements OnApplicationBootstrap {
   }
 
   /**
-   * OSS 会话分片对账（仅用于无需 NoSuchUpload 重建的 0 字节等场景）：
-   * 委托可复用的 OssPartsReconcileService 访问 ListParts 并同步 MySQL，
-   * 返回真实的已完成/缺失分片列表。非 0 字节续传由 resumePreparedOssSession 处理：
-   * NoSuchUpload 自动重建、网络错误可重试 OSS_UPLOAD_FAILED、会话变化 409 CONFLICT。
+   * OSS 会话分片状态：
+   * - 0 字节会话无需 uploadId/ListParts，返回空分片状态；
+   * - 尚未执行 Initiate 的遗留占位会话（无 uploadId/对象键）回退读取数据库分片记录，不访问 OSS；
+   * - 已准备会话先校验 OSS 配置就绪，再委托 3.4 OssPartsReconcileService 访问 ListParts 并同步 MySQL。
+   *   NoSuchUpload 默认映射 OSS_UPLOAD_FAILED；GET 查询传入 noSuchUploadAsSessionExpired 时映射
+   *   SESSION_EXPIRED（供前端重新 init），网络/OSS 错误保持 OSS_UPLOAD_FAILED、会话变化 409 CONFLICT。
+   * 非 0 字节续传的 NoSuchUpload 自动重建由 resumePreparedOssSession 单独处理。
    */
-  private async getOssChunkState(session: UploadSession): Promise<UploadSessionChunkState> {
+  private async getOssChunkState(
+    session: UploadSession,
+    options: { noSuchUploadAsSessionExpired?: boolean } = {},
+  ): Promise<UploadSessionChunkState> {
     const totalChunks = session.totalChunks;
     if (totalChunks === 0) {
       return { uploadedChunks: [], missingChunks: [] };
@@ -2282,7 +2314,16 @@ export class UploadsService implements OnApplicationBootstrap {
       return this.getOssPersistedChunkState(session);
     }
 
-    const result = await this.ossPartReconciler.reconcile(session);
+    this.assertOssConfigured();
+    let result: OssPartReconcileResult;
+    try {
+      result = await this.ossPartReconciler.reconcile(session);
+    } catch (error) {
+      if (error instanceof AppException) {
+        throw error;
+      }
+      throw ossUploadFailed(error, { message: '访问 OSS 服务失败，请稍后重试' });
+    }
     if (result.status === 'ok') {
       return {
         uploadedChunks: result.uploadedChunks,
@@ -2295,6 +2336,9 @@ export class UploadsService implements OnApplicationBootstrap {
         result.error?.message ?? '上传会话已变更，请刷新后重试',
         409,
       );
+    }
+    if (result.noSuchUpload && options.noSuchUploadAsSessionExpired) {
+      throw new AppException(ErrorCode.SESSION_EXPIRED, '上传会话已过期，请重新上传', 410);
     }
 
     const details: Record<string, unknown> = {

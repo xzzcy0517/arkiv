@@ -375,12 +375,13 @@
 - **依赖**：3.4、3.7
 - **功能目标**：会话查询接口返回 `storageType`，对 OSS 会话以 ListParts 对账返回真实分片状态。
 - **实现清单**：
-  - [ ] 响应新增 `storageType`；OSS 会话 ACTIVE 时执行 ListParts 对账返回真实 `uploadedChunks`/`missingChunks`；不返回永久凭证（是否返回短期凭证按接口约定，避免不必要泄露）
-  - [ ] `NoSuchUpload` 返回 `SESSION_EXPIRED`（或明确冲突错误）供前端重新 init；网络错误返回 `OSS_UPLOAD_FAILED`
-  - [ ] 仅创建者可查询（非本人 404）；状态错误沿用现有语义；本地行为与现有字段兼容
+  - [x] 响应新增 `storageType`；OSS 会话 ACTIVE 时执行 ListParts 对账返回真实 `uploadedChunks`/`missingChunks`；不返回永久凭证（是否返回短期凭证按接口约定，避免不必要泄露）
+  - [x] `NoSuchUpload` 返回 `SESSION_EXPIRED`（或明确冲突错误）供前端重新 init；网络错误返回 `OSS_UPLOAD_FAILED`
+  - [x] 仅创建者可查询（非本人 404）；状态错误沿用现有语义；本地行为与现有字段兼容
 - **独立交付测试 / 完成标准**：
-  - [ ] 集成测试：本地/OSS 会话返回 `storageType` 正确；OSS 分片真实状态（含对账修复）准确；NoSuchUpload 与网络错误映射正确
-  - [ ] 归属 404、401、状态语义与现有 `uploads-session` 测试无回归
+  - [x] 集成测试：本地/OSS 会话返回 `storageType` 正确；OSS 分片真实状态（含对账修复）准确；NoSuchUpload 与网络错误映射正确
+  - [x] 归属 404、401、状态语义与现有 `uploads-session` 测试无回归
+- **交付记录（2026-12-24）**：扩展 `uploads.service.ts` 与 `uploads-session.spec.ts`，新增 `uploads-oss-session-query.spec.ts`；查询响应新增 `storageType`，OSS ACTIVE 经 3.4 对账更新 DB 并返回真实分片；非 ACTIVE/0 字节/缺 uploadId/非本人/未登录不调用 OSS；NoSuchUpload→410 `SESSION_EXPIRED`（不改数据，重 init 触发 3.7 重建），网络异常→502 `OSS_UPLOAD_FAILED`，session_changed→409；响应不含凭证/objectKey/uploadId/Bucket。专项 2 套件 17 用例、server 72 套件 544 用例、lint、typecheck、format:check 通过。低风险备注：过期但仍 ACTIVE 的 OSS 会话仍会触发 ListParts；每次查询全量对账，前端避免高频轮询。交接见 `docs/handoffs/3.8-upload-session-query.md`。
 
 ### 3.9 `PUT /api/uploads/:sessionId/parts/:index` 分片上报接口
 - **依赖**：3.5、3.4
