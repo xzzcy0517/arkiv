@@ -76,13 +76,14 @@
 - **依赖**：0.1、0.3
 - **功能目标**：封装服务端 OSS 操作，统一 Endpoint 选择、超时、有限重试与错误归一化，并通过可替换接口支持无网络 mock 测试。
 - **实现清单**：
-  - [ ] 定义 OSS 服务端客户端接口（或抽象类）与注入令牌，覆盖：`initiateMultipartUpload`、`listParts`（分页/内部按 Marker 取完）、`completeMultipartUpload`、`abortMultipartUpload`、`headObject`、`putObject`、`deleteObject`、`listMultipartUploads`（分页）及连通性探针所需的读写删操作
-  - [ ] 服务端 API Endpoint 按 `OSS_USE_INTERNAL_ENDPOINT` 选择 `OSS_INTERNAL_ENDPOINT` 或 `OSS_ENDPOINT`；浏览器/签名相关地址不经过此选择，始终使用 `OSS_CUSTOM_DOMAIN`
-  - [ ] 配置合理超时与有限重试；单个 OSS 请求慢/失败不阻塞其他接口；错误统一转换且不打印完整请求头/请求体/密钥
-  - [ ] 提供测试用 Fake/Stub 实现（可模拟分页、NoSuchUpload、超时、失败、对象缺失等场景），供后续集成测试使用
+  - [x] 定义 OSS 服务端客户端接口（或抽象类）与注入令牌，覆盖：`initiateMultipartUpload`、`listParts`（分页/内部按 Marker 取完）、`completeMultipartUpload`、`abortMultipartUpload`、`headObject`、`putObject`、`deleteObject`、`listMultipartUploads`（分页）及连通性探针所需的读写删操作
+  - [x] 服务端 API Endpoint 按 `OSS_USE_INTERNAL_ENDPOINT` 选择 `OSS_INTERNAL_ENDPOINT` 或 `OSS_ENDPOINT`；浏览器/签名相关地址不经过此选择，始终使用 `OSS_CUSTOM_DOMAIN`
+  - [x] 配置合理超时与有限重试；单个 OSS 请求慢/失败不阻塞其他接口；错误统一转换且不打印完整请求头/请求体/密钥
+  - [x] 提供测试用 Fake/Stub 实现（可模拟分页、NoSuchUpload、超时、失败、对象缺失等场景），供后续集成测试使用
 - **独立交付测试 / 完成标准**：
-  - [ ] 单测验证 Endpoint 选择（内网/外网）、ListParts 分页聚合（超过 1000 片时翻页）、错误归一化、超时不无限重试
-  - [ ] Fake 客户端在无真实网络/密钥下可驱动后续测试；测试断言日志不含密钥/签名/请求头
+  - [x] 单测验证 Endpoint 选择（内网/外网）、ListParts 分页聚合（超过 1000 片时翻页）、错误归一化、超时不无限重试
+  - [x] Fake 客户端在无真实网络/密钥下可驱动后续测试；测试断言日志不含密钥/签名/请求头
+- **交付记录（2026-12-24）**：新增 `server/src/storage/oss/`（接口/令牌、REST V1 客户端、传输层、模块与测试）和 `server/src/test-utils/oss-fake.client.ts`，`app.module.ts` 注册 `OssModule`；零新增依赖。server 46 套件 298 用例、lint、typecheck、format:check 通过。低风险待跟进：Complete 200 内嵌错误的 retryable 建议按 `ossCode` 判定（4.3 处理）；`getObject` 流空闲超时可于 7.4 补充。交接见 `docs/handoffs/0.4-oss-client.md`。
 
 ### 0.5 STS 与签名 URL 适配层
 - **依赖**：0.1、0.3

@@ -18,6 +18,7 @@ import { PROJECT_ROOT } from './config/config-paths';
 import { createValidationPipe } from './common/pipes/validation.pipe';
 import { StartupCheckModule } from './common/startup/startup-check.module';
 import { PublicConfigController } from './config/public-config.controller';
+import { OssModule } from './storage/oss/oss.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { StorageModule } from './storage/storage.module';
 import { TasksModule } from './tasks/tasks.module';
@@ -46,6 +47,7 @@ const FRONTEND_MODULES = HAS_WEB_DIST
     LoggingModule,
     PrismaModule,
     StorageModule,
+    OssModule,
     UploadsModule,
     TasksModule,
     StartupCheckModule,
