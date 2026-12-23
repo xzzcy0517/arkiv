@@ -15,9 +15,9 @@ import { Request } from 'express';
 import { parseBigIntId } from '../common/bigint';
 import { unauthenticated } from '../common/errors/app.exception';
 import { AuthenticatedUser } from '../auth/auth.types';
-import { FileItem } from '../files/file.types';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { InitUploadDto } from './uploads.dto';
+import { UploadCompleteResult } from './uploads-complete.types';
 import {
   OssPartReportResult,
   UploadChunkResult,
@@ -84,12 +84,16 @@ export class UploadsController {
     await this.uploadsService.cancel(requireUserId(user), sessionId);
   }
 
+  /**
+   * 确认上传完成：按会话 storageType 分发（LOCAL 流式合并、OSS 走 OSS 完成服务）。
+   * 本地与 OSS 共用归属、状态机、条件更新与并发互斥保护。
+   */
   @Post(':sessionId/complete')
   @HttpCode(HttpStatus.OK)
   async complete(
     @CurrentUser() user: AuthenticatedUser,
     @Param('sessionId') sessionId: string,
-  ): Promise<FileItem> {
+  ): Promise<UploadCompleteResult> {
     return this.uploadsService.complete(requireUserId(user), sessionId);
   }
 

@@ -464,12 +464,13 @@
 - **依赖**：阶段 3
 - **功能目标**：`POST /api/uploads/:sessionId/complete` 同时正确处理 LOCAL 与 OSS 会话，状态机与并发保护沿用现有语义。
 - **实现清单**：
-  - [ ] 按会话 `storageType` 分发：LOCAL 走现有合并逻辑（不变）；OSS 走 4.2–4.6
-  - [ ] 鉴权与会话归属校验（非本人 404）；已 `COMPLETED` 幂等返回对应文件记录（含 `storageType`）；`MERGING` 返回 409；`CANCELED/EXPIRED/FAILED` 返回对应错误；过期返回 `SESSION_EXPIRED`
-  - [ ] 条件更新 `ACTIVE → MERGING`（受影响行数校验）+ 进程内互斥防并发重复合并；合并失败路径回退 `ACTIVE` 或按明确失败规则处理
+  - [x] 按会话 `storageType` 分发：LOCAL 走现有合并逻辑（不变）；OSS 走 4.2–4.6
+  - [x] 鉴权与会话归属校验（非本人 404）；已 `COMPLETED` 幂等返回对应文件记录（含 `storageType`）；`MERGING` 返回 409；`CANCELED/EXPIRED/FAILED` 返回对应错误；过期返回 `SESSION_EXPIRED`
+  - [x] 条件更新 `ACTIVE → MERGING`（受影响行数校验）+ 进程内互斥防并发重复合并；合并失败路径回退 `ACTIVE` 或按明确失败规则处理
 - **独立交付测试 / 完成标准**：
-  - [ ] 集成测试：本地 complete 既有测试全部通过；OSS 会话状态分支（ACTIVE/COMPLETED/MERGING/CANCELED/EXPIRED/FAILED/非本人/401）正确
-  - [ ] 并发 complete 仅一个进入合并，其余按幂等/冲突规则返回
+  - [x] 集成测试：本地 complete 既有测试全部通过；OSS 会话状态分支（ACTIVE/COMPLETED/MERGING/CANCELED/EXPIRED/FAILED/非本人/401）正确
+  - [x] 并发 complete 仅一个进入合并，其余按幂等/冲突规则返回
+- **交付记录（2026-12-24）**：新增 `uploads/oss-complete.service.ts`（OSS 占位，后续 4.2–4.6 替换）、`uploads-complete.types.ts`、`uploads-complete-dispatch.spec.ts`，扩展 service/controller/module 与 complete 测试；实现状态机（COMPLETED 幂等返回含 storageType、MERGING 409、CANCELED/FAILED 409、过期 410 并标记 ACTIVE 过期）、ACTIVE→MERGING 条件更新+行数校验+进程内互斥、失败回退 ACTIVE；OSS 暂返回 502 `OSS_COMPLETE_FAILED` 且不访问 OSS/本地/不写库。专项 9 用例（3 次稳定）、相关 20 用例、server 80 套件 653 用例、lint、typecheck、format:check 通过。交接见 `docs/handoffs/4.1-complete-dispatch.md`。
 
 ### 4.2 OSS 合并前分片完整性核对
 - **依赖**：3.4、4.1、0.4

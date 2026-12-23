@@ -31,7 +31,6 @@ import {
   mimeTypeForExtension,
   validateOriginalFileName,
 } from '../files/file-utils';
-import { FileItem, toFileItem } from '../files/file.types';
 import { PrismaService } from '../prisma/prisma.service';
 import { OssStsCredentialsService } from '../settings/oss-sts-credentials.service';
 import { SystemSettingsService } from '../settings/system-settings.service';
@@ -44,6 +43,7 @@ import {
 import { isValidOssObjectKey, isValidOssUploadId } from '../storage/oss/oss-protocol';
 import { getStsClientErrorInfo } from '../storage/oss/sts-client.errors';
 import { StorageService } from '../storage/storage.types';
+import { OssCompleteService } from './oss-complete.service';
 import { checkOssPartConstraints, ossPartConstraintLimits } from './oss-part-limits';
 import {
   buildOssChunkStorageKey,
@@ -57,6 +57,7 @@ import {
   parseOssPartReport,
 } from './oss-part-report';
 import { InitUploadDto } from './uploads.dto';
+import { toUploadCompleteResult, UploadCompleteResult } from './uploads-complete.types';
 import { FILE_CRC64_REQUIRED_MESSAGE, resolveFileCrc64ForStorageType } from './uploads-crc64';
 
 /** init 响应中的 OSS 直传所需信息（仅 OSS 会话返回）。 */
@@ -244,6 +245,8 @@ function isUniqueConstraintError(error: unknown): boolean {
 export class UploadsService implements OnApplicationBootstrap {
   private readonly chunkLocks = new KeyedMutex();
   private readonly initLocks = new KeyedMutex();
+  /** 串行化同一会话的 ACTIVE → MERGING 认领（与 activeMerges + 数据库条件更新共同防止并发重复合并）。 */
+  private readonly mergeLocks = new KeyedMutex();
   private readonly activeMerges = new Set<string>();
   /** 同一会话正在进行中的后台 Abort 重试，避免重复取消/并发触发重复调用 OSS。 */
   private readonly abortRetriesInFlight = new Set<string>();
@@ -255,6 +258,7 @@ export class UploadsService implements OnApplicationBootstrap {
     private readonly settings: SystemSettingsService,
     private readonly ossPartReconciler: OssPartsReconcileService,
     private readonly ossStsCredentials: OssStsCredentialsService,
+    private readonly ossCompleteService: OssCompleteService,
     @InjectOssClient() private readonly ossClient: OssClient,
     private readonly logger: PinoLogger,
   ) {
@@ -2541,13 +2545,14 @@ export class UploadsService implements OnApplicationBootstrap {
   }
 
   /**
-   * 确认上传完成并流式合并分片：
-   * - 条件更新 ACTIVE → MERGING 防重复合并
-   * - 预检缺片返回 UPLOAD_INCOMPLETE
-   * - 流式逐片 MD5 + 整文件 SHA-256 校验
-   * - 原子移动最终文件并事务写入 files / 更新会话 / 删除分片记录
+   * 校验完成接口的会话状态：
+   * - COMPLETED 幂等返回对应文件记录（含 storageType）；
+   * - MERGING 返回 409 UPLOAD_IN_PROGRESS；
+   * - EXPIRED 与已过期的 ACTIVE（同时标记 EXPIRED）返回 410 SESSION_EXPIRED；
+   * - CANCELED / FAILED 返回 409 CONFLICT；
+   * - 可继续完成的 ACTIVE 会话返回 null。
    */
-  private async resolveCompleteState(session: UploadSession): Promise<FileItem | null> {
+  private async resolveCompleteState(session: UploadSession): Promise<UploadCompleteResult | null> {
     if (session.status === UploadSessionStatus.COMPLETED) {
       if (!session.completedFileId) {
         throw new AppException(ErrorCode.CONFLICT, '上传已完成但未找到文件记录', 409);
@@ -2558,7 +2563,7 @@ export class UploadsService implements OnApplicationBootstrap {
       if (!file) {
         throw new AppException(ErrorCode.CONFLICT, '上传已完成但文件记录不存在', 409);
       }
-      return toFileItem(file);
+      return toUploadCompleteResult(file);
     }
     if (session.status === UploadSessionStatus.MERGING) {
       throw new AppException(ErrorCode.UPLOAD_IN_PROGRESS, '文件正在合并中，请稍后再试', 409);
@@ -2581,7 +2586,15 @@ export class UploadsService implements OnApplicationBootstrap {
     throw new AppException(ErrorCode.CONFLICT, '上传会话已取消或已失败，无法合并', 409);
   }
 
-  async complete(userId: bigint, sessionId: string): Promise<FileItem> {
+  /**
+   * 确认上传完成：
+   * - 校验登录用户归属（非本人 404）与状态（幂等/冲突/过期语义见 resolveCompleteState）；
+   * - 进程内互斥与条件更新 ACTIVE → MERGING（受影响行数校验）保证同一会话仅一个请求进入合并，
+   *   其余请求在合并中返回 409 UPLOAD_IN_PROGRESS，已完成时幂等返回同一文件；
+   * - 按会话固化 storageType 分发：LOCAL 走现有流式合并逻辑，OSS 走 4.2–4.6 的 OssCompleteService；
+   * - 任意合并失败均回退 MERGING → ACTIVE（服务已明确置为其他终态时条件更新不会覆盖）。
+   */
+  async complete(userId: bigint, sessionId: string): Promise<UploadCompleteResult> {
     const startedAt = Date.now();
     const session = await this.requireSessionForUser(sessionId, userId);
     const baseLogFields = {
@@ -2603,17 +2616,31 @@ export class UploadsService implements OnApplicationBootstrap {
       return existing;
     }
 
-    const claimed = await this.prisma.uploadSession.updateMany({
-      where: {
-        id: sessionId,
-        userId,
-        status: UploadSessionStatus.ACTIVE,
-        expiresAt: { gt: new Date() },
+    // 进程内认领互斥 + 数据库条件更新：只有成功认领的请求才进入合并并登记 activeMerges。
+    const claimOutcome = await this.mergeLocks.runExclusive(
+      sessionId,
+      async (): Promise<'claimed' | 'busy' | 'conflict'> => {
+        if (this.activeMerges.has(sessionId)) {
+          return 'busy';
+        }
+        const claimed = await this.prisma.uploadSession.updateMany({
+          where: {
+            id: sessionId,
+            userId,
+            status: UploadSessionStatus.ACTIVE,
+            expiresAt: { gt: new Date() },
+          },
+          data: { status: UploadSessionStatus.MERGING },
+        });
+        if (claimed.count === 0) {
+          return 'conflict';
+        }
+        this.activeMerges.add(sessionId);
+        return 'claimed';
       },
-      data: { status: UploadSessionStatus.MERGING },
-    });
+    );
 
-    if (claimed.count === 0) {
+    if (claimOutcome !== 'claimed') {
       const latest = await this.requireSessionForUser(sessionId, userId);
       const result = await this.resolveCompleteState(latest);
       if (result) {
@@ -2631,9 +2658,11 @@ export class UploadsService implements OnApplicationBootstrap {
       throw new AppException(ErrorCode.UPLOAD_IN_PROGRESS, '文件正在合并中，请稍后再试', 409);
     }
 
-    this.activeMerges.add(sessionId);
     try {
-      const file = await this.performMerge(session);
+      const file =
+        session.storageType === StorageType.OSS
+          ? await this.ossCompleteService.complete(session)
+          : await this.performMerge(session);
       this.logger.info(
         {
           ...baseLogFields,
@@ -2661,7 +2690,13 @@ export class UploadsService implements OnApplicationBootstrap {
     }
   }
 
-  private async performMerge(session: UploadSession): Promise<FileItem> {
+  /**
+   * 本地会话流式合并（LOCAL 分支保持既有逻辑不变）：
+   * - 预检缺片返回 UPLOAD_INCOMPLETE
+   * - 流式逐片 MD5 + 整文件 SHA-256 校验
+   * - 原子移动最终文件并事务写入 files / 更新会话 / 删除分片记录
+   */
+  private async performMerge(session: UploadSession): Promise<UploadCompleteResult> {
     const sessionId = session.id;
     const totalSize = Number(session.totalSize);
     const totalChunks = session.totalChunks;
@@ -2763,7 +2798,7 @@ export class UploadsService implements OnApplicationBootstrap {
         );
       });
       await this.storage.deleteTempMergeFiles(sessionId).catch(() => 0);
-      return toFileItem(file);
+      return toUploadCompleteResult(file);
     } catch (error) {
       if (tempKey) {
         await this.storage.deleteTemp(tempKey).catch(() => false);
