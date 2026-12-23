@@ -13,7 +13,7 @@ import type { FileItem, StorageType, UploadInitResponse, UploadOssCredentials } 
 import { createAbortError, isAbortError, sleepWithAbort } from '../utils/abort';
 import { computeChunkMd5, computeFileFingerprint } from '../utils/file-hash';
 import { formatFileSize } from '../utils/file';
-import { isOssUploadError, uploadOssPart } from '../utils/oss-part-upload';
+import { isOssAuthError, isOssUploadError, uploadOssPart } from '../utils/oss-part-upload';
 import { useConfigStore } from './config';
 
 export type UploadTaskStatus =
@@ -73,11 +73,32 @@ interface TaskControl {
   controller: AbortController;
 }
 
+export type OssCredentialRefreshReason = 'before-upload' | 'auth-error';
+
+/**
+ * 临时凭证续期钩子（5.7 接入）：负责按需刷新任务凭证并返回后续应使用的凭证。
+ * - `before-upload`：每次 OSS 分片直传前调用，由实现方检查凭证剩余有效期并决定是否刷新（可由实现方缓存/单飞）；
+ * - `auth-error`：分片直传收到 403/鉴权过期类错误时调用，成功返回新凭证后当前分片立即重试一次（不消耗重试次数）。
+ * 钩子未设置时鉴权错误按不可重试错误直接上报；凭证仅保存在内存任务状态中。
+ */
+export type OssCredentialRefreshHandler = (
+  task: UploadTask,
+  context: { reason: OssCredentialRefreshReason; signal: AbortSignal },
+) => Promise<UploadOssCredentials>;
+
+interface ProgressUpdateState {
+  timer: ReturnType<typeof setTimeout> | null;
+  pending: boolean;
+  lastAppliedAt: number;
+}
+
 const DEFAULT_MAX_FILE_SIZE = 10 * 1024 * 1024 * 1024;
 const DEFAULT_UPLOAD_MAX_FILES = 3;
 const DEFAULT_CHUNK_CONCURRENCY = 3;
 const DEFAULT_CHUNK_RETRY = 3;
-const CHUNK_RETRY_BASE_DELAY_MS = 500;
+export const CHUNK_RETRY_BASE_DELAY_MS = 500;
+/** 分片成功进度写入 Pinia 状态的最小间隔；完成/暂停/失败/进入合并前会立即刷新。 */
+export const UPLOAD_PROGRESS_THROTTLE_MS = 100;
 const MAX_COMPLETE_FIX_ATTEMPTS = 2;
 /** OSS 分片已直传到 OSS 后的上报尝试次数（含首次）；耗尽后记录并忽略，不重传分片字节。 */
 const PART_REPORT_MAX_ATTEMPTS = 3;
@@ -109,6 +130,23 @@ function extractMissingChunks(details: unknown): number[] {
   return raw.filter(
     (item): item is number => typeof item === 'number' && Number.isSafeInteger(item) && item >= 0,
   );
+}
+
+/**
+ * 归一化分片索引列表：仅保留合法范围（0 起始、< totalChunks）内的整数并去重升序，
+ * 避免服务端重复/越界索引导致同一分片被重复调度上传。
+ */
+function normalizeChunkIndices(indices: readonly unknown[], totalChunks: number): number[] {
+  if (!Array.isArray(indices) || !Number.isSafeInteger(totalChunks) || totalChunks <= 0) {
+    return [];
+  }
+  const result = new Set<number>();
+  for (const item of indices) {
+    if (typeof item === 'number' && Number.isSafeInteger(item) && item >= 0 && item < totalChunks) {
+      result.add(item);
+    }
+  }
+  return [...result].sort((left, right) => left - right);
 }
 
 const STORAGE_ERROR_FALLBACK_MESSAGES: Readonly<Record<string, string>> = {
@@ -180,6 +218,8 @@ export const useUploadStore = defineStore('upload', () => {
   const completedVersion = ref(0);
   const lastCompletedFile = ref<FileItem | null>(null);
   const running = new Map<string, TaskControl>();
+  const progressStates = new Map<string, ProgressUpdateState>();
+  let ossCredentialRefreshHandler: OssCredentialRefreshHandler | null = null;
 
   function findTask(id: string): UploadTask | undefined {
     return tasks.value.find((task) => task.id === id);
@@ -209,7 +249,8 @@ export const useUploadStore = defineStore('upload', () => {
     return Math.max(0, Math.min(task.chunkSize, task.size - start));
   }
 
-  function updateProgress(task: UploadTask): void {
+  /** 按已成功分片字节数计算并写入任务进度（0 字节文件保持既有 100% 语义）。 */
+  function applyProgress(task: UploadTask): void {
     let uploadedBytes = 0;
     for (const index of task.uploadedChunks) {
       uploadedBytes += expectedChunkSize(task, index);
@@ -224,10 +265,97 @@ export const useUploadStore = defineStore('upload', () => {
     task.progress = Math.min(100, Math.round((task.uploadedBytes / task.size) * 10000) / 100);
   }
 
+  function disposeProgressState(taskId: string): void {
+    const state = progressStates.get(taskId);
+    if (!state) {
+      return;
+    }
+    if (state.timer !== null) {
+      clearTimeout(state.timer);
+    }
+    progressStates.delete(taskId);
+  }
+
+  /**
+   * 立即刷新进度并清除挂起节流定时器。
+   * 用于 pause/error/merging/success 等边界，保证状态切换时已传字节数准确。
+   */
+  function flushProgress(task: UploadTask): void {
+    const state = progressStates.get(task.id);
+    if (state) {
+      if (state.timer !== null) {
+        clearTimeout(state.timer);
+        state.timer = null;
+      }
+      state.pending = false;
+      state.lastAppliedAt = Date.now();
+    }
+    if (hasTask(task.id)) {
+      applyProgress(task);
+    }
+  }
+
+  /** 重新对齐进度（init 响应/complete 缺片回退）：立即应用并重置节流窗口。 */
+  function resetProgress(task: UploadTask): void {
+    disposeProgressState(task.id);
+    if (!hasTask(task.id)) {
+      return;
+    }
+    applyProgress(task);
+    if (task.size === 0) {
+      task.progress = 100;
+    }
+    progressStates.set(task.id, { timer: null, pending: false, lastAppliedAt: Date.now() });
+  }
+
+  /** 分片成功后按节流窗口更新进度，避免并发分片连续完成时高频写状态。 */
   function markChunkUploaded(task: UploadTask, chunkIndex: number): void {
     if (!task.uploadedChunks.includes(chunkIndex)) {
       task.uploadedChunks = [...task.uploadedChunks, chunkIndex].sort((a, b) => a - b);
-      updateProgress(task);
+      scheduleProgressUpdate(task);
+    }
+  }
+
+  function scheduleProgressUpdate(task: UploadTask): void {
+    if (!hasTask(task.id)) {
+      return;
+    }
+    const now = Date.now();
+    const state = progressStates.get(task.id);
+    if (!state) {
+      applyProgress(task);
+      progressStates.set(task.id, { timer: null, pending: false, lastAppliedAt: now });
+      return;
+    }
+    if (now - state.lastAppliedAt >= UPLOAD_PROGRESS_THROTTLE_MS) {
+      if (state.timer !== null) {
+        clearTimeout(state.timer);
+        state.timer = null;
+      }
+      state.pending = false;
+      applyProgress(task);
+      state.lastAppliedAt = now;
+      return;
+    }
+    state.pending = true;
+    if (state.timer === null) {
+      const delay = Math.max(1, UPLOAD_PROGRESS_THROTTLE_MS - (now - state.lastAppliedAt));
+      state.timer = setTimeout(() => {
+        const current = progressStates.get(task.id);
+        if (current) {
+          current.timer = null;
+          current.pending = false;
+        }
+        if (!hasTask(task.id)) {
+          disposeProgressState(task.id);
+          return;
+        }
+        applyProgress(task);
+        const latest = progressStates.get(task.id);
+        if (latest) {
+          latest.lastAppliedAt = Date.now();
+        }
+      }, delay);
     }
   }
 
@@ -243,7 +371,8 @@ export const useUploadStore = defineStore('upload', () => {
     }
   }
 
-  function applyInitResponse(task: UploadTask, init: UploadInitResponse): void {
+  /** 应用 init 响应并返回归一化后的待上传缺失分片索引（0 起始、去重、排除已完成）。 */
+  function applyInitResponse(task: UploadTask, init: UploadInitResponse): number[] {
     task.sessionId = init.sessionId;
     task.storageType = init.storageType;
     if (init.storageType === 'OSS') {
@@ -265,17 +394,21 @@ export const useUploadStore = defineStore('upload', () => {
     } else {
       throw new Error('不支持的存储类型，请稍后重试');
     }
+    const totalChunks =
+      Number.isSafeInteger(init.totalChunks) && init.totalChunks > 0 ? init.totalChunks : 0;
+    const uploadedChunks = normalizeChunkIndices(init.uploadedChunks, totalChunks);
+    const uploadedSet = new Set(uploadedChunks);
+    const missingChunks = normalizeChunkIndices(init.missingChunks, totalChunks).filter(
+      (index) => !uploadedSet.has(index),
+    );
     task.chunkSize = init.chunkSize;
-    task.totalChunks = init.totalChunks;
-    task.uploadedChunks = [...init.uploadedChunks].sort((a, b) => a - b);
+    task.totalChunks = totalChunks;
+    task.uploadedChunks = uploadedChunks;
     task.pendingReportChunks = [];
     task.resumedSkipped =
-      init.status === 'resumed' && init.uploadedChunks.length > 0 ? init.uploadedChunks.length : 0;
-    if (task.size === 0) {
-      task.progress = 100;
-    } else {
-      updateProgress(task);
-    }
+      init.status === 'resumed' && uploadedChunks.length > 0 ? uploadedChunks.length : 0;
+    resetProgress(task);
+    return missingChunks;
   }
 
   async function uploadSingleChunk(
@@ -379,17 +512,37 @@ export const useUploadStore = defineStore('upload', () => {
     const end = Math.min(task.size, start + task.chunkSize);
     const blob = task.file.slice(start, end);
     const maxRetries = chunkRetryLimit();
+    let credentials = ossSession.credentials;
     let checksum = '';
     let etag = '';
+    let retryAttempt = 0;
+    let authRefreshAttempted = false;
 
-    for (let attempt = 0; ; attempt += 1) {
+    for (;;) {
       if (signal.aborted) {
         throw createAbortError();
       }
       try {
-        checksum = await computeChunkMd5(blob, { signal });
+        // 分片 MD5 一旦算出即复用，重试只重传该分片字节，不重复计算哈希。
+        if (!checksum) {
+          checksum = await computeChunkMd5(blob, { signal });
+        }
         if (signal.aborted) {
           throw createAbortError();
+        }
+        if (ossCredentialRefreshHandler) {
+          // 5.7 凭证续期：上传前检查剩余有效期并按需刷新（实现方可自行单飞/缓存）。
+          const nextCredentials = await ossCredentialRefreshHandler(task, {
+            reason: 'before-upload',
+            signal,
+          });
+          if (signal.aborted) {
+            throw createAbortError();
+          }
+          if (nextCredentials) {
+            credentials = { ...nextCredentials };
+            ossSession.credentials = credentials;
+          }
         }
         const result = await uploadOssPart({
           bucket: ossSession.bucket,
@@ -398,7 +551,7 @@ export const useUploadStore = defineStore('upload', () => {
           uploadId,
           partNumber: chunkIndex + 1,
           md5Hex: checksum,
-          credentials: ossSession.credentials,
+          credentials,
           data: blob,
           signal,
         });
@@ -411,10 +564,29 @@ export const useUploadStore = defineStore('upload', () => {
         if (signal.aborted || isAbortError(error) || axios.isCancel(error)) {
           throw createAbortError();
         }
-        if (!shouldRetryOssPart(error) || attempt >= maxRetries) {
+        // 4xx 鉴权过期类错误：不消耗重试次数，交给 5.7 续期钩子刷新后重试当前分片一次。
+        if (isOssAuthError(error) && ossCredentialRefreshHandler && !authRefreshAttempted) {
+          authRefreshAttempted = true;
+          const refreshed = await ossCredentialRefreshHandler(task, {
+            reason: 'auth-error',
+            signal,
+          });
+          if (signal.aborted) {
+            throw createAbortError();
+          }
+          if (!refreshed) {
+            throw error;
+          }
+          credentials = { ...refreshed };
+          ossSession.credentials = credentials;
+          continue;
+        }
+        // 参数/协议/鉴权等 4xx 不可重试错误直接抛出；仅网络/超时/5xx 做指数退避重试。
+        if (!shouldRetryOssPart(error) || retryAttempt >= maxRetries) {
           throw error;
         }
-        await sleepWithAbort(CHUNK_RETRY_BASE_DELAY_MS * 2 ** attempt, signal);
+        await sleepWithAbort(CHUNK_RETRY_BASE_DELAY_MS * 2 ** retryAttempt, signal);
+        retryAttempt += 1;
       }
     }
 
@@ -428,7 +600,11 @@ export const useUploadStore = defineStore('upload', () => {
     chunkIndices: number[],
     parentSignal: AbortSignal,
   ): Promise<void> {
-    if (chunkIndices.length === 0) {
+    // 仅调度真正缺失（未在已成功集合中）的合法分片索引，避免重复上传。
+    const pending = normalizeChunkIndices(chunkIndices, task.totalChunks).filter(
+      (index) => !task.uploadedChunks.includes(index),
+    );
+    if (pending.length === 0) {
       return;
     }
     const batchController = new AbortController();
@@ -439,7 +615,7 @@ export const useUploadStore = defineStore('upload', () => {
       parentSignal.addEventListener('abort', onParentAbort, { once: true });
     }
     const batchSignal = batchController.signal;
-    const queue = [...chunkIndices];
+    const queue = [...pending];
     let cursor = 0;
     let firstError: unknown;
     let hasError = false;
@@ -455,6 +631,8 @@ export const useUploadStore = defineStore('upload', () => {
           return;
         }
         try {
+          // 新分片开始前刷新一次进度，保证状态展示与已成功分片对齐（同时尽量合并连续完成）。
+          flushProgress(task);
           if (task.storageType === 'OSS') {
             await uploadSingleOssChunk(task, index, batchSignal);
           } else if (task.storageType === 'LOCAL') {
@@ -537,14 +715,15 @@ export const useUploadStore = defineStore('upload', () => {
     if (!hasTask(task.id) || signal.aborted) {
       throw createAbortError();
     }
-    applyInitResponse(task, init);
+    const missingChunks = applyInitResponse(task, init);
     task.status = 'uploading';
 
-    await uploadChunks(task, init.missingChunks, signal);
+    await uploadChunks(task, missingChunks, signal);
     if (!hasTask(task.id) || signal.aborted) {
       throw createAbortError();
     }
-    updateProgress(task);
+    flushProgress(task);
+    disposeProgressState(task.id);
 
     let completeFixAttempts = 0;
     for (;;) {
@@ -560,6 +739,7 @@ export const useUploadStore = defineStore('upload', () => {
         if (!hasTask(task.id)) {
           return;
         }
+        disposeProgressState(task.id);
         task.finalName = file.originalName;
         task.uploadedBytes = task.size;
         task.progress = 100;
@@ -577,16 +757,21 @@ export const useUploadStore = defineStore('upload', () => {
           isApiError(error) &&
           (error.code === 'UPLOAD_INCOMPLETE' || error.code === 'CHUNK_CORRUPTED')
         ) {
-          const missing = extractMissingChunks(error.details);
+          const missing = normalizeChunkIndices(
+            extractMissingChunks(error.details),
+            task.totalChunks,
+          );
           completeFixAttempts += 1;
           if (missing.length > 0 && completeFixAttempts <= MAX_COMPLETE_FIX_ATTEMPTS) {
             task.uploadedChunks = task.uploadedChunks.filter((index) => !missing.includes(index));
-            updateProgress(task);
+            resetProgress(task);
             task.status = 'uploading';
             await uploadChunks(task, missing, signal);
             if (!hasTask(task.id) || signal.aborted) {
               throw createAbortError();
             }
+            flushProgress(task);
+            disposeProgressState(task.id);
             continue;
           }
         }
@@ -601,6 +786,7 @@ export const useUploadStore = defineStore('upload', () => {
       await executeTask(task, signal);
     } catch (error) {
       if (!hasTask(task.id)) {
+        disposeProgressState(task.id);
         return;
       }
       if (isAbortError(error) || signal.aborted) {
@@ -608,10 +794,14 @@ export const useUploadStore = defineStore('upload', () => {
         if (task.status === 'hashing' || task.status === 'uploading' || task.status === 'merging') {
           task.status = 'paused';
         }
+        flushProgress(task);
+        disposeProgressState(task.id);
         return;
       }
       task.status = 'error';
       task.errorMessage = describeUploadError(error);
+      flushProgress(task);
+      disposeProgressState(task.id);
     } finally {
       if (running.get(task.id) === control) {
         running.delete(task.id);
@@ -707,6 +897,10 @@ export const useUploadStore = defineStore('upload', () => {
     }
     if (task.status === 'waiting') {
       task.status = 'paused';
+      // 任务可能正在 resume/retry 后执行 init（此时状态仍为 waiting），需一并中止。
+      running.get(id)?.controller.abort();
+      flushProgress(task);
+      disposeProgressState(id);
       return;
     }
     if (task.status !== 'hashing' && task.status !== 'uploading') {
@@ -714,6 +908,8 @@ export const useUploadStore = defineStore('upload', () => {
     }
     task.status = 'paused';
     running.get(id)?.controller.abort();
+    flushProgress(task);
+    disposeProgressState(id);
   }
 
   function resumeTask(id: string): void {
@@ -749,10 +945,12 @@ export const useUploadStore = defineStore('upload', () => {
     const sessionId = task.sessionId;
     const shouldCancelOnServer = task.status !== 'success' && sessionId !== null;
     running.get(id)?.controller.abort();
+    disposeProgressState(id);
     tasks.value.splice(index, 1);
     schedule();
     if (shouldCancelOnServer && sessionId) {
       try {
+        // DELETE 成功（含 204 无响应体）即完成；失败/已取消不阻塞本地清理，由服务端过期清理兜底。
         await cancelUpload(sessionId);
       } catch {
         // 取消失败不阻塞本地清理（服务端会话由过期清理任务兜底）
@@ -766,6 +964,7 @@ export const useUploadStore = defineStore('upload', () => {
       return;
     }
     if (task.status === 'success') {
+      disposeProgressState(id);
       tasks.value = tasks.value.filter((item) => item.id !== id);
       return;
     }
@@ -773,7 +972,19 @@ export const useUploadStore = defineStore('upload', () => {
   }
 
   function clearCompleted(): void {
+    for (const task of tasks.value) {
+      if (task.status === 'success') {
+        disposeProgressState(task.id);
+      }
+    }
     tasks.value = tasks.value.filter((task) => task.status !== 'success');
+  }
+
+  /**
+   * 注册临时凭证续期钩子（5.7 单飞续期接入点）；传入 null 可清除。
+   */
+  function setOssCredentialRefreshHandler(handler: OssCredentialRefreshHandler | null): void {
+    ossCredentialRefreshHandler = handler;
   }
 
   return {
@@ -787,5 +998,6 @@ export const useUploadStore = defineStore('upload', () => {
     cancelTask,
     removeTask,
     clearCompleted,
+    setOssCredentialRefreshHandler,
   };
 });

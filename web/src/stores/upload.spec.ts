@@ -59,7 +59,13 @@ vi.mock('../api/http', () => {
 import { ApiError } from '../api/http';
 import { OssUploadError } from '../utils/oss-part-upload';
 import { useConfigStore } from './config';
-import { useUploadStore } from './upload';
+import {
+  CHUNK_RETRY_BASE_DELAY_MS,
+  UPLOAD_PROGRESS_THROTTLE_MS,
+  useUploadStore,
+  type OssCredentialRefreshHandler,
+  type UploadTask,
+} from './upload';
 
 const FILE_HASH = 'a'.repeat(64);
 const FINGERPRINT = 'b'.repeat(64);
@@ -220,6 +226,13 @@ function abortable<T>(signal: AbortSignal | undefined, promise: Promise<T>): Pro
       },
     );
   });
+}
+
+/** 仅配合 fake timers 使用：在不大幅推进时间的前提下冲刷 promise 微任务。 */
+async function flushFakeAsync(rounds = 10): Promise<void> {
+  for (let index = 0; index < rounds; index += 1) {
+    await vi.advanceTimersByTimeAsync(0);
+  }
 }
 
 describe('上传队列状态机', () => {
@@ -1263,5 +1276,805 @@ describe('上传队列状态机', () => {
     expect(store.tasks).toHaveLength(0);
     expect(mocks.reportUploadPart).not.toHaveBeenCalled();
     expect(mocks.putUploadChunk).not.toHaveBeenCalled();
+  });
+
+  it('OSS 分片并发不超过 uploadChunkConcurrency，缺失分片只直传/上报一次', async () => {
+    const configStore = useConfigStore();
+    configStore.config = { ...config, uploadChunkConcurrency: 2, uploadChunkRetry: 2 };
+    mocks.initUpload.mockImplementation(async (payload: { totalSize: number }) =>
+      ossInitResponse(payload, { uploadedChunks: [] }),
+    );
+    mocks.completeUpload.mockResolvedValue({
+      ...makeFileItem('parallel.bin', 50),
+      storageType: 'OSS',
+    });
+    const resolvers = new Map<number, () => void>();
+    const started: number[] = [];
+    let active = 0;
+    let peak = 0;
+    mocks.uploadOssPart.mockImplementation(
+      (input: { partNumber: number }) =>
+        new Promise((resolve) => {
+          active += 1;
+          peak = Math.max(peak, active);
+          started.push(input.partNumber);
+          resolvers.set(input.partNumber, () => {
+            active -= 1;
+            resolvers.delete(input.partNumber);
+            resolve({ etag: etagForPart(input.partNumber), httpStatus: 200 });
+          });
+        }),
+    );
+
+    const store = useUploadStore();
+    store.addFiles([makeFile('parallel.bin', 50)]);
+    await vi.waitFor(() => {
+      expect(resolvers.size).toBe(2);
+    });
+    expect(peak).toBe(2);
+    expect([...resolvers.keys()].sort((left, right) => left - right)).toEqual([1, 2]);
+
+    resolvers.get(1)?.();
+    await vi.waitFor(() => {
+      expect(resolvers.has(3)).toBe(true);
+    });
+    expect(peak).toBe(2);
+
+    resolvers.get(2)?.();
+    resolvers.get(3)?.();
+    await vi.waitFor(() => {
+      expect(resolvers.has(4)).toBe(true);
+      expect(resolvers.has(5)).toBe(true);
+    });
+    expect(peak).toBe(2);
+
+    resolvers.get(4)?.();
+    resolvers.get(5)?.();
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('success');
+    });
+
+    expect(peak).toBe(2);
+    expect([...started].sort((left, right) => left - right)).toEqual([1, 2, 3, 4, 5]);
+    expect(mocks.uploadOssPart).toHaveBeenCalledTimes(5);
+    expect(mocks.reportUploadPart).toHaveBeenCalledTimes(5);
+    expect(
+      mocks.reportUploadPart.mock.calls
+        .map((call: unknown[]) => call[1] as number)
+        .sort((a, b) => a - b),
+    ).toEqual([0, 1, 2, 3, 4]);
+    expect(mocks.putUploadChunk).not.toHaveBeenCalled();
+    expect(store.tasks[0]).toMatchObject({
+      status: 'success',
+      uploadedChunks: [0, 1, 2, 3, 4],
+      uploadedBytes: 50,
+      progress: 100,
+    });
+  });
+
+  it('OSS 文件并发沿用 uploadMaxFiles，等待任务在前一任务完成后启动', async () => {
+    const configStore = useConfigStore();
+    configStore.config = { ...config, uploadMaxFiles: 1, uploadChunkConcurrency: 2 };
+    mocks.initUpload.mockImplementation(async (payload: { totalSize: number; fileName: string }) =>
+      ossInitResponse(payload, { sessionId: `session-${payload.fileName}` }),
+    );
+    let releaseFirst: (() => void) | undefined;
+    mocks.uploadOssPart.mockImplementation(() => {
+      if (!releaseFirst) {
+        return new Promise((resolve) => {
+          releaseFirst = () => resolve({ etag: etagForPart(1), httpStatus: 200 });
+        });
+      }
+      return Promise.resolve({ etag: etagForPart(1), httpStatus: 200 });
+    });
+    mocks.completeUpload.mockResolvedValue({
+      ...makeFileItem('done.bin', 10),
+      storageType: 'OSS',
+    });
+
+    const store = useUploadStore();
+    store.addFiles([makeFile('并发一.bin', 10), makeFile('并发二.bin', 10)]);
+    await vi.waitFor(() => {
+      expect(releaseFirst).toBeDefined();
+    });
+    expect(store.tasks[0]?.status).toBe('uploading');
+    expect(store.tasks[1]?.status).toBe('waiting');
+    expect(mocks.initUpload).toHaveBeenCalledTimes(1);
+    expect(mocks.initUpload.mock.calls[0]?.[0]).toMatchObject({ fileName: '并发一.bin' });
+
+    releaseFirst?.();
+    await vi.waitFor(() => {
+      expect(store.tasks[1]?.status).toBe('success');
+    });
+    expect(store.tasks[0]?.status).toBe('success');
+    expect(mocks.initUpload).toHaveBeenCalledTimes(2);
+    expect(mocks.initUpload.mock.calls[1]?.[0]).toMatchObject({ fileName: '并发二.bin' });
+    expect(mocks.uploadOssPart).toHaveBeenCalledTimes(2);
+    expect(mocks.completeUpload).toHaveBeenCalledTimes(2);
+  });
+
+  it('OSS 单分片指数退避重试成功，仅重试失败分片且缓存分片 MD5', async () => {
+    vi.useFakeTimers();
+    try {
+      const configStore = useConfigStore();
+      configStore.config = { ...config, uploadChunkConcurrency: 2, uploadChunkRetry: 2 };
+      mocks.computeChunkMd5.mockImplementation(async (blob: Blob) => chunkMd5ForSize(blob.size));
+      mocks.initUpload.mockImplementation(async (payload: { totalSize: number }) =>
+        ossInitResponse(payload),
+      );
+      mocks.completeUpload.mockResolvedValue({
+        ...makeFileItem('backoff.bin', 20),
+        storageType: 'OSS',
+      });
+      const partCalls: Array<{ partNumber: number; at: number }> = [];
+      let part2Failures = 0;
+      mocks.uploadOssPart.mockImplementation(async (input: { partNumber: number }) => {
+        partCalls.push({ partNumber: input.partNumber, at: Date.now() });
+        if (input.partNumber === 2 && part2Failures < 2) {
+          part2Failures += 1;
+          throw new OssUploadError('network', '网络连接失败，无法上传分片到 OSS', {
+            retryable: true,
+          });
+        }
+        return { etag: etagForPart(input.partNumber), httpStatus: 200 };
+      });
+
+      const store = useUploadStore();
+      store.addFiles([makeFile('backoff.bin', 20)]);
+      await flushFakeAsync();
+      expect(partCalls).toHaveLength(2);
+
+      await vi.advanceTimersByTimeAsync(CHUNK_RETRY_BASE_DELAY_MS);
+      await flushFakeAsync();
+      expect(partCalls).toHaveLength(3);
+
+      await vi.advanceTimersByTimeAsync(CHUNK_RETRY_BASE_DELAY_MS * 2);
+      await flushFakeAsync();
+      await flushFakeAsync();
+      expect(store.tasks[0]?.status).toBe('success');
+
+      const part2Calls = partCalls.filter((call) => call.partNumber === 2);
+      expect(part2Calls).toHaveLength(3);
+      const firstPart2At = part2Calls[0]!.at;
+      expect(part2Calls[1]!.at - firstPart2At).toBe(CHUNK_RETRY_BASE_DELAY_MS);
+      expect(part2Calls[2]!.at - firstPart2At).toBe(CHUNK_RETRY_BASE_DELAY_MS * 3);
+      expect(partCalls.filter((call) => call.partNumber === 1)).toHaveLength(1);
+      // 分片 MD5 只计算一次/片，重试不重复计算也不重传已完成分片
+      expect(mocks.computeChunkMd5).toHaveBeenCalledTimes(2);
+      expect(mocks.reportUploadPart).toHaveBeenCalledTimes(2);
+      expect(mocks.reportUploadPart.mock.calls.map((call: unknown[]) => call[1]).sort()).toEqual([
+        0, 1,
+      ]);
+      expect(mocks.putUploadChunk).not.toHaveBeenCalled();
+      expect(mocks.completeUpload).toHaveBeenCalledTimes(1);
+      expect(store.tasks[0]).toMatchObject({
+        status: 'success',
+        uploadedChunks: [0, 1],
+        uploadedBytes: 20,
+        progress: 100,
+        errorMessage: '',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('OSS 分片重试耗尽进入 error，手动重试仅补传缺失且不重复上传已完成分片', async () => {
+    vi.useFakeTimers();
+    try {
+      const configStore = useConfigStore();
+      configStore.config = { ...config, uploadChunkConcurrency: 2, uploadChunkRetry: 2 };
+      mocks.computeChunkMd5.mockImplementation(async (blob: Blob) => chunkMd5ForSize(blob.size));
+      let initCall = 0;
+      mocks.initUpload.mockImplementation(async (payload: { totalSize: number }) => {
+        initCall += 1;
+        if (initCall === 1) {
+          return ossInitResponse(payload, { uploadedChunks: [] });
+        }
+        return ossInitResponse(payload, {
+          uploadedChunks: [0],
+          missingChunks: [1],
+          status: 'resumed',
+        });
+      });
+      let failPart2 = true;
+      const partCalls: number[] = [];
+      mocks.uploadOssPart.mockImplementation(async (input: { partNumber: number }) => {
+        partCalls.push(input.partNumber);
+        if (input.partNumber === 2 && failPart2) {
+          throw new OssUploadError('network', '网络连接失败，无法上传分片到 OSS', {
+            retryable: true,
+          });
+        }
+        return { etag: etagForPart(input.partNumber), httpStatus: 200 };
+      });
+      mocks.completeUpload.mockResolvedValue({
+        ...makeFileItem('exhausted.bin', 20),
+        storageType: 'OSS',
+      });
+
+      const store = useUploadStore();
+      store.addFiles([makeFile('exhausted.bin', 20)]);
+      await flushFakeAsync();
+      expect(partCalls).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(CHUNK_RETRY_BASE_DELAY_MS);
+      await flushFakeAsync();
+      expect(partCalls).toHaveLength(3);
+      await vi.advanceTimersByTimeAsync(CHUNK_RETRY_BASE_DELAY_MS * 2);
+      await flushFakeAsync(20);
+
+      expect(store.tasks[0]?.status).toBe('error');
+      expect(store.tasks[0]?.errorMessage).toBe('网络连接失败，无法上传分片到 OSS');
+      expect(partCalls.filter((partNumber) => partNumber === 2)).toHaveLength(3);
+      expect(partCalls.filter((partNumber) => partNumber === 1)).toHaveLength(1);
+      expect(mocks.reportUploadPart).toHaveBeenCalledTimes(1);
+      expect(mocks.reportUploadPart.mock.calls[0]?.[1]).toBe(0);
+      expect(mocks.completeUpload).not.toHaveBeenCalled();
+      expect(store.tasks[0]).toMatchObject({
+        uploadedChunks: [0],
+        uploadedBytes: 10,
+        progress: 50,
+      });
+
+      // 手动重试：重新 init 对齐服务端缺失分片，只补传分片 1
+      failPart2 = false;
+      store.retryTask(store.tasks[0]!.id);
+      await flushFakeAsync(20);
+      expect(store.tasks[0]?.status).toBe('success');
+      expect(initCall).toBe(2);
+      expect(mocks.computeFileFingerprint).toHaveBeenCalledTimes(1);
+      expect(partCalls.filter((partNumber) => partNumber === 1)).toHaveLength(1);
+      expect(partCalls.filter((partNumber) => partNumber === 2)).toHaveLength(4);
+      expect(mocks.reportUploadPart).toHaveBeenCalledTimes(2);
+      expect(mocks.reportUploadPart.mock.calls.map((call: unknown[]) => call[1])).toEqual([0, 1]);
+      expect(mocks.completeUpload).toHaveBeenCalledTimes(1);
+      expect(store.tasks[0]).toMatchObject({
+        uploadedChunks: [0, 1],
+        uploadedBytes: 20,
+        progress: 100,
+        resumedSkipped: 1,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('OSS 暂停中止在途直传且不取消会话；继续重新 init 对齐并仅补传缺失分片', async () => {
+    const configStore = useConfigStore();
+    configStore.config = { ...config, uploadChunkConcurrency: 1, uploadChunkRetry: 2 };
+    mocks.computeChunkMd5.mockImplementation(async (blob: Blob) => chunkMd5ForSize(blob.size));
+    let initCall = 0;
+    mocks.initUpload.mockImplementation(async (payload: { totalSize: number }) => {
+      initCall += 1;
+      if (initCall === 1) {
+        return ossInitResponse(payload, { uploadedChunks: [], missingChunks: [0, 1, 2] });
+      }
+      return ossInitResponse(payload, {
+        uploadedChunks: [0],
+        missingChunks: [1, 2],
+        status: 'resumed',
+      });
+    });
+    mocks.completeUpload.mockResolvedValue({
+      ...makeFileItem('pause-oss.bin', 30),
+      storageType: 'OSS',
+    });
+    const partNumbers: number[] = [];
+    let hangingSignal: AbortSignal | undefined;
+    let hangStarted = false;
+    mocks.uploadOssPart.mockImplementation(
+      (input: { partNumber: number; signal?: AbortSignal }) => {
+        partNumbers.push(input.partNumber);
+        if (input.partNumber === 2 && !hangStarted) {
+          hangStarted = true;
+          hangingSignal = input.signal;
+          return abortable(input.signal, new Promise<never>(() => {}));
+        }
+        return Promise.resolve({ etag: etagForPart(input.partNumber), httpStatus: 200 });
+      },
+    );
+
+    const store = useUploadStore();
+    store.addFiles([makeFile('pause-oss.bin', 30)]);
+    await vi.waitFor(() => {
+      expect(hangStarted).toBe(true);
+    });
+    expect(mocks.reportUploadPart).toHaveBeenCalledTimes(1);
+
+    store.pauseTask(store.tasks[0]!.id);
+    expect(store.tasks[0]?.status).toBe('paused');
+    expect(hangingSignal?.aborted).toBe(true);
+    expect(store.tasks[0]?.sessionId).toBe('session-oss-1');
+    expect(store.tasks[0]?.ossSession).not.toBeNull();
+    expect(store.tasks[0]?.uploadedChunks).toEqual([0]);
+    expect(store.tasks[0]?.uploadedBytes).toBe(10);
+    expect(store.tasks[0]?.progress).toBeCloseTo(33.33, 2);
+    expect(mocks.cancelUpload).not.toHaveBeenCalled();
+    expect(initCall).toBe(1);
+
+    store.resumeTask(store.tasks[0]!.id);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('success');
+    });
+
+    expect(initCall).toBe(2);
+    expect(mocks.computeFileFingerprint).toHaveBeenCalledTimes(1);
+    // 分片 0 只上传一次；暂停中止的分片 1 在继续后补传，随后上传分片 2
+    expect(partNumbers).toEqual([1, 2, 2, 3]);
+    expect(mocks.reportUploadPart).toHaveBeenCalledTimes(3);
+    expect(mocks.reportUploadPart.mock.calls.map((call: unknown[]) => call[1])).toEqual([0, 1, 2]);
+    expect(mocks.cancelUpload).not.toHaveBeenCalled();
+    expect(mocks.putUploadChunk).not.toHaveBeenCalled();
+    expect(store.tasks[0]).toMatchObject({
+      status: 'success',
+      storageType: 'OSS',
+      uploadedChunks: [0, 1, 2],
+      uploadedBytes: 30,
+      progress: 100,
+      resumedSkipped: 1,
+    });
+  });
+
+  it('OSS 继续后立即暂停（init 在途）中止 init 并保持 paused，不调度分片', async () => {
+    const configStore = useConfigStore();
+    configStore.config = { ...config, uploadChunkConcurrency: 1 };
+    let initCall = 0;
+    const initSignals: AbortSignal[] = [];
+    mocks.initUpload.mockImplementation(
+      (payload: { totalSize: number }, options?: { signal?: AbortSignal }) => {
+        initCall += 1;
+        if (options?.signal) {
+          initSignals.push(options.signal);
+        }
+        if (initCall === 1) {
+          return Promise.resolve(ossInitResponse(payload));
+        }
+        if (initCall === 2) {
+          return abortable(
+            options?.signal,
+            new Promise<never>(() => {
+              // 等待暂停中止
+            }),
+          );
+        }
+        return Promise.resolve(
+          ossInitResponse(payload, {
+            uploadedChunks: [0],
+            missingChunks: [1],
+            status: 'resumed',
+          }),
+        );
+      },
+    );
+    mocks.completeUpload.mockResolvedValue({
+      ...makeFileItem('pause-init.bin', 20),
+      storageType: 'OSS',
+    });
+    const partCalls: number[] = [];
+    let firstSignal: AbortSignal | undefined;
+    mocks.uploadOssPart.mockImplementation(
+      (input: { partNumber: number; signal?: AbortSignal }) => {
+        partCalls.push(input.partNumber);
+        if (partCalls.length === 1) {
+          firstSignal = input.signal;
+          return abortable(input.signal, new Promise<never>(() => {}));
+        }
+        return Promise.resolve({ etag: etagForPart(input.partNumber), httpStatus: 200 });
+      },
+    );
+
+    const store = useUploadStore();
+    store.addFiles([makeFile('pause-init.bin', 20)]);
+    await vi.waitFor(() => {
+      expect(firstSignal).toBeDefined();
+    });
+    store.pauseTask(store.tasks[0]!.id);
+    expect(firstSignal?.aborted).toBe(true);
+    expect(store.tasks[0]?.status).toBe('paused');
+
+    store.resumeTask(store.tasks[0]!.id);
+    await vi.waitFor(() => {
+      expect(initCall).toBe(2);
+    });
+    // resume 后 init 在途时状态仍为 waiting，此时再次暂停应中止 init 且不启动分片
+    expect(store.tasks[0]?.status).toBe('waiting');
+    store.pauseTask(store.tasks[0]!.id);
+    expect(initSignals[1]?.aborted).toBe(true);
+    expect(store.tasks[0]?.status).toBe('paused');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(partCalls).toEqual([1]);
+    expect(store.tasks[0]?.sessionId).toBe('session-oss-1');
+
+    store.resumeTask(store.tasks[0]!.id);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('success');
+    });
+    expect(initCall).toBe(3);
+    expect(partCalls).toEqual([1, 2]);
+    expect(store.tasks[0]).toMatchObject({
+      uploadedChunks: [0, 1],
+      progress: 100,
+      resumedSkipped: 1,
+    });
+  });
+
+  it('OSS 取消中止全部在途请求并调用 DELETE（204）清理本地任务', async () => {
+    const configStore = useConfigStore();
+    configStore.config = { ...config, uploadChunkConcurrency: 2 };
+    mocks.initUpload.mockImplementation(async (payload: { totalSize: number }) =>
+      ossInitResponse(payload),
+    );
+    const signals: AbortSignal[] = [];
+    mocks.uploadOssPart.mockImplementation((input: { signal?: AbortSignal }) => {
+      if (input.signal) {
+        signals.push(input.signal);
+      }
+      return abortable(input.signal, new Promise<never>(() => {}));
+    });
+    mocks.cancelUpload.mockResolvedValue(undefined); // 模拟 DELETE 204 无响应体
+
+    const store = useUploadStore();
+    store.addFiles([makeFile('cancel-all.bin', 30)]);
+    await vi.waitFor(() => {
+      expect(signals).toHaveLength(2);
+    });
+    await store.cancelTask(store.tasks[0]!.id);
+
+    expect(signals.every((signal) => signal.aborted)).toBe(true);
+    expect(mocks.cancelUpload).toHaveBeenCalledWith('session-oss-1');
+    expect(store.tasks).toHaveLength(0);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(mocks.reportUploadPart).not.toHaveBeenCalled();
+    expect(mocks.completeUpload).not.toHaveBeenCalled();
+    expect(mocks.putUploadChunk).not.toHaveBeenCalled();
+  });
+
+  it('OSS 取消接口失败不阻塞本地清理，等待任务继续启动', async () => {
+    const configStore = useConfigStore();
+    configStore.config = { ...config, uploadMaxFiles: 1, uploadChunkConcurrency: 1 };
+    mocks.initUpload.mockImplementation(async (payload: { totalSize: number; fileName: string }) =>
+      ossInitResponse(payload, {
+        sessionId: payload.fileName === 'failing.bin' ? 'session-cancel-fail' : 'session-next',
+      }),
+    );
+    mocks.cancelUpload.mockRejectedValue(new ApiError('NETWORK_ERROR', '网络异常', undefined));
+    let firstSignal: AbortSignal | undefined;
+    let uploadCall = 0;
+    mocks.uploadOssPart.mockImplementation(
+      (input: { partNumber: number; signal?: AbortSignal }) => {
+        uploadCall += 1;
+        if (uploadCall === 1) {
+          firstSignal = input.signal;
+          return abortable(input.signal, new Promise<never>(() => {}));
+        }
+        return Promise.resolve({ etag: etagForPart(input.partNumber), httpStatus: 200 });
+      },
+    );
+    mocks.completeUpload.mockResolvedValue({
+      ...makeFileItem('next.bin', 10),
+      storageType: 'OSS',
+    });
+
+    const store = useUploadStore();
+    store.addFiles([makeFile('failing.bin', 10), makeFile('next.bin', 10)]);
+    await vi.waitFor(() => {
+      expect(firstSignal).toBeDefined();
+    });
+    expect(store.tasks[1]?.status).toBe('waiting');
+
+    await expect(store.cancelTask(store.tasks[0]!.id)).resolves.toBeUndefined();
+    expect(firstSignal?.aborted).toBe(true);
+    expect(mocks.cancelUpload).toHaveBeenCalledWith('session-cancel-fail');
+    expect(store.tasks).toHaveLength(1);
+
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('success');
+    });
+    expect(store.tasks[0]?.sessionId).toBe('session-next');
+    expect(mocks.initUpload).toHaveBeenCalledTimes(2);
+    expect(mocks.completeUpload).toHaveBeenCalledWith(
+      'session-next',
+      expect.objectContaining({ signal: expect.anything() }),
+    );
+  });
+
+  it('OSS 进度按成功分片字节数实时计算并节流写入，最后一片大小正确', async () => {
+    vi.useFakeTimers();
+    try {
+      const configStore = useConfigStore();
+      configStore.config = { ...config, uploadChunkConcurrency: 3, uploadChunkRetry: 2 };
+      mocks.computeChunkMd5.mockImplementation(async (blob: Blob) => chunkMd5ForSize(blob.size));
+      mocks.initUpload.mockImplementation(async (payload: { totalSize: number }) =>
+        ossInitResponse(payload),
+      );
+      mocks.completeUpload.mockResolvedValue({
+        ...makeFileItem('throttle.bin', 25),
+        storageType: 'OSS',
+      });
+      const resolvers = new Map<number, () => void>();
+      const blobSizes = new Map<number, number>();
+      mocks.uploadOssPart.mockImplementation(
+        (input: { partNumber: number; data: Blob }) =>
+          new Promise((resolve) => {
+            blobSizes.set(input.partNumber, input.data.size);
+            resolvers.set(input.partNumber, () =>
+              resolve({ etag: etagForPart(input.partNumber), httpStatus: 200 }),
+            );
+          }),
+      );
+
+      const store = useUploadStore();
+      store.addFiles([makeFile('throttle.bin', 25)]);
+      await flushFakeAsync();
+      expect(resolvers.size).toBe(3);
+      expect(blobSizes.get(1)).toBe(10);
+      expect(blobSizes.get(2)).toBe(10);
+      expect(blobSizes.get(3)).toBe(5);
+
+      const resolvePart = async (partNumber: number): Promise<void> => {
+        const resolve = resolvers.get(partNumber);
+        expect(resolve).toBeDefined();
+        resolvers.delete(partNumber);
+        resolve?.();
+        await flushFakeAsync();
+      };
+
+      await resolvePart(1);
+      expect(store.tasks[0]?.uploadedChunks).toEqual([0]);
+      expect(store.tasks[0]?.uploadedBytes).toBe(0);
+      expect(store.tasks[0]?.progress).toBe(0);
+      await vi.advanceTimersByTimeAsync(UPLOAD_PROGRESS_THROTTLE_MS);
+      expect(store.tasks[0]?.uploadedBytes).toBe(10);
+      expect(store.tasks[0]?.progress).toBe(40);
+
+      await resolvePart(2);
+      expect(store.tasks[0]?.uploadedChunks).toEqual([0, 1]);
+      expect(store.tasks[0]?.uploadedBytes).toBe(10);
+      expect(store.tasks[0]?.progress).toBe(40);
+      await vi.advanceTimersByTimeAsync(UPLOAD_PROGRESS_THROTTLE_MS);
+      expect(store.tasks[0]?.uploadedBytes).toBe(20);
+      expect(store.tasks[0]?.progress).toBe(80);
+
+      await resolvePart(3);
+      expect(store.tasks[0]?.status).toBe('success');
+      expect(store.tasks[0]?.uploadedBytes).toBe(25);
+      expect(store.tasks[0]?.progress).toBe(100);
+      expect(mocks.reportUploadPart).toHaveBeenCalledTimes(3);
+      expect(mocks.completeUpload).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('OSS 边界：整分片倍数与中文/特殊文件名保持原文件名并正确分片', async () => {
+    const configStore = useConfigStore();
+    configStore.config = { ...config, uploadChunkConcurrency: 1 };
+    const fileName = '项目 报告（最终版） #1 100% & 空格.pdf';
+    mocks.computeChunkMd5.mockImplementation(async (blob: Blob) => chunkMd5ForSize(blob.size));
+    mocks.initUpload.mockImplementation(async (payload: { totalSize: number }) =>
+      ossInitResponse(payload),
+    );
+    const dataSizes: number[] = [];
+    mocks.uploadOssPart.mockImplementation(async (input: { partNumber: number; data: Blob }) => {
+      dataSizes.push(input.data.size);
+      return { etag: etagForPart(input.partNumber), httpStatus: 200 };
+    });
+    mocks.completeUpload.mockResolvedValue({
+      ...makeFileItem(fileName, 30),
+      storageType: 'OSS',
+    });
+
+    const store = useUploadStore();
+    const result = store.addFiles([makeFile(fileName, 30)]);
+    expect(result.rejected).toEqual([]);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('success');
+    });
+
+    expect(mocks.initUpload).toHaveBeenCalledWith(
+      expect.objectContaining({ fileName, totalSize: 30 }),
+      expect.anything(),
+    );
+    expect(dataSizes).toEqual([10, 10, 10]);
+    expect(
+      mocks.uploadOssPart.mock.calls.map(
+        (call: unknown[]) => (call[0] as { partNumber: number }).partNumber,
+      ),
+    ).toEqual([1, 2, 3]);
+    expect(mocks.reportUploadPart).toHaveBeenCalledTimes(3);
+    expect(
+      mocks.reportUploadPart.mock.calls.map(
+        (call: unknown[]) => (call[2] as { size: number }).size,
+      ),
+    ).toEqual([10, 10, 10]);
+    expect(mocks.putUploadChunk).not.toHaveBeenCalled();
+    expect(store.tasks[0]).toMatchObject({
+      status: 'success',
+      fileName,
+      size: 30,
+      totalChunks: 3,
+      uploadedChunks: [0, 1, 2],
+      uploadedBytes: 30,
+      progress: 100,
+      finalName: fileName,
+    });
+  });
+
+  it('OSS 仅调度缺失分片：过滤已上传、重复与越界索引，不重复上传', async () => {
+    mocks.initUpload.mockImplementation(async (payload: { totalSize: number }) =>
+      ossInitResponse(payload, {
+        uploadedChunks: [0],
+        missingChunks: [0, 1, 1, 2, 2, 99, -1],
+      }),
+    );
+    mocks.completeUpload.mockResolvedValue({
+      ...makeFileItem('dedupe.bin', 30),
+      storageType: 'OSS',
+    });
+
+    const store = useUploadStore();
+    store.addFiles([makeFile('dedupe.bin', 30)]);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('success');
+    });
+
+    expect(mocks.uploadOssPart).toHaveBeenCalledTimes(2);
+    expect(
+      mocks.uploadOssPart.mock.calls
+        .map((call: unknown[]) => (call[0] as { partNumber: number }).partNumber)
+        .sort((left, right) => left - right),
+    ).toEqual([2, 3]);
+    expect(mocks.reportUploadPart).toHaveBeenCalledTimes(2);
+    expect(
+      mocks.reportUploadPart.mock.calls
+        .map((call: unknown[]) => call[1] as number)
+        .sort((left, right) => left - right),
+    ).toEqual([1, 2]);
+    expect(store.tasks[0]).toMatchObject({
+      uploadedChunks: [0, 1, 2],
+      progress: 100,
+      resumedSkipped: 1,
+    });
+  });
+
+  it('超限文件前置拒绝：不计算哈希，不调用 init、直传或本地分片接口', async () => {
+    const configStore = useConfigStore();
+    configStore.config = { ...config, maxFileSize: 20 };
+    const store = useUploadStore();
+    const result = store.addFiles([makeFile('超限 文件.bin', 21)]);
+    expect(result.addedIds).toEqual([]);
+    expect(result.rejected).toHaveLength(1);
+    expect(result.rejected[0]?.fileName).toBe('超限 文件.bin');
+    expect(result.rejected[0]?.reason).toContain('超过限制');
+    expect(store.tasks).toHaveLength(0);
+    await Promise.resolve();
+    expect(mocks.computeFileFingerprint).not.toHaveBeenCalled();
+    expect(mocks.initUpload).not.toHaveBeenCalled();
+    expect(mocks.uploadOssPart).not.toHaveBeenCalled();
+    expect(mocks.putUploadChunk).not.toHaveBeenCalled();
+  });
+
+  it('OSS 4xx 参数错误不重试并直接进入 error，不调用上报/complete', async () => {
+    const configStore = useConfigStore();
+    configStore.config = { ...config, uploadChunkRetry: 3 };
+    mocks.initUpload.mockImplementation(async (payload: { totalSize: number }) =>
+      ossInitResponse(payload),
+    );
+    const message = 'OSS 分片上传失败（HTTP 400，InvalidArgument）';
+    mocks.uploadOssPart.mockRejectedValue(
+      new OssUploadError('oss', message, {
+        httpStatus: 400,
+        ossCode: 'InvalidArgument',
+        retryable: false,
+      }),
+    );
+
+    const store = useUploadStore();
+    store.addFiles([makeFile('bad-arg.bin', 10)]);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('error');
+    });
+
+    expect(mocks.uploadOssPart).toHaveBeenCalledTimes(1);
+    expect(store.tasks[0]?.errorMessage).toBe(message);
+    expect(store.tasks[0]?.uploadedChunks).toEqual([]);
+    expect(store.tasks[0]?.progress).toBe(0);
+    expect(mocks.reportUploadPart).not.toHaveBeenCalled();
+    expect(mocks.completeUpload).not.toHaveBeenCalled();
+  });
+
+  it('OSS 鉴权 403 交由续期钩子刷新后重试当前分片，使用新凭证且不消耗重试次数', async () => {
+    const configStore = useConfigStore();
+    configStore.config = { ...config, uploadChunkRetry: 0 };
+    mocks.initUpload.mockImplementation(async (payload: { totalSize: number }) =>
+      ossInitResponse(payload),
+    );
+    const refreshed: UploadOssCredentials = {
+      ...TEMP_CREDENTIALS,
+      accessKeyId: 'STS.refreshed-upload-key-id',
+      accessKeySecret: 'refreshed-upload-secret',
+      securityToken: 'refreshed-upload-token',
+      expiration: '2026-12-24T16:00:00.000Z',
+    };
+    const authMessage = 'OSS 鉴权失败或临时凭证已过期（HTTP 403，SecurityTokenExpired）';
+    const reasons: string[] = [];
+    let hookCalls = 0;
+    const handler: OssCredentialRefreshHandler = vi.fn(
+      async (_task: UploadTask, context: { reason: 'before-upload' | 'auth-error' }) => {
+        reasons.push(context.reason);
+        hookCalls += 1;
+        if (context.reason === 'before-upload' && hookCalls === 1) {
+          return { ...TEMP_CREDENTIALS };
+        }
+        return { ...refreshed };
+      },
+    );
+    let attempts = 0;
+    mocks.uploadOssPart.mockImplementation(async (input: { credentials: UploadOssCredentials }) => {
+      attempts += 1;
+      if (attempts === 1) {
+        expect(input.credentials).toEqual(TEMP_CREDENTIALS);
+        throw new OssUploadError('auth', authMessage, {
+          httpStatus: 403,
+          ossCode: 'SecurityTokenExpired',
+          retryable: false,
+          requiresCredentialRefresh: true,
+        });
+      }
+      expect(input.credentials).toEqual(refreshed);
+      return { etag: etagForPart(1), httpStatus: 200 };
+    });
+    mocks.completeUpload.mockResolvedValue({
+      ...makeFileItem('refresh.bin', 10),
+      storageType: 'OSS',
+    });
+
+    const store = useUploadStore();
+    store.setOssCredentialRefreshHandler(handler);
+    store.addFiles([makeFile('refresh.bin', 10)]);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('success');
+    });
+
+    expect(reasons).toEqual(['before-upload', 'auth-error', 'before-upload']);
+    expect(handler).toHaveBeenCalledTimes(3);
+    expect(mocks.uploadOssPart).toHaveBeenCalledTimes(2);
+    expect(store.tasks[0]?.ossSession?.credentials).toEqual(refreshed);
+    expect(mocks.reportUploadPart).toHaveBeenCalledTimes(1);
+    expect(store.tasks[0]?.progress).toBe(100);
+  });
+
+  it('OSS 鉴权错误经续期后仍失败时最多重试一次，不无限重试', async () => {
+    const configStore = useConfigStore();
+    configStore.config = { ...config, uploadChunkRetry: 3 };
+    mocks.initUpload.mockImplementation(async (payload: { totalSize: number }) =>
+      ossInitResponse(payload),
+    );
+    const authMessage = 'OSS 鉴权失败或临时凭证已过期（HTTP 403，SecurityTokenExpired）';
+    mocks.uploadOssPart.mockRejectedValue(
+      new OssUploadError('auth', authMessage, {
+        httpStatus: 403,
+        ossCode: 'SecurityTokenExpired',
+        retryable: false,
+        requiresCredentialRefresh: true,
+      }),
+    );
+    let handlerCalls = 0;
+    const handler: OssCredentialRefreshHandler = vi.fn(async () => {
+      handlerCalls += 1;
+      return { ...TEMP_CREDENTIALS, securityToken: `refreshed-token-${handlerCalls}` };
+    });
+
+    const store = useUploadStore();
+    store.setOssCredentialRefreshHandler(handler);
+    store.addFiles([makeFile('auth-still-fail.bin', 10)]);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('error');
+    });
+    expect(mocks.uploadOssPart).toHaveBeenCalledTimes(2);
+    expect(handlerCalls).toBe(3);
+    expect(store.tasks[0]?.errorMessage).toBe(authMessage);
+    expect(mocks.reportUploadPart).not.toHaveBeenCalled();
+    expect(mocks.completeUpload).not.toHaveBeenCalled();
   });
 });
