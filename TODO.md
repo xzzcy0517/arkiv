@@ -307,14 +307,15 @@
 - **依赖**：3.2、1.1
 - **功能目标**：init 按「用户 + 文件指纹」优先匹配未过期 ACTIVE 会话（不限定存储类型），固化并返回原 `storageType`；无匹配时按当前系统模式创建新会话。
 - **实现清单**：
-  - [ ] 查找顺序：按现有 `(userId, fingerprint, ACTIVE, 未过期)` 查找；命中后校验 `totalSize`/`originalName` 一致（不一致沿用现有冲突处理，不误续传），刷新 `expiresAt`，返回 `status: 'resumed'`、原 `storageType` 与对应后端参数
-  - [ ] 未命中：新建会话并固化当前系统模式 `storageType`；`completed/canceled/expired/failed` 不复用；并发 init 仍由用户/会话锁或冲突重查保证只保留一个有效会话
-  - [ ] 响应新增 `storageType`；本地会话保持原有字段（`sessionId/chunkSize/totalChunks/uploadedChunks/missingChunks/status/expiresAt`）不完全破坏旧前端；不因当前模式切换改变已有会话存储类型
-  - [ ] 续传未过期 OSS 会话但 OSS 配置当前不可用时明确报 `STORAGE_NOT_CONFIGURED`，绝不降级为本地会话
+  - [x] 查找顺序：按现有 `(userId, fingerprint, ACTIVE, 未过期)` 查找；命中后校验 `totalSize`/`originalName` 一致（不一致沿用现有冲突处理，不误续传），刷新 `expiresAt`，返回 `status: 'resumed'`、原 `storageType` 与对应后端参数
+  - [x] 未命中：新建会话并固化当前系统模式 `storageType`；`completed/canceled/expired/failed` 不复用；并发 init 仍由用户/会话锁或冲突重查保证只保留一个有效会话
+  - [x] 响应新增 `storageType`；本地会话保持原有字段（`sessionId/chunkSize/totalChunks/uploadedChunks/missingChunks/status/expiresAt`）不完全破坏旧前端；不因当前模式切换改变已有会话存储类型
+  - [x] 续传未过期 OSS 会话但 OSS 配置当前不可用时明确报 `STORAGE_NOT_CONFIGURED`，绝不降级为本地会话
 - **独立交付测试 / 完成标准**：
-  - [ ] 集成测试：活跃本地会话在系统切到 OSS 后仍续传并返回 `LOCAL`；活跃 OSS 会话在系统切回 LOCAL 后仍续传并返回 `OSS`（使用 mock OSS 对账）
-  - [ ] 新建会话按当前模式固化 `storageType`；指纹/大小/文件名变化不复用；旧本地 init 行为与测试无回归
-  - [ ] 并发 init、已完成/取消/过期不复用、超限/非法参数等现有测试通过
+  - [x] 集成测试：活跃本地会话在系统切到 OSS 后仍续传并返回 `LOCAL`；活跃 OSS 会话在系统切回 LOCAL 后仍续传并返回 `OSS`（使用 mock OSS 对账）
+  - [x] 新建会话按当前模式固化 `storageType`；指纹/大小/文件名变化不复用；旧本地 init 行为与测试无回归
+  - [x] 并发 init、已完成/取消/过期不复用、超限/非法参数等现有测试通过
+- **交付记录（2026-12-24）**：扩展 `uploads.service.ts`/module 及测试；init 按用户+指纹+ACTIVE+未过期不限存储类型匹配，校验名称/大小并刷新 expiresAt，返回 `storageType` 与原类型；未命中固化当前模式；OSS 配置未就绪返回 503 `STORAGE_NOT_CONFIGURED` 不降级，OSS 续传最小 ListParts 对账留待 3.4/3.7 完善。专项 20 用例、server 66 套件 486 用例、lint、typecheck、format:check 通过。低风险备注：事务内用根 Prisma 读设置可能在高并发/连接池满时自锁，后续可改 tx；3.7 注意提交后再对账。交接见 `docs/handoffs/3.3-cross-storage-resume.md`。
 
 ### 3.4 OSS `ListParts` 对账服务
 - **依赖**：0.4

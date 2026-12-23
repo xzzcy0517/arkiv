@@ -105,6 +105,7 @@ describe('上传会话创建与恢复接口', () => {
       .send(body);
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({
+      storageType: 'LOCAL',
       chunkSize: CHUNK_SIZE,
       totalChunks: 2,
       uploadedChunks: [],
@@ -190,9 +191,11 @@ describe('上传会话创建与恢复接口', () => {
         'missingChunks',
         'sessionId',
         'status',
+        'storageType',
         'totalChunks',
         'uploadedChunks',
       ]);
+      expect(response.storageType).toBe('LOCAL');
       const session = await ctx.prisma.uploadSession.findUniqueOrThrow({
         where: { id: response.sessionId as string },
       });
@@ -404,12 +407,12 @@ describe('上传会话创建与恢复接口', () => {
     expect(await ctx.prisma.uploadSession.count()).toBe(1);
   });
 
-  it('已完成/已取消/已过期会话不复用，过期会话顺手标记 EXPIRED', async () => {
+  it('已完成/已取消/已失败/已过期会话不复用，过期会话顺手标记 EXPIRED', async () => {
     const { cookie } = await setupUserAndCookie();
     const body = metadata();
     const server = ctx.app.getHttpServer();
 
-    for (const status of ['COMPLETED', 'CANCELED'] as const) {
+    for (const status of ['COMPLETED', 'CANCELED', 'FAILED'] as const) {
       const created = await request(server)
         .post('/api/uploads/init')
         .set('Cookie', cookie)

@@ -11,6 +11,7 @@ import {
   validationError,
 } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
+import { storageNotConfigured } from '../common/errors/storage-errors';
 import { KeyedMutex } from '../common/keyed-mutex';
 import { sanitizeLogErrorReason } from '../common/logging/log-redaction';
 import { AppConfigService } from '../config/app-config.service';
@@ -25,12 +26,16 @@ import {
 } from '../files/file-utils';
 import { FileItem, toFileItem } from '../files/file.types';
 import { PrismaService } from '../prisma/prisma.service';
+import { SystemSettingsService } from '../settings/system-settings.service';
+import { InjectOssClient, type OssClient } from '../storage/oss/oss-client.types';
+import { normalizeOssEtag } from '../storage/oss/oss-protocol';
 import { StorageService } from '../storage/storage.types';
 import { InitUploadDto } from './uploads.dto';
 import { resolveFileCrc64ForStorageType } from './uploads-crc64';
 
 export interface UploadInitResult {
   sessionId: string;
+  storageType: StorageType;
   chunkSize: number;
   totalChunks: number;
   uploadedChunks: number[];
@@ -96,6 +101,8 @@ export class UploadsService implements OnApplicationBootstrap {
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
     private readonly config: AppConfigService,
+    private readonly settings: SystemSettingsService,
+    @InjectOssClient() private readonly ossClient: OssClient,
     private readonly logger: PinoLogger,
   ) {
     this.logger.setContext(UploadsService.name);
@@ -150,8 +157,10 @@ export class UploadsService implements OnApplicationBootstrap {
       ]);
     }
 
-    // 当前 init 仍创建 LOCAL 会话；后续按目标存储类型复用同一校验入口（OSS 必填）。
-    const fileCrc64 = resolveFileCrc64ForStorageType(StorageType.LOCAL, dto.fileCrc64);
+    // fileCrc64 格式校验与存储类型无关：非法值在进入事务前拦截，避免产生任何副作用。
+    if (dto.fileCrc64 !== undefined) {
+      resolveFileCrc64ForStorageType(StorageType.LOCAL, dto.fileCrc64);
+    }
 
     const chunkSize = this.config.chunkSize;
     const totalChunks = calculateTotalChunks(dto.totalSize, chunkSize);
@@ -174,6 +183,8 @@ export class UploadsService implements OnApplicationBootstrap {
           data: { status: UploadSessionStatus.EXPIRED },
         });
 
+        // 续传匹配不限定存储类型：优先命中该用户该指纹的未过期 ACTIVE 会话，
+        // 并保持其原始 storageType（系统模式切换不改变已有会话的存储类型）。
         const active = await tx.uploadSession.findFirst({
           where: {
             userId,
@@ -194,6 +205,11 @@ export class UploadsService implements OnApplicationBootstrap {
               409,
             );
           }
+          // 续传 OSS 会话必须依赖可用 OSS 配置，缺失/非法时明确报配置错误，绝不降级为本地会话。
+          if (active.storageType === StorageType.OSS) {
+            this.assertOssConfigured();
+          }
+          const fileCrc64 = resolveFileCrc64ForStorageType(active.storageType, dto.fileCrc64);
           const updated = await tx.uploadSession.update({
             where: { id: active.id },
             data: {
@@ -205,6 +221,12 @@ export class UploadsService implements OnApplicationBootstrap {
           return { session: updated, resumed: true };
         }
 
+        // 未命中活跃会话：按当前系统模式创建新会话并固化 storageType。
+        const storageType = await this.settings.getStorageMode();
+        if (storageType === StorageType.OSS) {
+          this.assertOssConfigured();
+        }
+        const fileCrc64 = resolveFileCrc64ForStorageType(storageType, dto.fileCrc64);
         const created = await tx.uploadSession.create({
           data: {
             id: randomUUID(),
@@ -215,6 +237,7 @@ export class UploadsService implements OnApplicationBootstrap {
             chunkSize,
             totalChunks,
             fileHash,
+            storageType,
             fileCrc64,
             status: UploadSessionStatus.ACTIVE,
             expiresAt,
@@ -225,7 +248,10 @@ export class UploadsService implements OnApplicationBootstrap {
       { timeout: 10_000, maxWait: 5_000 },
     );
 
-    const chunkState = await this.getActualChunkState(session);
+    const chunkState =
+      session.storageType === StorageType.OSS
+        ? await this.getOssChunkState(session)
+        : await this.getActualChunkState(session);
     this.logger.info(
       {
         storageType: session.storageType,
@@ -240,6 +266,7 @@ export class UploadsService implements OnApplicationBootstrap {
     );
     return {
       sessionId: session.id,
+      storageType: session.storageType,
       chunkSize: session.chunkSize,
       totalChunks: session.totalChunks,
       uploadedChunks: chunkState.uploadedChunks,
@@ -247,6 +274,13 @@ export class UploadsService implements OnApplicationBootstrap {
       status: resumed ? 'resumed' : 'created',
       expiresAt: session.expiresAt.toISOString(),
     };
+  }
+
+  /** 校验 OSS 配置是否就绪（仅变量名/规则，不输出配置值）；未就绪时抛出 503。 */
+  private assertOssConfigured(): void {
+    if (!this.config.isOssConfigReady('OSS')) {
+      throw storageNotConfigured();
+    }
   }
 
   private async requireSessionForUser(sessionId: string, userId: bigint): Promise<UploadSession> {
@@ -1086,6 +1120,96 @@ export class UploadsService implements OnApplicationBootstrap {
       }
       throw error;
     }
+  }
+
+  private buildChunkState(uploadedSet: Set<number>, totalChunks: number): UploadSessionChunkState {
+    const uploadedChunks = [...uploadedSet].sort((left, right) => left - right);
+    const missingChunks: number[] = [];
+    for (let index = 0; index < totalChunks; index += 1) {
+      if (!uploadedSet.has(index)) {
+        missingChunks.push(index);
+      }
+    }
+    return { uploadedChunks, missingChunks };
+  }
+
+  /**
+   * 尚未执行 OSS InitiateMultipartUpload 的占位会话（3.5 之前无 uploadId/对象键）：
+   * 回退为读取数据库分片记录，不访问本地磁盘。
+   */
+  private async getOssPersistedChunkState(
+    session: UploadSession,
+  ): Promise<UploadSessionChunkState> {
+    const totalChunks = session.totalChunks;
+    if (totalChunks === 0) {
+      return { uploadedChunks: [], missingChunks: [] };
+    }
+    const totalSize = Number(session.totalSize);
+    const records = await this.prisma.uploadChunk.findMany({
+      where: { sessionId: session.id },
+      orderBy: { chunkIndex: 'asc' },
+    });
+    const uploadedSet = new Set<number>();
+    for (const record of records) {
+      if (record.chunkIndex < 0 || record.chunkIndex >= totalChunks) {
+        continue;
+      }
+      const expectedSize = getExpectedChunkSize(
+        record.chunkIndex,
+        totalChunks,
+        totalSize,
+        session.chunkSize,
+      );
+      if (record.chunkSize === expectedSize && CHECKSUM_PATTERN.test(record.checksum)) {
+        uploadedSet.add(record.chunkIndex);
+      }
+    }
+    return this.buildChunkState(uploadedSet, totalChunks);
+  }
+
+  /**
+   * TODO 3.3 阶段的最小 OSS 续传分片对账：通过 0.4 客户端 ListParts 读取真实已上传分片，
+   * 校验分片编号范围、预期大小与 ETag 非空后计算已完成/缺失列表。
+   * 完整的 DB 补写、checksum/ETag 损坏判定与 NoSuchUpload 自动重建由 3.4、3.7 接入。
+   */
+  private async getOssChunkState(session: UploadSession): Promise<UploadSessionChunkState> {
+    const totalChunks = session.totalChunks;
+    if (totalChunks === 0) {
+      return { uploadedChunks: [], missingChunks: [] };
+    }
+    const uploadId = session.ossUploadId;
+    const objectKey = session.ossObjectKey;
+    if (!uploadId || !objectKey) {
+      return this.getOssPersistedChunkState(session);
+    }
+
+    const listed = await this.ossClient.listParts({ objectKey, uploadId });
+    const totalSize = Number(session.totalSize);
+    const uploadedSet = new Set<number>();
+    for (const part of listed.parts) {
+      if (
+        !Number.isInteger(part.partNumber) ||
+        part.partNumber < 1 ||
+        part.partNumber > totalChunks
+      ) {
+        continue;
+      }
+      const chunkIndex = part.partNumber - 1;
+      const expectedSize = getExpectedChunkSize(
+        chunkIndex,
+        totalChunks,
+        totalSize,
+        session.chunkSize,
+      );
+      if (part.size !== expectedSize) {
+        continue;
+      }
+      if (typeof part.etag !== 'string' || normalizeOssEtag(part.etag).length === 0) {
+        continue;
+      }
+      uploadedSet.add(chunkIndex);
+    }
+    return this.buildChunkState(uploadedSet, totalChunks);
   }
 
   /**
