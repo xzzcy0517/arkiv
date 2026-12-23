@@ -165,6 +165,13 @@ describe('POST /api/uploads/:sessionId/complete OSS 合并前分片完整性核�
     errorSpy.mockClear();
   });
 
+  afterEach(() => {
+    // 对账/完成/0 字节全流程不调用 GetObject、不使用浏览器 STS 凭证，所有日志保持脱敏。
+    expect(ossFake.calls.filter((call) => call.operation === 'getObject')).toHaveLength(0);
+    expect(stsFake.calls).toHaveLength(0);
+    expectNoCredentialLeaks(serializedLogs());
+  });
+
   async function setupUser(username: string): Promise<{ userId: bigint; cookie: string }> {
     const user = await createTestUser(prisma, { username });
     const cookie = await loginTestUser(app, username, 'TestPass1');
@@ -323,6 +330,28 @@ describe('POST /api/uploads/:sessionId/complete OSS 合并前分片完整性核�
     expect(serialized).not.toContain(BUCKET);
   }
 
+  function serializedLogs(): string {
+    return [debugSpy, infoSpy, warnSpy, errorSpy]
+      .flatMap((spy) => spy.mock.calls as unknown[][])
+      .map((call) => JSON.stringify(call))
+      .join('\n');
+  }
+
+  function expectNoCredentialLeaks(text: string): void {
+    for (const marker of [
+      PERMANENT_ACCESS_KEY_ID,
+      PERMANENT_ACCESS_KEY_SECRET,
+      TEMP_ACCESS_KEY_ID,
+      TEMP_ACCESS_KEY_SECRET,
+      TEMP_SECURITY_TOKEN,
+    ]) {
+      expect(text).not.toContain(marker);
+    }
+    expect(text).not.toContain('LTAI');
+    expect(text).not.toContain('STS.');
+    expect(text).not.toContain('secret-marker');
+  }
+
   async function getSessionRow(sessionId: string) {
     return prisma.uploadSession.findUniqueOrThrow({ where: { id: sessionId } });
   }
@@ -416,13 +445,10 @@ describe('POST /api/uploads/:sessionId/complete OSS 合并前分片完整性核�
     expect((await getSessionRow(session.sessionId)).status).toBe('COMPLETED');
     expect(await prisma.file.count()).toBe(1);
 
-    const serializedLogs = [debugSpy, infoSpy, warnSpy, errorSpy]
-      .flatMap((spy) => spy.mock.calls as unknown[][])
-      .map((call) => JSON.stringify(call))
-      .join('\n');
-    expect(serializedLogs).toContain('OSS 合并前分片完整性核对通过');
-    expect(serializedLogs).not.toContain(PERMANENT_ACCESS_KEY_SECRET);
-    expect(serializedLogs).not.toContain(TEMP_ACCESS_KEY_SECRET);
+    const logs = serializedLogs();
+    expect(logs).toContain('OSS 合并前分片完整性核对通过');
+    expect(logs).not.toContain(PERMANENT_ACCESS_KEY_SECRET);
+    expect(logs).not.toContain(TEMP_ACCESS_KEY_SECRET);
   });
 
   it('缺片返回 409 UPLOAD_INCOMPLETE + missingChunks（0 起始），补齐并重新上报后可再次核对', async () => {

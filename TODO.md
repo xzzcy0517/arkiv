@@ -554,12 +554,13 @@
 - **依赖**：4.1–4.7
 - **功能目标**：形成覆盖完成/异常/恢复全链路的独立自动化测试，并确认本地合并回归通过。
 - **实现清单**：
-  - [ ] 覆盖：正常多分片完成、0 字节、缺片/坏片（`UPLOAD_INCOMPLETE`/`CHUNK_CORRUPTED` + `missingChunks` 0 起始）、CRC64 不一致、大小不一致、Complete 超时/不确定结果、NoSuchUpload、重复/并发 complete、同名并发去重、事务失败回滚、MERGING 恢复四分支
-  - [ ] 校验所有失败场景无半成品文件、会话状态可恢复、异常对象清理/可被清理；日志脱敏断言
-  - [ ] 运行 `npm run test -w server` 确认本地上传与文件测试全部保持通过
+  - [x] 覆盖：正常多分片完成、0 字节、缺片/坏片（`UPLOAD_INCOMPLETE`/`CHUNK_CORRUPTED` + `missingChunks` 0 起始）、CRC64 不一致、大小不一致、Complete 超时/不确定结果、NoSuchUpload、重复/并发 complete、同名并发去重、事务失败回滚、MERGING 恢复四分支
+  - [x] 校验所有失败场景无半成品文件、会话状态可恢复、异常对象清理/可被清理；日志脱敏断言
+  - [x] 运行 `npm run test -w server` 确认本地上传与文件测试全部保持通过
 - **独立交付测试 / 完成标准**：
-  - [ ] 新增 OSS 完成测试套件全部通过且可在无真实 OSS 环境下运行；本地 complete 套件无回归
-  - [ ] 记录测试清单与结果到本任务下方（交付时补充）
+  - [x] 新增 OSS 完成测试套件全部通过且可在无真实 OSS 环境下运行；本地 complete 套件无回归
+  - [x] 记录测试清单与结果到本任务下方（交付时补充）
+- **交付记录（2026-12-24）**：新增 `uploads/oss-complete-summary.spec.ts`（18 用例）并补充相关测试的日志脱敏/无 GetObject/STS 断言；覆盖正常多分片、0 字节、缺片/坏片、CRC64/大小不一致、清理失败、Complete 超时/可重试、NoSuchUpload 两分支+init 重建、重复/并发、同名并发、事务回滚、MERGING 恢复四分支及恢复失败、本地 complete 回归；失败场景断言无半成品/可恢复/对象清理/日志脱敏。新套件 3 次稳定 18/18、相关 4 套件 48 用例、server 88 套件 784 用例（含本地上传/文件回归）、lint、typecheck、format:check 通过。低风险备注：DeleteObject 失败仅日志暂无重试（阶段 8）；汇总套件与 4.2–4.7 测试有重叠。交接见 `docs/handoffs/4.8-complete-test-summary.md`。
 
 ---
 

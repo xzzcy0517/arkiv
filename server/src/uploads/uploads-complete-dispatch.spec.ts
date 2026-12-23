@@ -211,6 +211,13 @@ describe('POST /api/uploads/:sessionId/complete 状态机与存储类型分发',
     errorSpy.mockClear();
   });
 
+  afterEach(() => {
+    // 完成分发/状态机全链路不调用 GetObject、不使用浏览器 STS 凭证，所有日志保持脱敏。
+    expect(ossFake.calls.filter((call) => call.operation === 'getObject')).toHaveLength(0);
+    expect(stsFake.calls).toHaveLength(0);
+    expectNoCredentialLeaks(serializedLogs());
+  });
+
   async function waitFor(condition: () => boolean, timeoutMs = 5_000): Promise<void> {
     const deadline = Date.now() + timeoutMs;
     while (!condition()) {

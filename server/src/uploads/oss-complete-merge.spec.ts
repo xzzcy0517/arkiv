@@ -168,6 +168,13 @@ describe('POST /api/uploads/:sessionId/complete OSS CompleteMultipartUpload 执�
     errorSpy.mockClear();
   });
 
+  afterEach(() => {
+    // 合并/最终校验/落库全链路不调用 GetObject、不使用浏览器 STS 凭证，所有日志保持脱敏。
+    expect(ossFake.calls.filter((call) => call.operation === 'getObject')).toHaveLength(0);
+    expect(stsFake.calls).toHaveLength(0);
+    expectNoCredentialLeaks(serializedLogs());
+  });
+
   async function setupUser(username: string): Promise<{ userId: bigint; cookie: string }> {
     const user = await createTestUser(prisma, { username });
     const cookie = await loginTestUser(app, username, 'TestPass1');
