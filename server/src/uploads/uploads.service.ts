@@ -69,6 +69,8 @@ export interface UploadInitOssInfo {
   /** 0 字节 OSS 会话不创建分片上传任务，uploadId 为 null。 */
   uploadId: string | null;
   objectKey: string;
+  /** 会话的 OSS Bucket 快照；浏览器 V1 签名 CanonicalizedResource 需要，非密钥。 */
+  bucket: string;
   /** 浏览器直传使用的 HTTPS 自定义域名（来自 OSS_CUSTOM_DOMAIN）。 */
   customDomain: string;
   chunkSize: number;
@@ -102,6 +104,7 @@ export interface UploadInitResult {
  * 临时凭证续期响应（POST /api/uploads/:sessionId/credentials）。
  * 结构对应 init 响应中的 OSS 凭证字段，不返回会话分片状态，也不改变会话本身：
  * - uploadId/objectKey 为会话创建时固化的值（0 字节 OSS 会话 uploadId 为 null）；
+ * - bucket 为会话的 OSS Bucket 快照，用于浏览器 V1 签名，非密钥；
  * - credentials 为本次重新 AssumeRole 得到的新短期凭证，不落库、不写日志；
  * - expiresAt 为上传会话过期时间，与续期前一致（不延长会话）。
  */
@@ -109,6 +112,8 @@ export interface UploadCredentialsResult {
   storageType: StorageType;
   uploadId: string | null;
   objectKey: string;
+  /** 会话的 OSS Bucket 快照；浏览器 V1 签名 CanonicalizedResource 需要，非密钥。 */
+  bucket: string;
   customDomain: string;
   credentials: UploadInitOssCredentials;
   /** 上传会话过期时间（ISO 8601 UTC），续期前后保持不变。 */
@@ -1125,6 +1130,7 @@ export class UploadsService implements OnApplicationBootstrap {
         storageType: session.storageType,
         sessionId: session.id,
         ...(session.ossObjectKey ? { objectKey: session.ossObjectKey } : {}),
+        ...(oss ? { bucket: oss.bucket } : {}),
         outcome: resumed ? 'resumed' : 'created',
         totalSize: Number(session.totalSize),
         totalChunks: session.totalChunks,
@@ -1147,7 +1153,8 @@ export class UploadsService implements OnApplicationBootstrap {
 
   /**
    * 组装 OSS 会话 init 响应：调用 1.3 为当前 objectKey 签发仅含 `oss:PutObject` 的短期 STS 凭证，
-   * 并把 uploadId/objectKey/customDomain/chunkSize/totalChunks 与临时凭证放入响应。
+   * 并把 uploadId/objectKey/bucket/customDomain/chunkSize/totalChunks 与临时凭证放入响应。
+   * - bucket 取会话创建时固化的 oss_bucket 快照（缺失时回退当前配置），用于浏览器 V1 签名，非密钥；
    * - 凭证只在返回值中短暂存在，不落库、不写日志；
    * - STS 失败时按 cleanupOnStsFailure 回滚/保留会话后抛出脱敏 OSS_STS_FAILED，不返回半残响应，
    *   也不降级为本地会话。
@@ -1166,6 +1173,7 @@ export class UploadsService implements OnApplicationBootstrap {
     if (session.totalChunks > 0 && !session.ossUploadId) {
       throw ossUploadFailed(undefined, { message: 'OSS 上传会话缺少 uploadId，请重新上传' });
     }
+    const bucket = this.resolveOssSessionBucket(session);
     const customDomain = this.requireOssCustomDomain();
 
     let credentials: UploadInitOssCredentials;
@@ -1177,13 +1185,14 @@ export class UploadsService implements OnApplicationBootstrap {
     } catch (error) {
       const failure = this.toSanitizedStsError(error);
       await this.handleOssInitStsFailure(session, cleanupOnStsFailure);
-      this.logOssStsFailure(session, objectKey, failure, cleanupOnStsFailure, startedAt);
+      this.logOssStsFailure(session, objectKey, bucket, failure, cleanupOnStsFailure, startedAt);
       throw failure;
     }
 
     return this.buildInitResult(session, resumed, chunkState, startedAt, {
       uploadId: session.ossUploadId,
       objectKey,
+      bucket,
       customDomain,
       chunkSize: session.chunkSize,
       totalChunks: session.totalChunks,
@@ -1212,6 +1221,7 @@ export class UploadsService implements OnApplicationBootstrap {
   private logOssStsRenewalFailure(
     session: UploadSession,
     objectKey: string,
+    bucket: string,
     error: AppException,
     startedAt: number,
   ): void {
@@ -1221,6 +1231,7 @@ export class UploadsService implements OnApplicationBootstrap {
         storageType: StorageType.OSS,
         sessionId: session.id,
         objectKey,
+        bucket,
         operation: 'renewUploadCredentials',
         outcome: 'failure',
         errorCode: error.code,
@@ -1237,6 +1248,7 @@ export class UploadsService implements OnApplicationBootstrap {
   private logOssStsFailure(
     session: UploadSession,
     objectKey: string,
+    bucket: string,
     error: AppException,
     cleanup: OssInitStsFailureCleanup,
     startedAt: number,
@@ -1247,6 +1259,7 @@ export class UploadsService implements OnApplicationBootstrap {
         storageType: StorageType.OSS,
         sessionId: session.id,
         objectKey,
+        bucket,
         operation: 'issueUploadCredentials',
         cleanup,
         outcome: 'failure',
@@ -1349,6 +1362,17 @@ export class UploadsService implements OnApplicationBootstrap {
       throw storageNotConfigured();
     }
     return bucket;
+  }
+
+  /**
+   * 解析 OSS 会话使用的 Bucket：优先取会话创建时固化的 oss_bucket 快照（非空），
+   * 仅在历史会话缺少快照时回退当前配置；用于 init/续期响应与浏览器 V1 签名（Bucket 非密钥）。
+   */
+  private resolveOssSessionBucket(session: UploadSession): string {
+    if (typeof session.ossBucket === 'string' && session.ossBucket.length > 0) {
+      return session.ossBucket;
+    }
+    return this.requireOssBucket();
   }
 
   private requireOssFileCrc64(fileCrc64: unknown): string {
@@ -2002,6 +2026,7 @@ export class UploadsService implements OnApplicationBootstrap {
    *   过期返回 410 SESSION_EXPIRED，MERGING/已结束状态沿用现有状态语义；
    * - 重新调用 1.3 AssumeRole，Session Policy 仍精确限制同一 objectKey 且仅 oss:PutObject；
    *   不返回新 uploadId、不改变对象键、不延长会话 expiresAt（全程不写数据库）；
+   * - bucket 取会话创建时固化的 oss_bucket 快照（缺失时回退当前配置），0 字节同样返回；
    * - 0 字节 OSS 会话（无 uploadId）同样按配置签发凭证并返回 uploadId=null；
    * - 临时凭证不落库、不写日志；STS 失败返回脱敏 OSS_STS_FAILED，会话保持 ACTIVE 可重试。
    */
@@ -2020,6 +2045,7 @@ export class UploadsService implements OnApplicationBootstrap {
     if (session.totalChunks > 0 && !session.ossUploadId) {
       throw ossUploadFailed(undefined, { message: 'OSS 上传会话缺少 uploadId，请重新上传' });
     }
+    const bucket = this.resolveOssSessionBucket(session);
     const customDomain = this.requireOssCustomDomain();
 
     let credentials: UploadInitOssCredentials;
@@ -2030,7 +2056,7 @@ export class UploadsService implements OnApplicationBootstrap {
       });
     } catch (error) {
       const failure = this.toSanitizedStsError(error);
-      this.logOssStsRenewalFailure(session, objectKey, failure, startedAt);
+      this.logOssStsRenewalFailure(session, objectKey, bucket, failure, startedAt);
       throw failure;
     }
 
@@ -2039,6 +2065,7 @@ export class UploadsService implements OnApplicationBootstrap {
         storageType: StorageType.OSS,
         sessionId: session.id,
         objectKey,
+        bucket,
         operation: 'renewUploadCredentials',
         outcome: 'success',
         durationMs: Date.now() - startedAt,
@@ -2050,6 +2077,7 @@ export class UploadsService implements OnApplicationBootstrap {
       storageType: StorageType.OSS,
       uploadId: session.ossUploadId,
       objectKey,
+      bucket,
       customDomain,
       credentials,
       expiresAt: session.expiresAt.toISOString(),

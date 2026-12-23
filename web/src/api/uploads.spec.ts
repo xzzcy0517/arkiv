@@ -33,6 +33,7 @@ import {
 import { ApiError, http } from './http';
 
 const EXPIRES_AT = '2026-12-31T00:00:00.000Z';
+const OSS_BUCKET = 'arkiv-files-prod-7k2m';
 
 /** 仅用于测试的 STS 临时凭证占位值（非真实密钥，也不是永久 AccessKey）。 */
 const TEMP_CREDENTIALS: UploadOssCredentials = {
@@ -56,6 +57,7 @@ const LOCAL_INIT_RESPONSE: UploadInitResponse = {
 const OSS_INFO: UploadInitOssInfo = {
   uploadId: 'upload-oss-123',
   objectKey: 'dev/files/session-oss-1/uuid-report.pdf',
+  bucket: OSS_BUCKET,
   customDomain: 'https://oss.iwujiang.cc',
   chunkSize: 5,
   totalChunks: 2,
@@ -120,6 +122,7 @@ const CREDENTIALS_RESPONSE: UploadCredentialsResponse = {
   storageType: 'OSS',
   uploadId: 'upload-oss-123',
   objectKey: 'dev/files/session-oss-1/uuid-report.pdf',
+  bucket: OSS_BUCKET,
   customDomain: 'https://oss.iwujiang.cc',
   credentials: {
     ...TEMP_CREDENTIALS,
@@ -148,14 +151,17 @@ const CHUNK_RESULT: UploadChunkResult = {
   checksum: 'c'.repeat(32),
 };
 
-/** 永久密钥/内部配置字段绝不能出现在上传相关的任何前端类型或响应夹具中。 */
+/**
+ * 永久密钥/内部配置字段绝不能出现在上传相关的任何前端类型或响应夹具中。
+ * 注：bucket 允许出现在 OSS init/credentials 响应（浏览器 V1 签名必需，非密钥）；
+ * 文件列表/会话查询/分片上报/完成结果仍禁止暴露（见 FORBIDDEN_INTERNAL_KEYS）。
+ */
 const FORBIDDEN_PERMANENT_KEYS = [
   'OSS_ACCESS_KEY_ID',
   'OSS_ACCESS_KEY_SECRET',
   'permanentAccessKeyId',
   'permanentAccessKeySecret',
   'secretKey',
-  'bucket',
   'endpoint',
   'roleArn',
   'uploadPrefix',
@@ -491,6 +497,7 @@ describe('上传 API 客户端', () => {
       skipErrorToast: true,
     });
     expect(Object.keys(CREDENTIALS_RESPONSE).sort()).toEqual([
+      'bucket',
       'credentials',
       'customDomain',
       'expiresAt',
@@ -498,6 +505,7 @@ describe('上传 API 客户端', () => {
       'storageType',
       'uploadId',
     ]);
+    expect(CREDENTIALS_RESPONSE.bucket).toBe(OSS_BUCKET);
     expect(CREDENTIALS_RESPONSE).not.toHaveProperty('oss');
 
     const zeroByteRefresh: UploadCredentialsResponse = {
@@ -638,7 +646,13 @@ describe('上传 API 客户端', () => {
       >,
       AssertExactKeys<
         UploadInitOssInfo,
-        'uploadId' | 'objectKey' | 'customDomain' | 'chunkSize' | 'totalChunks' | 'credentials'
+        | 'uploadId'
+        | 'objectKey'
+        | 'bucket'
+        | 'customDomain'
+        | 'chunkSize'
+        | 'totalChunks'
+        | 'credentials'
       >,
       AssertExactKeys<
         UploadInitResponse,
@@ -654,7 +668,13 @@ describe('上传 API 客户端', () => {
       >,
       AssertExactKeys<
         UploadCredentialsResponse,
-        'storageType' | 'uploadId' | 'objectKey' | 'customDomain' | 'credentials' | 'expiresAt'
+        | 'storageType'
+        | 'uploadId'
+        | 'objectKey'
+        | 'bucket'
+        | 'customDomain'
+        | 'credentials'
+        | 'expiresAt'
       >,
       AssertExactKeys<UploadPartReportPayload, 'size' | 'checksum' | 'etag'>,
       AssertExactKeys<UploadPartReportResult, 'chunkIndex' | 'size' | 'checksum' | 'etag'>,
@@ -714,6 +734,9 @@ describe('上传 API 客户端', () => {
     ];
     expect(typeChecks.every(Boolean)).toBe(true);
 
+    expect(OSS_INFO.bucket).toBe(OSS_BUCKET);
+    expect(CREDENTIALS_RESPONSE.bucket).toBe(OSS_BUCKET);
+
     const fixtures = {
       LOCAL_INIT_RESPONSE,
       OSS_INIT_RESPONSE,
@@ -729,12 +752,18 @@ describe('上传 API 客户端', () => {
     for (const key of allKeys) {
       expect(FORBIDDEN_PERMANENT_KEYS).not.toContain(key);
     }
+    // bucket 允许出现在 OSS init / 续期响应（V1 签名必需），文件与会话查询仍禁止暴露
+    expect(collectObjectKeys(OSS_INIT_RESPONSE)).toContain('bucket');
+    expect(collectObjectKeys(OSS_ZERO_BYTE_INIT_RESPONSE)).toContain('bucket');
+    expect(collectObjectKeys(CREDENTIALS_RESPONSE)).toContain('bucket');
     for (const key of collectObjectKeys(OSS_SESSION_RESPONSE)) {
       expect(FORBIDDEN_INTERNAL_KEYS).not.toContain(key);
     }
+    expect(collectObjectKeys(OSS_SESSION_RESPONSE)).not.toContain('bucket');
     for (const key of collectObjectKeys(COMPLETED_FILE)) {
       expect(FORBIDDEN_INTERNAL_KEYS).not.toContain(key);
     }
+    expect(collectObjectKeys(COMPLETED_FILE)).not.toContain('bucket');
 
     const serialized = JSON.stringify(fixtures);
     for (const marker of [

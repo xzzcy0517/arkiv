@@ -68,6 +68,8 @@ export interface UploadInitOssInfo {
   /** 0 字节 OSS 会话不创建分片上传任务，uploadId 为 null。 */
   uploadId: string | null;
   objectKey: string;
+  /** 会话的 OSS Bucket 快照；浏览器 V1 签名 CanonicalizedResource 需要，非密钥。 */
+  bucket: string;
   /** 浏览器直传使用的 HTTPS 自定义域名（不使用 Bucket 默认域名）。 */
   customDomain: string;
   chunkSize: number;
@@ -113,13 +115,15 @@ export interface UploadPartReportResult {
 
 /**
  * `POST /api/uploads/:sessionId/credentials` 临时凭证续期响应。
- * 与后端续期响应顶层结构对齐：同一 uploadId/objectKey/customDomain + 新的短期凭证；
+ * 与后端续期响应顶层结构对齐：同一 uploadId/objectKey/bucket/customDomain + 新的短期凭证；
  * expiresAt 为上传会话过期时间（续期不延长会话）。不得持久化到长期存储。
  */
 export interface UploadCredentialsResponse {
   storageType: StorageType;
   uploadId: string | null;
   objectKey: string;
+  /** 会话的 OSS Bucket 快照；浏览器 V1 签名 CanonicalizedResource 需要，非密钥。 */
+  bucket: string;
   customDomain: string;
   credentials: UploadOssCredentials;
   /** 上传会话过期时间（ISO 8601 UTC），续期前后保持不变。 */

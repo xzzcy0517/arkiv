@@ -535,6 +535,7 @@ describe('上传队列状态机', () => {
       oss: {
         uploadId: null,
         objectKey: 'dev/files/session-oss-empty/uuid-empty.txt',
+        bucket: 'arkiv-files-prod-7k2m',
         customDomain: 'https://oss.iwujiang.cc',
         chunkSize: 5,
         totalChunks: 0,

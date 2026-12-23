@@ -360,6 +360,7 @@ describe('init OSS 续传对账与 NoSuchUpload 自动重建', () => {
     const oss = response.oss;
     expect(oss).toBeDefined();
     expect(Object.keys(oss as unknown as Record<string, unknown>).sort()).toEqual([
+      'bucket',
       'chunkSize',
       'credentials',
       'customDomain',
@@ -370,6 +371,7 @@ describe('init OSS 续传对账与 NoSuchUpload 自动重建', () => {
     expect(oss).toMatchObject({
       uploadId,
       objectKey,
+      bucket: BUCKET,
       customDomain: CUSTOM_DOMAIN,
       chunkSize: 4,
       totalChunks: 3,
@@ -583,6 +585,7 @@ describe('init OSS 续传对账与 NoSuchUpload 自动重建', () => {
       new RegExp(`^${UPLOAD_PREFIX}files/${response.sessionId}/${UUID_PATTERN}\\.pdf$`),
     );
     expect(response.oss).toMatchObject({
+      bucket: BUCKET,
       customDomain: CUSTOM_DOMAIN,
       chunkSize: CHUNK_SIZE,
       totalChunks: 1,
@@ -838,6 +841,7 @@ describe('init OSS 续传对账与 NoSuchUpload 自动重建', () => {
     expect(response.oss).toMatchObject({
       uploadId: null,
       objectKey,
+      bucket: BUCKET,
       customDomain: CUSTOM_DOMAIN,
       chunkSize: CHUNK_SIZE,
       totalChunks: 0,

@@ -285,6 +285,7 @@ describe('OSS 上传 STS 凭证签发与 init 响应字段', () => {
     const oss = response.oss;
     expect(oss).toBeDefined();
     expect(Object.keys(oss as unknown as Record<string, unknown>).sort()).toEqual([
+      'bucket',
       'chunkSize',
       'credentials',
       'customDomain',
@@ -292,6 +293,7 @@ describe('OSS 上传 STS 凭证签发与 init 响应字段', () => {
       'totalChunks',
       'uploadId',
     ]);
+    expect(oss?.bucket).toBe(BUCKET);
     expect(oss?.customDomain).toBe(CUSTOM_DOMAIN);
     expect(oss?.customDomain.startsWith('https://')).toBe(true);
     expect(oss?.customDomain.endsWith('/')).toBe(false);
@@ -352,10 +354,11 @@ describe('OSS 上传 STS 凭证签发与 init 响应字段', () => {
     expect(serializedSession).not.toContain(PERMANENT_ACCESS_KEY_ID);
     expect(serializedSession).not.toContain(PERMANENT_ACCESS_KEY_SECRET);
 
-    // 日志只记录安全元数据，不包含临时/永久凭证
+    // 日志只记录安全元数据（含非密钥 Bucket 快照），不包含临时/永久凭证
     const logs = serializedLogs();
     expect(logs).toContain('上传会话初始化完成');
     expect(logs).toContain('签发 OSS 上传临时凭证成功');
+    expect(logs).toContain(BUCKET);
     expectNoCredentialLeaks(logs);
     expect(logs).not.toContain('accessKeyId');
     expect(logs).not.toContain('accessKeySecret');
@@ -427,6 +430,7 @@ describe('OSS 上传 STS 凭证签发与 init 响应字段', () => {
       objectKey: expect.stringMatching(
         expectedObjectKeyPattern(response.sessionId, '.txt'),
       ) as string,
+      bucket: BUCKET,
       customDomain: CUSTOM_DOMAIN,
       chunkSize: CHUNK_SIZE,
       totalChunks: 0,
@@ -510,6 +514,7 @@ describe('OSS 上传 STS 凭证签发与 init 响应字段', () => {
     const logs = serializedLogs();
     expect(logs).toContain('OSS 上传会话签发临时凭证失败');
     expect(logs).toContain('临时凭证签发失败，已回滚新建 OSS 上传会话');
+    expect(logs).toContain(BUCKET);
     expectNoCredentialLeaks(logs);
     expect(logs).not.toContain('mockSignature');
     expect(logs).not.toContain('raw-token-marker');
@@ -646,6 +651,7 @@ describe('OSS 上传 STS 凭证签发与 init 响应字段', () => {
     expect(retriedResponse.oss).toMatchObject({
       uploadId,
       objectKey,
+      bucket: BUCKET,
       customDomain: CUSTOM_DOMAIN,
     });
     expectTempCredentials(retriedResponse.oss?.credentials);

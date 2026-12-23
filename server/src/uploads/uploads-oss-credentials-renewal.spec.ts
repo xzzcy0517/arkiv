@@ -342,7 +342,7 @@ describe('POST /api/uploads/:sessionId/credentials 临时凭证续期接口', ()
         storageType: 'OSS',
         ossUploadId: uploadId,
         ossObjectKey: objectKey,
-        ossBucket: uploadId ? BUCKET : null,
+        ossBucket: BUCKET,
         fileCrc64: '123456789',
         status: options.status ?? 'ACTIVE',
         expiresAt,
@@ -359,6 +359,7 @@ describe('POST /api/uploads/:sessionId/credentials 临时凭证续期接口', ()
     const sessionId = init.sessionId;
     const oss = init.oss;
     expect(oss).toBeDefined();
+    expect(oss?.bucket).toBe(BUCKET);
     const uploadId = oss?.uploadId;
     const objectKey = oss?.objectKey ?? '';
     expect(uploadId).toMatch(/^fake-upload-/);
@@ -378,6 +379,7 @@ describe('POST /api/uploads/:sessionId/credentials 临时凭证续期接口', ()
     expect(res.headers['cache-control']).toBe('no-store');
     const response = res.body as UploadCredentialsResult;
     expect(Object.keys(response).sort()).toEqual([
+      'bucket',
       'credentials',
       'customDomain',
       'expiresAt',
@@ -389,6 +391,7 @@ describe('POST /api/uploads/:sessionId/credentials 临时凭证续期接口', ()
       storageType: 'OSS',
       uploadId,
       objectKey,
+      bucket: BUCKET,
       customDomain: CUSTOM_DOMAIN,
       credentials: expectedCredentials(2),
       expiresAt: init.expiresAt,
@@ -396,6 +399,7 @@ describe('POST /api/uploads/:sessionId/credentials 临时凭证续期接口', ()
     expect(Object.keys(response.credentials).sort()).toEqual(CREDENTIAL_KEYS);
     expect(response.uploadId).toBe(uploadId);
     expect(response.objectKey).toBe(objectKey);
+    expect(response.bucket).toBe(BUCKET);
     expect(response.expiresAt).toBe(sessionBefore.expiresAt.toISOString());
     // 续期返回的是重新 AssumeRole 的新凭证，而非 init 时的旧凭证
     expect(response.credentials.accessKeyId).not.toBe(oss?.credentials.accessKeyId);
@@ -443,10 +447,11 @@ describe('POST /api/uploads/:sessionId/credentials 临时凭证续期接口', ()
     expect(sessionJson).not.toContain('credentials');
     expectNoCredentialLeaks(sessionJson);
 
-    // 日志仅含安全元数据，不含临时/永久凭证
+    // 日志仅含安全元数据（含非密钥 Bucket 快照），不含临时/永久凭证
     const logs = serializedLogs();
     expect(logs).toContain('OSS 上传会话临时凭证续期成功');
     expect(logs).toContain('签发 OSS 上传临时凭证成功');
+    expect(logs).toContain(BUCKET);
     expectNoCredentialLeaks(logs);
     expect(logs).not.toContain('accessKeyId');
     expect(logs).not.toContain('accessKeySecret');
@@ -463,6 +468,7 @@ describe('POST /api/uploads/:sessionId/credentials 临时凭证续期接口', ()
     const init = await initUpload(cookie, body);
     expect(init.storageType).toBe('OSS');
     expect(init.oss?.uploadId).toBeNull();
+    expect(init.oss?.bucket).toBe(BUCKET);
     expect(init.oss?.totalChunks).toBe(0);
     const sessionId = init.sessionId;
     const objectKey = init.oss?.objectKey ?? '';
@@ -478,6 +484,7 @@ describe('POST /api/uploads/:sessionId/credentials 临时凭证续期接口', ()
       storageType: 'OSS',
       uploadId: null,
       objectKey,
+      bucket: BUCKET,
       customDomain: CUSTOM_DOMAIN,
       credentials: expectedCredentials(2),
       expiresAt: init.expiresAt,
@@ -519,6 +526,7 @@ describe('POST /api/uploads/:sessionId/credentials 临时凭证续期接口', ()
     expect(renewCall?.input.roleSessionName).toBe(`arkiv-${first.sessionId}`);
     expect((renewFirst.body as UploadCredentialsResult).objectKey).toBe(firstKey);
     expect((renewFirst.body as UploadCredentialsResult).uploadId).toBe(first.oss?.uploadId);
+    expect((renewFirst.body as UploadCredentialsResult).bucket).toBe(BUCKET);
     expect((renewFirst.body as UploadCredentialsResult).credentials).toEqual(
       expectedCredentials(3),
     );
@@ -668,6 +676,7 @@ describe('POST /api/uploads/:sessionId/credentials 临时凭证续期接口', ()
       storageType: 'OSS',
       uploadId: session.uploadId,
       objectKey: session.objectKey,
+      bucket: BUCKET,
       customDomain: CUSTOM_DOMAIN,
       credentials: expectedCredentials(1),
       expiresAt: session.expiresAt.toISOString(),
@@ -741,6 +750,7 @@ describe('POST /api/uploads/:sessionId/credentials 临时凭证续期接口', ()
     const logs = serializedLogs();
     expect(logs).toContain('OSS 上传会话临时凭证续期失败');
     expect(logs).toContain('签发 OSS 上传临时凭证失败');
+    expect(logs).toContain(BUCKET);
     expectNoCredentialLeaks(logs);
     expect(logs).not.toContain('mockSignature');
     expect(logs).not.toContain('raw-token-marker');
@@ -758,6 +768,7 @@ describe('POST /api/uploads/:sessionId/credentials 临时凭证续期接口', ()
       storageType: 'OSS',
       uploadId,
       objectKey,
+      bucket: BUCKET,
       customDomain: CUSTOM_DOMAIN,
       credentials: expectedCredentials(3),
       expiresAt: init.expiresAt,

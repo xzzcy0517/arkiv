@@ -606,13 +606,14 @@
 - **依赖**：5.1
 - **功能目标**：封装浏览器使用 STS 临时凭证向 `https://oss.iwujiang.cc` 直传分片（`UploadPart`）的请求，支持进度、中止与 ETag 解析。
 - **实现清单**：
-  - [ ] 使用 XHR（或官方 SDK 等价封装，需支持进度与 abort）向自定义域名发起 `UploadPart`：参数 `partNumber = chunkIndex + 1`、`uploadId`；请求携带 OSS 签名鉴权头与 `x-oss-security-token`
-  - [ ] 每个分片携带 `Content-MD5`（由 Worker 计算的分片 MD5 hex 转 Base64，按 OSS 要求编码）；上传成功解析响应头 `ETag` 并规范化（去引号）
-  - [ ] 支持上传进度事件、单分片中止、超时与错误分类（鉴权过期/403、网络错误、OSS 业务错误）；请求不经过 `/api`/Nginx 代理，不携带 arkiv Cookie 到 OSS（除签名必要信息）
-  - [ ] 模块可注入请求实现，便于无网络 mock 测试；永不读取/使用永久 AccessKey
+  - [x] 使用 XHR（或官方 SDK 等价封装，需支持进度与 abort）向自定义域名发起 `UploadPart`：参数 `partNumber = chunkIndex + 1`、`uploadId`；请求携带 OSS 签名鉴权头与 `x-oss-security-token`
+  - [x] 每个分片携带 `Content-MD5`（由 Worker 计算的分片 MD5 hex 转 Base64，按 OSS 要求编码）；上传成功解析响应头 `ETag` 并规范化（去引号）
+  - [x] 支持上传进度事件、单分片中止、超时与错误分类（鉴权过期/403、网络错误、OSS 业务错误）；请求不经过 `/api`/Nginx 代理，不携带 arkiv Cookie 到 OSS（除签名必要信息）
+  - [x] 模块可注入请求实现，便于无网络 mock 测试；永不读取/使用永久 AccessKey
 - **独立交付测试 / 完成标准**：
-  - [ ] 单测/mock XHR：断言请求 URL 使用 `customDomain`、`partNumber = index + 1`、`uploadId`、`x-oss-security-token`、`Content-MD5` 编码正确；解析 ETag；abort/进度/错误分类正确
-  - [ ] 断言不请求 Bucket 默认 `*.aliyuncs.com` 域名；无永久密钥出现在请求或代码测试数据中
+  - [x] 单测/mock XHR：断言请求 URL 使用 `customDomain`、`partNumber = index + 1`、`uploadId`、`x-oss-security-token`、`Content-MD5` 编码正确；解析 ETag；abort/进度/错误分类正确
+  - [x] 断言不请求 Bucket 默认 `*.aliyuncs.com` 域名；无永久密钥出现在请求或代码测试数据中
+- **交付记录（2026-12-24）**：新增 `web/src/utils/oss-part-upload.ts` 及 27 个测试用例；实现自定义域名 XHR UploadPart、OSS V1 签名（含 `x-oss-date`、`Content-MD5`、`x-oss-security-token`、含 bucket/objectKey/uploadId 的 CanonicalizedResource；向量经 Node/Python 独立复算及官方文档核对）、进度/中止/超时/错误分类、ETag 规范化、可注入 transport、拒绝默认域名/HTTP/永久 AK、withCredentials=false。为打通 V1 签名，init/续期响应与 5.1 类型增加非敏感 `bucket` 字段（文件列表/详情/会话查询仍不暴露）；0 字节兼容。web 21 套件 190 用例、server 88 套件 784 用例、lint、typecheck、format:check 通过。低风险备注：`aliyuncs.com.` 尾点可绕过域名校验；bucket 会话快照与当前配置变更不一致风险；0 字节 data 用例可补。交接见 `docs/handoffs/5.4-oss-part-upload.md`。
 
 ### 5.5 UploadStore OSS 模式分支与分片上报衔接
 - **依赖**：5.3、5.4、阶段 3 API

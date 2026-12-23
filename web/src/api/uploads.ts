@@ -90,7 +90,7 @@ export function reportUploadPart(
 
 /**
  * 为 OSS 上传会话续期临时凭证（仅 OSS ACTIVE 未过期会话）。
- * 响应为顶层结构 `{ storageType, uploadId, objectKey, customDomain, credentials, expiresAt }`，
+ * 响应为顶层结构 `{ storageType, uploadId, objectKey, bucket, customDomain, credentials, expiresAt }`，
  * 不返回新 uploadId、不改变对象键、不延长会话过期时间；临时凭证仅保存在内存中。
  */
 export function refreshUploadCredentials(
