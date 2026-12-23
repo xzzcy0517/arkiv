@@ -2,6 +2,7 @@
 import { ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { useUploadStore } from '../stores/upload';
+import UploadTargetInfo from './UploadTargetInfo.vue';
 
 const uploadStore = useUploadStore();
 const fileInputRef = ref<HTMLInputElement | null>(null);
@@ -73,45 +74,59 @@ function handleKeydown(event: KeyboardEvent): void {
 </script>
 
 <template>
-  <div
-    class="upload-drop-zone"
-    :class="{ 'is-dragging': dragActive }"
-    role="button"
-    tabindex="0"
-    aria-label="点击选择文件或拖拽文件到此处上传"
-    @click="openFilePicker"
-    @keydown="handleKeydown"
-    @dragenter="handleDragEnter"
-    @dragover="handleDragOver"
-    @dragleave="handleDragLeave"
-    @drop="handleDrop"
-  >
-    <input
-      ref="fileInputRef"
-      class="file-input"
-      type="file"
-      multiple
-      @click.stop
-      @change="handleInputChange"
-    />
-    <div class="drop-zone-icon">↑</div>
-    <div class="drop-zone-text">
-      <p class="drop-zone-title">
-        {{ dragActive ? '松开鼠标即可开始上传' : '点击选择文件，或将文件拖拽到此处上传' }}
-      </p>
-      <p class="drop-zone-tip">
-        支持单个/批量上传任意类型文件，大文件自动分片、断点续传；可在右上角「上传队列」查看进度。
-      </p>
+  <div class="upload-area">
+    <div class="upload-area-target">
+      <UploadTargetInfo />
+    </div>
+    <div
+      class="upload-drop-zone"
+      :class="{ 'is-dragging': dragActive }"
+      role="button"
+      tabindex="0"
+      aria-label="点击选择文件或拖拽文件到此处上传"
+      @click="openFilePicker"
+      @keydown="handleKeydown"
+      @dragenter="handleDragEnter"
+      @dragover="handleDragOver"
+      @dragleave="handleDragLeave"
+      @drop="handleDrop"
+    >
+      <input
+        ref="fileInputRef"
+        class="file-input"
+        type="file"
+        multiple
+        @click.stop
+        @change="handleInputChange"
+      />
+      <div class="drop-zone-icon">↑</div>
+      <div class="drop-zone-text">
+        <p class="drop-zone-title">
+          {{ dragActive ? '松开鼠标即可开始上传' : '点击选择文件，或将文件拖拽到此处上传' }}
+        </p>
+        <p class="drop-zone-tip">
+          支持单个/批量上传任意类型文件，大文件自动分片、断点续传；可在右上角「上传队列」查看进度。
+        </p>
+      </div>
     </div>
   </div>
 </template>
 
 <style scoped>
+.upload-area {
+  margin-bottom: 16px;
+}
+
+.upload-area-target {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 8px;
+}
+
 .upload-drop-zone {
   display: flex;
   align-items: center;
   padding: 18px 22px;
-  margin-bottom: 16px;
   border: 1.5px dashed #c0c4cc;
   border-radius: 8px;
   background: #ffffff;

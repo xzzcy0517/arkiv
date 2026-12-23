@@ -4,6 +4,7 @@ import { ElMessage } from 'element-plus';
 import { useUploadStore, UploadTask, UploadTaskStatus } from '../stores/upload';
 import { formatDateTime } from '../utils/date';
 import { FILE_CATEGORY_BADGES, categoryFromFileName, formatFileSize } from '../utils/file';
+import UploadTargetInfo from './UploadTargetInfo.vue';
 
 const uploadStore = useUploadStore();
 const drawerVisible = ref(false);
@@ -134,6 +135,9 @@ watch(
           </el-button>
         </div>
       </template>
+      <div class="drawer-target-bar">
+        <UploadTargetInfo />
+      </div>
       <template v-if="uploadStore.tasks.length > 0">
         <div class="task-list">
           <div v-for="task in uploadStore.tasks" :key="task.id" class="task-item">
@@ -304,6 +308,12 @@ watch(
   font-size: 16px;
   font-weight: 600;
   color: #303133;
+}
+
+.drawer-target-bar {
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #ebeef5;
 }
 
 .task-list {
