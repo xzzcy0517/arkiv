@@ -407,7 +407,7 @@ describe('POST /api/uploads/:sessionId/complete 状态机与存储类型分发',
     expect(stsFake.calls).toHaveLength(0);
   });
 
-  it('OSS ACTIVE：分发到 OSS 完成服务，核对通过后由 4.3 占位失败并回退 ACTIVE，不写文件/不调用 Complete', async () => {
+  it('OSS ACTIVE：分发到 OSS 完成服务，核对通过后执行 Complete 并进入 4.5/4.6 占位，回退 ACTIVE 且不写文件', async () => {
     const { userId, cookie } = await setupUser('dispatch_oss_active');
     const seeded = await seedOssSession(userId, {
       fileName: 'OSS 活跃.pdf',
@@ -430,10 +430,10 @@ describe('POST /api/uploads/:sessionId/complete 状态机与存储类型分发',
     expect(res.status).toBe(502);
     expect(res.body).toMatchObject({
       code: 'OSS_COMPLETE_FAILED',
-      message: 'OSS 完成合并功能尚未接入',
+      message: 'OSS 合并已完成，最终校验与落库步骤尚未接入',
     });
     expect((res.body as { details?: Record<string, unknown> }).details).toMatchObject({
-      reason: 'oss_complete_not_implemented',
+      reason: 'oss_finalize_not_implemented',
       storageType: 'OSS',
     });
     const serializedBody = JSON.stringify(res.body);
@@ -461,7 +461,8 @@ describe('POST /api/uploads/:sessionId/complete 状态机与存储类型分发',
     expect(ossFake.calls.filter((call) => call.operation === 'listParts')).toHaveLength(1);
     expect(
       ossFake.calls.filter((call) => call.operation === 'completeMultipartUpload'),
-    ).toHaveLength(0);
+    ).toHaveLength(1);
+    expect(ossFake.hasObject(seeded.objectKey as string)).toBe(true);
     expect(stsFake.calls).toHaveLength(0);
 
     const logs = serializedLogs();
@@ -471,10 +472,14 @@ describe('POST /api/uploads/:sessionId/complete 状态机与存储类型分发',
     expect(logs).toContain('"storageType":"OSS"');
     expectNoCredentialLeaks(logs);
 
-    // 占位失败后状态已回退，可再次核对重试且不会卡在 MERGING
+    // 占位失败后状态已回退，可再次重试且不会卡在 MERGING；
+    // 对象已存在（ListParts NoSuchUpload + HeadObject 确认）时不再重复调用 Complete。
     const retry = await completeRequest(app, cookie, seeded.sessionId);
     expect(retry.status).toBe(502);
-    expect(retry.body).toMatchObject({ code: 'OSS_COMPLETE_FAILED' });
+    expect(retry.body).toMatchObject({
+      code: 'OSS_COMPLETE_FAILED',
+      details: { reason: 'oss_finalize_not_implemented', storageType: 'OSS' },
+    });
     const retried = await prisma.uploadSession.findUniqueOrThrow({
       where: { id: seeded.sessionId },
     });
@@ -482,9 +487,10 @@ describe('POST /api/uploads/:sessionId/complete 状态机与存储类型分发',
     expect(await prisma.file.count()).toBe(0);
     expect(await prisma.uploadChunk.count({ where: { sessionId: seeded.sessionId } })).toBe(2);
     expect(ossFake.calls.filter((call) => call.operation === 'listParts')).toHaveLength(2);
+    expect(ossFake.calls.filter((call) => call.operation === 'headObject')).toHaveLength(1);
     expect(
       ossFake.calls.filter((call) => call.operation === 'completeMultipartUpload'),
-    ).toHaveLength(0);
+    ).toHaveLength(1);
   });
 
   it('OSS COMPLETED：幂等返回对应文件记录（含 storageType=OSS）且不暴露内部字段、不访问 OSS', async () => {

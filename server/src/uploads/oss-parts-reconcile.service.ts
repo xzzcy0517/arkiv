@@ -17,6 +17,7 @@ import {
   InjectOssClient,
   OSS_MAX_PARTS,
   type OssClient,
+  type OssCompletePartInput,
   type OssListPartsResult,
   type OssUploadPart,
 } from '../storage/oss/oss-client.types';
@@ -86,6 +87,11 @@ export interface OssPartReconcileResult {
   retryableError: boolean;
   /** OSS 返回但无法归入 1..totalChunks 的分片编号（越界或重复），供完整性核对 */
   unexpectedPartNumbers: number[];
+  /**
+   * 通过核对的已上传分片（按 partNumber 升序、1 起始，ETag 为 ListParts 原始值，保留引号/大小写），
+   * 供 4.3 CompleteMultipartUpload 直接使用服务端从 ListParts 得到的 PartNumber/ETag，不信任客户端上报值。
+   */
+  verifiedParts: OssCompletePartInput[];
   error?: OssPartReconcileErrorInfo;
 }
 
@@ -112,6 +118,7 @@ function emptyResult(
     noSuchUpload: flags.noSuchUpload,
     retryableError: flags.retryableError,
     unexpectedPartNumbers: [],
+    verifiedParts: [],
     ...(error ? { error } : {}),
   };
 }
@@ -171,6 +178,7 @@ export class OssPartsReconcileService {
         noSuchUpload: false,
         retryableError: false,
         unexpectedPartNumbers: [],
+        verifiedParts: [],
       };
     }
     if (!Number.isInteger(totalChunks) || totalChunks < 0 || totalChunks > OSS_MAX_PARTS) {
@@ -262,6 +270,7 @@ export class OssPartsReconcileService {
             uploadedChunks: number[];
             missingChunks: number[];
             corruptedChunks: number[];
+            verifiedParts: OssCompletePartInput[];
           }
       > => {
         // 串行化同一会话的对账写入（行锁仅在短事务内持有，网络 ListParts 已完成）。
@@ -302,6 +311,7 @@ export class OssPartsReconcileService {
         const uploadedChunks: number[] = [];
         const missingChunks: number[] = [];
         const corruptedChunks: number[] = [];
+        const verifiedParts: OssCompletePartInput[] = [];
         const toCreate: Prisma.UploadChunkCreateManyInput[] = [];
         const toUpdate: Array<{ record: UploadChunk; fields: ChunkFields }> = [];
 
@@ -358,6 +368,7 @@ export class OssPartsReconcileService {
             };
             toCreate.push({ sessionId: session.id, chunkIndex, ...createFields });
             uploadedChunks.push(chunkIndex);
+            verifiedParts.push({ partNumber, etag: part.etag.trim() });
             continue;
           }
 
@@ -378,6 +389,7 @@ export class OssPartsReconcileService {
           }
 
           uploadedChunks.push(chunkIndex);
+          verifiedParts.push({ partNumber, etag: part.etag.trim() });
           if (
             record.chunkSize !== fields.chunkSize ||
             record.checksum !== fields.checksum ||
@@ -422,7 +434,7 @@ export class OssPartsReconcileService {
           await tx.uploadChunk.createMany({ data: batch, skipDuplicates: true });
         }
 
-        return { kind: 'ok', uploadedChunks, missingChunks, corruptedChunks };
+        return { kind: 'ok', uploadedChunks, missingChunks, corruptedChunks, verifiedParts };
       },
       { timeout: RECONCILE_TRANSACTION_TIMEOUT_MS, maxWait: 5_000 },
     );
@@ -447,6 +459,7 @@ export class OssPartsReconcileService {
       noSuchUpload: false,
       retryableError: false,
       unexpectedPartNumbers: [...unexpectedPartNumbers].sort((left, right) => left - right),
+      verifiedParts: outcome.verifiedParts,
     };
   }
 }

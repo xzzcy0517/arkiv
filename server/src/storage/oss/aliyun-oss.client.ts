@@ -896,7 +896,9 @@ export class AliyunOssClient implements OssClient {
           error.code = embeddedError.code;
           const embeddedRequestId = embeddedError.requestId ?? requestId;
           if (embeddedRequestId) error.requestId = embeddedRequestId;
-          error.status = 502;
+          // Complete 返回 HTTP 200 但响应体内嵌错误时，不伪造 502 状态，避免 0.3 归一化把
+          // NoSuchUpload/InvalidPart/AccessDenied 等不可重试错误一律判为可重试；
+          // retryable 由 ossCode（如 InternalError/ServiceUnavailable 可重试）与错误文本判定。
           throw error;
         }
         const headerEtag = headerValue(response.headers, 'etag');

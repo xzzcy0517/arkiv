@@ -328,10 +328,13 @@ describe('POST /api/uploads/:sessionId/complete OSS 合并前分片完整性核�
     return rows.map((row) => row.chunkIndex);
   }
 
-  it('完整多分片（含末片余数）核对通过后进入 4.3 占位：回退 ACTIVE、不写文件、不调用 Complete', async () => {
+  it('完整多分片（含末片余数）核对通过后执行 Complete 并进入 4.5/4.6 占位：回退 ACTIVE、不写文件、不重复合并', async () => {
     const { userId, cookie } = await setupUser('integrity_ok');
     // 10 字节 / 4 字节分片 => 3 片（4,4,2），覆盖末片预期大小校验。
-    const { session } = await seedCompleteSession(userId, { totalSize: 10, chunkSize: 4 });
+    const { session, parts: listedParts } = await seedCompleteSession(userId, {
+      totalSize: 10,
+      chunkSize: 4,
+    });
     // 归一化：DB 中大小写/引号不同的记录经对账规范化后仍应视为一致。
     const chunkOne = await prisma.uploadChunk.findUniqueOrThrow({
       where: { sessionId_chunkIndex: { sessionId: session.sessionId, chunkIndex: 1 } },
@@ -349,9 +352,9 @@ describe('POST /api/uploads/:sessionId/complete OSS 合并前分片完整性核�
     const body = res.body as ErrorBody;
     expect(body).toMatchObject({
       code: 'OSS_COMPLETE_FAILED',
-      message: 'OSS 完成合并功能尚未接入',
+      message: 'OSS 合并已完成，最终校验与落库步骤尚未接入',
       details: {
-        reason: 'oss_complete_not_implemented',
+        reason: 'oss_finalize_not_implemented',
         storageType: 'OSS',
       },
     });
@@ -370,22 +373,45 @@ describe('POST /api/uploads/:sessionId/complete OSS 合并前分片完整性核�
     expect(normalized.checksum).toBe(chunkOne.checksum);
     expect(normalized.etag).toBe(chunkOne.checksum);
 
-    expect(ossOperations()).toEqual(['listParts']);
+    expect(ossOperations()).toEqual(['listParts', 'completeMultipartUpload']);
     const listCall = ossFake.calls[0];
     expect(listCall).toMatchObject({
       operation: 'listParts',
       objectKey: session.objectKey,
       uploadId: session.uploadId,
     });
-    expectNoCompleteCall();
+    const completeCall = ossFake.calls[1];
+    expect(completeCall).toMatchObject({
+      operation: 'completeMultipartUpload',
+      objectKey: session.objectKey,
+      uploadId: session.uploadId,
+    });
+    expect(
+      (completeCall.input as { parts: Array<{ partNumber: number; etag: string }> }).parts,
+    ).toEqual(listedParts.map((part) => ({ partNumber: part.partNumber, etag: part.etag })));
+    expect(
+      ossFake.calls.filter((call) => call.operation === 'completeMultipartUpload'),
+    ).toHaveLength(1);
+    expect(ossFake.hasObject(session.objectKey)).toBe(true);
     expect(stsFake.calls).toHaveLength(0);
 
-    // 占位失败后状态已回退，可再次核对并重试，不会卡在 MERGING。
+    // 合并成功后的占位失败已回退 ACTIVE；再次 complete 时 ListParts 返回 NoSuchUpload，
+    // 经 HeadObject 确认对象已存在后继续成功路径，不再重复调用 Complete。
     const retry = await completeRequest(cookie, session.sessionId);
     expect(retry.status).toBe(502);
-    expect(retry.body).toMatchObject({ code: 'OSS_COMPLETE_FAILED' });
-    expect(ossOperations()).toEqual(['listParts', 'listParts']);
-    expectNoCompleteCall();
+    expect(retry.body).toMatchObject({
+      code: 'OSS_COMPLETE_FAILED',
+      details: { reason: 'oss_finalize_not_implemented', storageType: 'OSS' },
+    });
+    expect(ossOperations()).toEqual([
+      'listParts',
+      'completeMultipartUpload',
+      'listParts',
+      'headObject',
+    ]);
+    expect(
+      ossFake.calls.filter((call) => call.operation === 'completeMultipartUpload'),
+    ).toHaveLength(1);
     expect((await getSessionRow(session.sessionId)).status).toBe('ACTIVE');
     expect(await prisma.file.count()).toBe(0);
 
@@ -454,12 +480,15 @@ describe('POST /api/uploads/:sessionId/complete OSS 合并前分片完整性核�
     expect(retried.status).toBe(502);
     expect(retried.body).toMatchObject({
       code: 'OSS_COMPLETE_FAILED',
-      details: { reason: 'oss_complete_not_implemented', storageType: 'OSS' },
+      details: { reason: 'oss_finalize_not_implemented', storageType: 'OSS' },
     });
     expect((await getSessionRow(session.sessionId)).status).toBe('ACTIVE');
     expect(await prisma.uploadChunk.count({ where: { sessionId: session.sessionId } })).toBe(3);
-    expect(ossOperations()).toEqual(['listParts', 'listParts']);
-    expectNoCompleteCall();
+    expect(ossOperations()).toEqual(['listParts', 'listParts', 'completeMultipartUpload']);
+    expect(
+      ossFake.calls.filter((call) => call.operation === 'completeMultipartUpload'),
+    ).toHaveLength(1);
+    expect(ossFake.hasObject(session.objectKey)).toBe(true);
   });
 
   it('坏片（size / ETag / checksum 不一致）返回 422 CHUNK_CORRUPTED 与索引，清除失效记录后可补传上报', async () => {
@@ -564,12 +593,15 @@ describe('POST /api/uploads/:sessionId/complete OSS 合并前分片完整性核�
     expect(retried.status).toBe(502);
     expect(retried.body).toMatchObject({
       code: 'OSS_COMPLETE_FAILED',
-      details: { reason: 'oss_complete_not_implemented', storageType: 'OSS' },
+      details: { reason: 'oss_finalize_not_implemented', storageType: 'OSS' },
     });
     expect(
       await prisma.uploadChunk.count({ where: { sessionId: repairedSession.sessionId } }),
     ).toBe(3);
-    expectNoCompleteCall();
+    expect(
+      ossFake.calls.filter((call) => call.operation === 'completeMultipartUpload'),
+    ).toHaveLength(1);
+    expect(ossFake.hasObject(repairedSession.objectKey)).toBe(true);
   });
 
   it('编号异常（越界分片 / 重复分片编号）返回 409 UPLOAD_INCOMPLETE 且不调用 Complete', async () => {
@@ -700,17 +732,20 @@ describe('POST /api/uploads/:sessionId/complete OSS 合并前分片完整性核�
       expect(ossOperations().filter((op) => op === 'completeMultipartUpload')).toHaveLength(0);
     }
 
-    // 网络恢复后重试可正常完成核对（进入 4.3 占位）。
+    // 网络恢复后重试可正常完成核对并调用 Complete（进入 4.5/4.6 占位）。
     ossFake.clearFailures();
     const retried = await completeRequest(cookie, session.sessionId);
     expect(retried.status).toBe(502);
     expect(retried.body).toMatchObject({
       code: 'OSS_COMPLETE_FAILED',
-      details: { reason: 'oss_complete_not_implemented', storageType: 'OSS' },
+      details: { reason: 'oss_finalize_not_implemented', storageType: 'OSS' },
     });
     expect((await getSessionRow(session.sessionId)).status).toBe('ACTIVE');
     expect(await prisma.uploadChunk.count({ where: { sessionId: session.sessionId } })).toBe(3);
-    expectNoCompleteCall();
+    expect(
+      ossFake.calls.filter((call) => call.operation === 'completeMultipartUpload'),
+    ).toHaveLength(1);
+    expect(ossFake.hasObject(session.objectKey)).toBe(true);
   });
 
   it('ListParts 返回 NoSuchUpload：返回 410 SESSION_EXPIRED，回退 ACTIVE、保留分片记录且不调用 Complete', async () => {
@@ -736,7 +771,7 @@ describe('POST /api/uploads/:sessionId/complete OSS 合并前分片完整性核�
     expect((await getSessionRow(session.sessionId)).status).toBe('ACTIVE');
     expect(await prisma.file.count()).toBe(0);
     expect(await getChunkIndexes(session.sessionId)).toEqual([0, 1]);
-    expect(ossOperations()).toEqual(['listParts']);
+    expect(ossOperations()).toEqual(['listParts', 'headObject']);
     expectNoCompleteCall();
   });
 
@@ -802,22 +837,38 @@ describe('POST /api/uploads/:sessionId/complete OSS 合并前分片完整性核�
       releaseListParts();
       const first = await firstPromise;
       expect(first.status).toBe(502);
-      expect(first.body).toMatchObject({ code: 'OSS_COMPLETE_FAILED' });
+      expect(first.body).toMatchObject({
+        code: 'OSS_COMPLETE_FAILED',
+        details: { reason: 'oss_finalize_not_implemented', storageType: 'OSS' },
+      });
       expect((await getSessionRow(session.sessionId)).status).toBe('ACTIVE');
       expect(await prisma.file.count()).toBe(0);
       expect(await prisma.uploadChunk.count({ where: { sessionId: session.sessionId } })).toBe(3);
-      expectNoCompleteCall();
+      expect(
+        ossFake.calls.filter((call) => call.operation === 'completeMultipartUpload'),
+      ).toHaveLength(1);
+      expect(ossFake.hasObject(session.objectKey)).toBe(true);
     } finally {
       releaseListParts();
       listPartsSpy.mockRestore();
     }
 
-    // 状态已回退，后续重试可再次进入核对。
+    // 状态已回退；后续重试经 ListParts NoSuchUpload + HeadObject 确认对象已存在，不重复合并。
     const retried = await completeRequest(cookie, session.sessionId);
     expect(retried.status).toBe(502);
-    expect(retried.body).toMatchObject({ code: 'OSS_COMPLETE_FAILED' });
-    expect(ossOperations()).toEqual(['listParts', 'listParts']);
-    expectNoCompleteCall();
+    expect(retried.body).toMatchObject({
+      code: 'OSS_COMPLETE_FAILED',
+      details: { reason: 'oss_finalize_not_implemented', storageType: 'OSS' },
+    });
+    expect(ossOperations()).toEqual([
+      'listParts',
+      'completeMultipartUpload',
+      'listParts',
+      'headObject',
+    ]);
+    expect(
+      ossFake.calls.filter((call) => call.operation === 'completeMultipartUpload'),
+    ).toHaveLength(1);
   });
 
   it('对账期间会话状态变化（session_changed）：返回 409 CONFLICT，不写回分片、不调用 Complete', async () => {

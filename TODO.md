@@ -488,12 +488,13 @@
 - **依赖**：4.2、0.4
 - **功能目标**：服务端使用 RAM 用户凭证按 ListParts 得到的 Part 列表升序完成合并，并安全处理超时/重复合并。
 - **实现清单**：
-  - [ ] 使用服务端凭证调用 `CompleteMultipartUpload`，传入服务端从 `ListParts` 获得的 PartNumber/ETag 列表（升序），不信任客户端上报的 ETag
-  - [ ] 网络超时等不确定结果：重试前通过 `HeadObject` 检查对象是否已存在及 `NoSuchUpload` 语义，避免重复合并或误报失败
-  - [ ] 可重试失败回退 `MERGING → ACTIVE`（保留分片便于重试），返回 `OSS_COMPLETE_FAILED`；分片已被清理/不存在按 `UPLOAD_INCOMPLETE` 返回缺失列表
-  - [ ] 合并调用日志包含 storageType/sessionId/objectKey/requestId，脱敏凭证
+  - [x] 使用服务端凭证调用 `CompleteMultipartUpload`，传入服务端从 `ListParts` 获得的 PartNumber/ETag 列表（升序），不信任客户端上报的 ETag
+  - [x] 网络超时等不确定结果：重试前通过 `HeadObject` 检查对象是否已存在及 `NoSuchUpload` 语义，避免重复合并或误报失败
+  - [x] 可重试失败回退 `MERGING → ACTIVE`（保留分片便于重试），返回 `OSS_COMPLETE_FAILED`；分片已被清理/不存在按 `UPLOAD_INCOMPLETE` 返回缺失列表
+  - [x] 合并调用日志包含 storageType/sessionId/objectKey/requestId，脱敏凭证
 - **独立交付测试 / 完成标准**：
-  - [ ] mock 集成测试：正常合并传入的 part 列表升序且来自 ListParts；超时后对象已存在时不再重复合并；NoSuchUpload 转换为 `UPLOAD_INCOMPLETE`；可重试错误回退 ACTIVE + `OSS_COMPLETE_FAILED`
+  - [x] mock 集成测试：正常合并传入的 part 列表升序且来自 ListParts；超时后对象已存在时不再重复合并；NoSuchUpload 按需求 4.4.3 返回 `SESSION_EXPIRED`（对象已存在时按成功处理）；可重试错误回退 ACTIVE + `OSS_COMPLETE_FAILED`
+- **交付记录（2026-12-24）**：扩展 `oss-complete.service.ts`、`oss-parts-reconcile.service.ts`、`aliyun-oss.client.ts`，新增 `oss-complete-merge.spec.ts`；对账结果补充 ListParts 原始分片列表，Complete 按 PartNumber 升序提交服务端 ETag；可重试错误先 HeadObject，对象存在不重复合并、不存在有限重试一次；NoSuchUpload 对象不存在→410 `SESSION_EXPIRED`（按需求 4.4.3 修正 TODO 原验收描述冲突）、存在走成功；InvalidPart 缺片重新对账→`UPLOAD_INCOMPLETE`/`CHUNK_CORRUPTED`+missingChunks；失败回退 ACTIVE 保留分片；日志字段齐全并脱敏；修复 0.4 Complete 200 内嵌错误 retryable 按 ossCode 判定。专项 5 套件 71 用例（3 次稳定）、server 82 套件 675 用例、lint、typecheck、format:check 通过。低风险备注：HeadObject 仅判存在未校验大小（4.5 保底）。交接见 `docs/handoffs/4.3-complete-multipart.md`。
 
 ### 4.4 OSS 0 字节文件完成
 - **依赖**：3.5、4.1、0.4

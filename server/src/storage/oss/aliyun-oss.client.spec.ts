@@ -746,6 +746,46 @@ describe('AliyunOssClient（服务端 OSS 客户端封装）', () => {
       expect(isOssNoSuchUploadError(error)).toBe(true);
     });
 
+    it('CompleteMultipartUpload HTTP 200 内嵌错误按 ossCode 判定 retryable 且不自动重试', async () => {
+      const cases: Array<{ code: string; retryable: boolean }> = [
+        { code: 'NoSuchUpload', retryable: false },
+        { code: 'InvalidPart', retryable: false },
+        { code: 'AccessDenied', retryable: false },
+        { code: 'InternalError', retryable: true },
+        { code: 'ServiceUnavailable', retryable: true },
+      ];
+
+      for (const scenario of cases) {
+        const requestId = `req-complete-embedded-${scenario.code}`;
+        const { transport, requests } = createTransport({
+          request: () =>
+            buffered(200, errorXml(scenario.code, 'embedded complete failure', requestId)),
+        });
+        const client = createClient(transport);
+
+        const error = await client
+          .completeMultipartUpload({
+            objectKey: 'dev/a.pdf',
+            uploadId: 'upload-1',
+            parts: [{ partNumber: 1, etag: '"ETAG-1"' }],
+          })
+          .catch((caught: unknown) => caught);
+
+        expect({ code: scenario.code, error }).toMatchObject({
+          code: scenario.code,
+          error: {
+            operation: 'completeMultipartUpload',
+            code: ErrorCode.OSS_COMPLETE_FAILED,
+            ossCode: scenario.code,
+            requestId,
+            retryable: scenario.retryable,
+          },
+        });
+        expect((error as AppException).getStatus()).toBe(502);
+        expect(requests).toHaveLength(1);
+      }
+    });
+
     it('HeadObject 404 返回 null；403 AccessDenied 抛归一化错误且不重试', async () => {
       const { transport, requests } = createTransport({
         request: (request) => {

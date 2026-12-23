@@ -245,6 +245,7 @@ describe('OSS ListParts 对账服务', () => {
       noSuchUpload: false,
       retryableError: false,
       unexpectedPartNumbers: [],
+      verifiedParts: [],
     });
     expect(ossFake.calls).toHaveLength(0);
     expect(await prisma.uploadChunk.count()).toBe(0);
