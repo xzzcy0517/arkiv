@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { Readable, Transform, TransformCallback } from 'node:stream';
 import { Injectable, OnApplicationBootstrap } from '@nestjs/common';
-import { File, Prisma, UploadSession, UploadSessionStatus } from '@prisma/client';
+import { File, Prisma, StorageType, UploadSession, UploadSessionStatus } from '@prisma/client';
 import { Request } from 'express';
 import { PinoLogger } from 'nestjs-pino';
 import {
@@ -27,6 +27,7 @@ import { FileItem, toFileItem } from '../files/file.types';
 import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../storage/storage.types';
 import { InitUploadDto } from './uploads.dto';
+import { resolveFileCrc64ForStorageType } from './uploads-crc64';
 
 export interface UploadInitResult {
   sessionId: string;
@@ -149,6 +150,9 @@ export class UploadsService implements OnApplicationBootstrap {
       ]);
     }
 
+    // 当前 init 仍创建 LOCAL 会话；后续按目标存储类型复用同一校验入口（OSS 必填）。
+    const fileCrc64 = resolveFileCrc64ForStorageType(StorageType.LOCAL, dto.fileCrc64);
+
     const chunkSize = this.config.chunkSize;
     const totalChunks = calculateTotalChunks(dto.totalSize, chunkSize);
     const ttlMs = this.sessionTtlMs;
@@ -192,7 +196,11 @@ export class UploadsService implements OnApplicationBootstrap {
           }
           const updated = await tx.uploadSession.update({
             where: { id: active.id },
-            data: { expiresAt },
+            data: {
+              expiresAt,
+              // 旧会话未记录 CRC64 时用本次请求补齐；已有值保持不变。
+              ...(active.fileCrc64 === null && fileCrc64 !== null ? { fileCrc64 } : {}),
+            },
           });
           return { session: updated, resumed: true };
         }
@@ -207,6 +215,7 @@ export class UploadsService implements OnApplicationBootstrap {
             chunkSize,
             totalChunks,
             fileHash,
+            fileCrc64,
             status: UploadSessionStatus.ACTIVE,
             expiresAt,
           },

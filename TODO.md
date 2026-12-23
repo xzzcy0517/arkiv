@@ -295,12 +295,13 @@
 - **依赖**：0.2、0.3
 - **功能目标**：init 接口支持新增整文件 CRC64-ECMA 十进制字符串字段，同时保持现有本地请求与校验规则完全兼容。
 - **实现清单**：
-  - [ ] `InitUploadDto` 新增 `fileCrc64`（可选字符串；OSS 会话必填并校验格式：无符号 64 位十进制字符串，合法范围与长度校验）；原有 `fileName`、`totalSize`、`fingerprint`、`fileHash` 校验不变
-  - [ ] 本地会话可记录 `fileCrc64` 备用（缺省允许，兼容旧前端请求）；已有字段与响应结构保持兼容
-  - [ ] 存储会话 `file_crc64` 字段；校验 `fileCrc64` 非法返回明确 `VALIDATION_ERROR`/参数错误且不创建会话
+  - [x] `InitUploadDto` 新增 `fileCrc64`（可选字符串；OSS 会话必填并校验格式：无符号 64 位十进制字符串，合法范围与长度校验）；原有 `fileName`、`totalSize`、`fingerprint`、`fileHash` 校验不变
+  - [x] 本地会话可记录 `fileCrc64` 备用（缺省允许，兼容旧前端请求）；已有字段与响应结构保持兼容
+  - [x] 存储会话 `file_crc64` 字段；校验 `fileCrc64` 非法返回明确 `VALIDATION_ERROR`/参数错误且不创建会话
 - **独立交付测试 / 完成标准**：
-  - [ ] 单测/DTO 测试：合法十进制字符串（含空文件/大值边界）通过；负号、非数字、超范围、空串被拒
-  - [ ] 现有本地 init 测试（不传 `fileCrc64`）全部保持通过；传入时写入 `file_crc64`
+  - [x] 单测/DTO 测试：合法十进制字符串（含空文件/大值边界）通过；负号、非数字、超范围、空串被拒
+  - [x] 现有本地 init 测试（不传 `fileCrc64`）全部保持通过；传入时写入 `file_crc64`
+- **交付记录（2026-12-24）**：新增 `uploads/uploads-crc64.ts` 与测试，扩展 `InitUploadDto` 及 `uploads.service.ts`；严格校验无符号 64 位十进制字符串（拒绝空串/空白/符号/前导零/非数字/超范围/null），事务前拦截并返回 `VALIDATION_ERROR` 无副作用；本地可选并写入 `file_crc64`，续传仅补齐空值；预留 `resolveFileCrc64ForStorageType` 供 OSS 必填使用。uploads 8 套件 80 用例、server 65 套件 478 用例、lint、typecheck、format:check 通过。低风险备注：已有 CRC 与新传不同时静默保留旧值。交接见 `docs/handoffs/3.2-init-file-crc64.md`。
 
 ### 3.3 上传会话续传匹配跨存储类型语义
 - **依赖**：3.2、1.1
