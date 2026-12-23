@@ -2,7 +2,7 @@
 
 内部使用的**文档资源管理系统**（简体中文、PC 端浏览器）：超级管理员与子管理员登录后，可上传任意类型文件、集中管理、在线预览常见文件、下载源文件并删除文件；超级管理员可管理子管理员账号。
 
-> 当前已完成 `TODO.md` 中的全部开发任务（阶段 0–7），前后端可在本地完整运行；生产部署与运维方案见 [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md)（目标地址 `https://arkiv.iwujiang.cc`，**截至 2026-12-17 仅完成部署文档，尚未在服务器执行部署**）。技术实现按生产可用标准建设：MySQL 8 + NestJS + Prisma + Vue 3 + Vite，大文件分片上传、断点续传、流式合并/下载/Range、Web Worker 哈希、过期清理定时任务等。
+> 当前仓库状态：MVP（阶段 0–7）已完成并归档，**现有代码仍为本地磁盘存储**；新阶段「本地 / OSS 双存储扩展」需求见 [需求文档.md](./需求文档.md)（v0.6 已确认版，尚未开发）。MVP 历史需求/任务/交接文档已归档至 [docs/archive/mvp-v0.4/](./docs/archive/mvp-v0.4/README.md)。生产部署与运维方案见 [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md)，阿里云 OSS 控制台前期准备见 [docs/OSS-PREPARATION.md](./docs/OSS-PREPARATION.md)。技术实现按生产可用标准建设：MySQL 8 + NestJS + Prisma + Vue 3 + Vite，大文件分片上传、断点续传、流式合并/下载/Range、Web Worker 哈希、过期清理定时任务等。
 
 ## 功能概览
 
@@ -197,12 +197,12 @@ data/
 
 ```text
 arkiv/
-├── 需求文档.md          # 需求文档（v0.4，需求唯一事实来源）
-├── TODO.md              # 任务拆解与进度清单（已完成）
+├── 需求文档.md          # 当前需求（v0.6，本地/OSS 双存储扩展已确认版，需求唯一事实来源）
 ├── AGENTS.md            # Agent 协作说明
 ├── README.md            # 本文件
 ├── docs/DEPLOYMENT.md   # 生产部署与运维文档（环境盘点/部署/HTTPS/备份/排障）
-├── docs/HANDOFF.md      # 开发交接文档（顶部含最新部署交接摘要）
+├── docs/OSS-PREPARATION.md # 阿里云 OSS 前期准备与录屏操作手册（OSS 控制台准备依据）
+├── docs/archive/mvp-v0.4/  # MVP 归档（需求 v0.4、TODO 阶段 0–7、HANDOFF、归档说明）
 ├── scripts/             # init-mysql.sql、check-mysql.sh
 ├── package.json         # 根包，npm workspaces（server、web）
 ├── server/              # NestJS 后端
@@ -245,15 +245,15 @@ arkiv/
 
 ## 文档索引
 
-- [需求文档.md](./需求文档.md)：功能需求、权限矩阵、分片上传与断点续传流程、数据库设计、性能/安全/验收标准。
-- [TODO.md](./TODO.md)：按阶段拆解的实现任务清单与完成记录（阶段 0–7）、接口总表、关键边界与易错点备忘。
+- [需求文档.md](./需求文档.md)：当前最新需求（v0.6 已确认版，本地 / OSS 双存储扩展）：存储设置与切换、OSS 分片直传与断点续传、混合文件库列表/预览/下载/删除、数据模型/接口/安全/验收标准与已确认事项。
+- [docs/archive/mvp-v0.4/README.md](./docs/archive/mvp-v0.4/README.md)：MVP 阶段归档说明（原 v0.4 需求、阶段 0–7 TODO 与开发交接 HANDOFF）。
 - [AGENTS.md](./AGENTS.md)：项目约束、协作规范与工作流程。
 - [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md)：生产部署与运维文档（当前服务器环境盘点、缺口、部署步骤、Nginx/HTTPS、首次初始化、备份恢复、升级回滚、日常维护与排障）。
-- [docs/HANDOFF.md](./docs/HANDOFF.md)：开发交接文档（顶部为最新部署交接摘要，下方为每个功能点的实现要点、验证记录与历史决策）。
+- [docs/OSS-PREPARATION.md](./docs/OSS-PREPARATION.md)：阿里云 OSS 前期准备与录屏操作手册（OSS 开通、Bucket、自定义域名与 HTTPS、免费证书 90 天续期、CORS 与本地 localhost 直传、生命周期、RAM/STS 最小权限与 AccessKey 轮换、公开链接/防盗链、验收、录屏分镜与排错）。
 
 ## Git 仓库说明
 
 - **仓库名称**：arkiv；**默认分支**：`main`；**远端地址**：`git@github.com:xzzcy0517/arkiv.git`
 - **提交规范**：简短约定式前缀（`feat:` / `fix:` / `docs:` / `test:` / `chore:`）。
 - **不应提交的内容**：`.env`、`data/`（上传文件与分片）、`node_modules/`、构建产物（`dist/`）、日志与测试临时数据（已在 `.gitignore` 中忽略）。
-- **需求边界**：功能范围仍以 `需求文档.md` 第 6 章为准（回收站、文件夹/分类、Office 在线预览、秒传/去重、操作日志等不做）；部署/域名/HTTPS/备份已单独形成运维文档 [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md)，实际部署尚未执行。
+- **需求边界**：当前范围以 `需求文档.md` v0.6 第 1.3、10 章为准（OSS 双存储扩展阶段不做已有文件迁移、多 Bucket、CDN、分享链接、秒传/去重、操作日志等）；MVP 已排除项见归档文档；部署/域名/HTTPS/备份/OSS 控制台准备分别见 [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md) 与 [docs/OSS-PREPARATION.md](./docs/OSS-PREPARATION.md)。

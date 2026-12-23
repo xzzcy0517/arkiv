@@ -1,742 +1,1045 @@
-# arkiv 开发 TODO（基于需求文档 v0.4）
+# arkiv 开发 TODO（需求文档 v0.6：本地 / OSS 双存储扩展）
 
-> 拆解日期：2026-12-14
-> 需求来源：`需求文档.md` v0.4
-> 使用方式：按阶段顺序推进，每个模块内任务有前后依赖；每完成一项勾选对应复选框。每个任务末尾的「完成标准」就是该功能点的验收口径。
+> 拆解日期：2026-12-24
+> 需求来源：`需求文档.md` v0.6（已确认版，第 11 章决策已确认）
+> 基线：MVP v0.4（阶段 0–7 已完成并归档至 `docs/archive/mvp-v0.4/`；现有代码仅实现本地磁盘存储）
+> 使用方式：
+> - 按阶段顺序推进；每个任务是一个可独立开发、独立交付、独立测试的功能单元，任务内列出实现要点与可独立执行的验收标准。
+> - 自动化测试一律使用 mock/stub 的 OSS/STS 客户端，不依赖真实密钥与网络；真实 OSS 联调集中在阶段 9，使用本地 `.env` 与本地开发前缀 `dev/`，验收后清理测试对象，不污染生产数据。
+> - 每完成一个任务，先跑该任务的「独立交付测试」清单，再勾选复选框并在任务下补充交付记录。
+> - 本次仅完成 TODO 拆解，不涉及业务代码改动；实际代码开发、迁移与测试待用户下达开发指令后按本文件推进。
 
-## 总体阶段与实施顺序
+## 阶段总览
 
-| 阶段 | 内容 | 依赖 |
-| --- | --- | --- |
-| 0 | 工程初始化、MySQL、数据库迁移、后端基础设施、存储抽象 | 无 |
-| 1 | 首次初始化、登录会话、修改密码、子管理员管理（后端） | 阶段 0 |
-| 2 | 分片上传、断点续传、合并、取消、过期清理（后端核心） | 阶段 0、1 |
-| 3 | 文件列表检索、流式下载/预览、Range、删除（后端） | 阶段 2（需要文件记录） |
-| 4 | 前端工程、请求层、路由守卫、初始化/登录/账号管理界面 | 阶段 1 |
-| 5 | 文件列表界面、上传队列、Web Worker 哈希、断点续传交互 | 阶段 3、4 |
-| 6 | 文件预览（PDF/图片/音视频）、下载、删除界面 | 阶段 5 |
-| 7 | 安全/性能加固、全量验收、README 启动文档、收尾 | 阶段 0-6 |
-
-## 开工前需确认的技术约定（建议默认值）
-
-- 运行时：Node.js ≥ 20 LTS + TypeScript strict。
-- 后端：NestJS（Express 适配器）；ORM 推荐 **Prisma**（需求允许 Prisma / TypeORM，二选一，不混用）；MySQL 8.0（InnoDB、utf8mb4）；密码哈希推荐 **argon2id**（也可 bcrypt cost ≥ 12）。
-- 前端：Vue 3 + Vite + TypeScript + Element Plus + Pinia + Vue Router + Axios；PDF 使用 `pdfjs-dist`；哈希使用 Web Worker + `hash-wasm`（增量 SHA-256 / MD5）。
-- 目录结构：npm workspaces 单仓，`server/`（后端）、`web/`（前端）、`data/`（运行时存储，git 忽略）。
-- 认证：服务端不透明随机会话令牌放 httpOnly Cookie，数据库 `auth_sessions` 只存令牌 SHA-256 哈希，支持服务端立即失效。
-- 分页：文件列表使用**游标（keyset）分页**（`uploaded_at DESC, id DESC`），避免大偏移量 `OFFSET`；前端用游标栈实现上一页/下一页。
-- 上传：全部走分片流程；客户端计算整文件 SHA-256（Web Worker）+ 元数据生成指纹；每片上传携带 MD5 校验；服务端流式写盘、流式合并、合并后再次校验整文件 SHA-256。
-- 存储：原始文件与分片均在 `DATA_DIR` 下，使用服务端随机存储名，按目录规则存放，不放入静态资源目录；存储层做接口抽象。
-- 时间：数据库统一存 UTC，接口输出 ISO 8601，前端按浏览器本地时区展示。
-- 接口：统一前缀 `/api`；统一错误体 `{ code, message, details? }`；ID 在 JSON 中输出为字符串，文件大小（字节）输出为 number（≤ 10GB 在安全整数内）。
-- 环境变量配置清单（建议，全部带默认值）：
-  - `PORT=3000`、`DATABASE_URL`、`DB_POOL_SIZE=10`
-  - `DATA_DIR=./data`
-  - `MAX_FILE_SIZE=10737418240`（10GB）、`CHUNK_SIZE=5242880`（5MB）
-  - `UPLOAD_MAX_FILES=3`（同时上传文件数）、`UPLOAD_CHUNK_CONCURRENCY=3`（分片并发）、`UPLOAD_CHUNK_RETRY=3`（单分片自动重试次数）
-  - `AUTH_SESSION_TTL_DAYS=7`、`COOKIE_SECURE=false`
-  - `UPLOAD_SESSION_TTL_DAYS=7`、`CLEANUP_CRON=0 * * * *`、`MERGE_STALE_MINUTES=30`
-  - `PAGE_SIZE=20`、`LOG_LEVEL=info`
+| 阶段 | 模块 | 目标交付 | 依赖 | 独立验收重点 |
+| --- | --- | --- | --- | --- |
+| 0 | 基础配置、数据模型与 OSS 适配层 | 环境变量/配置校验、Prisma 迁移、错误码、OSS/STS/签名客户端抽象、日志脱敏 | 无 | 配置单测、空库/旧库迁移、错误映射、日志脱敏 |
+| 1 | 系统存储设置（后端） | 存储模式持久化、配置就绪检查、测试连接、切换接口、只读目标接口、启动与健康检查 | 阶段 0 | 超管权限、切换校验/失败回退、重启保持、健康检查 |
+| 2 | 系统存储设置（前端） | 系统设置页面、权限路由/菜单、测试连接、二次确认切换、上传区只读目标展示 | 阶段 1 | 组件/路由测试 + 浏览器手工验收 |
+| 3 | OSS 上传会话与分片（后端） | 对象键、init 扩展与续传语义、OSS 会话准备、STS 凭证、ListParts 对账、分片上报、续期、取消与过期/孤儿清理 | 阶段 0、1 | 会话状态机、对账与续传、幂等、NoSuchUpload、清理 |
+| 4 | OSS 完成合并与一致性（后端） | 完成校验、CompleteMultipartUpload、CRC64、事务落库、0 字节、MERGING 崩溃恢复 | 阶段 3 | 缺片/坏片、CRC 不一致、事务回滚、重复/并发完成、恢复 |
+| 5 | OSS 直传上传（前端） | CRC64 Worker、分片直传 OSS、分片上报、凭证续期、断点续传、进度/耗时/速度、上传目标 UI | 阶段 3、4、2 | 直传请求签名、单飞续期、暂停/续传、本地模式回归 |
+| 6 | 混合文件库（列表与筛选） | `FileItem.storageType`、按存储类型筛选、列表存储标签与筛选 UI | 阶段 4 | API 兼容、组合查询与索引、URL 状态同步 |
+| 7 | 混合预览与下载 | 签名 URL 接口、`/content`/`/download` 302、SVG 服务端代理、前端预览/下载适配 | 阶段 4、6 | 未登录 401、签名参数与中文文件名、SVG 安全头/Range |
+| 8 | 文件删除与存储清理 | OSS 删除待办、`DeleteObject` 重试、清理任务扩展与单飞/统计 | 阶段 3、4 | 删除即时失效、失败重试、不误删、本地清理不受影响 |
+| 9 | 安全、性能、真实联调与文档验收 | 日志/安全核查、性能实测、真实 OSS 联调、CRC64 一致性、浏览器兼容、文档同步、全量验收 | 阶段 0–8 | 第 9 章 14 项验收标准逐项通过 |
+| 10 | 上线准备（不执行实际部署） | 生产配置与运维前置核对清单、上线/回滚/证书提醒文档化 | 阶段 9 | 清单完整、不修改服务器/OSS 控制台 |
 
 ---
 
-## 阶段 0：工程初始化与基础设施
+## 阶段 0：基础配置、数据模型与 OSS 适配层
 
-### 0.1 仓库结构与根脚本
-- [x] 创建 monorepo 目录：`server/`、`web/`、`data/`（运行时生成，加入 `.gitignore`）
-- [x] 根 `package.json` 配置 npm workspaces（`server`、`web`）
-- [x] 根脚本：`dev`（并行启动后端 dev 与前端 Vite）、`build`、`start`、`db:migrate`、`db:generate`、`test`、`lint`（0.3/0.4/4.1 已全部补齐）
-- [x] `.gitignore`：`node_modules/`、`dist/`、`.env`、`data/`、`logs/`、`.DS_Store`、coverage 等
-- [x] `.env.example`：列出全部环境变量与默认值/注释
-- **完成标准**：根目录安装依赖后，各子项目命令可被根脚本转发执行。
+### 0.1 OSS 环境变量与配置校验
+- **依赖**：无
+- **功能目标**：配置模块支持需求 4.10.1 全部 OSS 变量、默认值、范围与条件校验，本地模式缺少 OSS 配置不阻止启动，错误信息不泄露配置值。
+- **实现清单**：
+  - [ ] 新增/接入变量：`OSS_REGION`、`OSS_BUCKET`、`OSS_ENDPOINT`、`OSS_INTERNAL_ENDPOINT`、`OSS_USE_INTERNAL_ENDPOINT`（默认 `false`）、`OSS_CUSTOM_DOMAIN`、`OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET`、`OSS_ROLE_ARN`、`OSS_UPLOAD_PREFIX`（默认本地开发 `dev/`；生产要求 `arkiv/`）、`OSS_STS_DURATION_SECONDS`（默认 `3600`，范围 `900–3600`）、`OSS_SIGNED_URL_TTL_SECONDS`（默认 `3600`，范围 `60–86400`）
+  - [ ] 配置校验规则：`OSS_UPLOAD_PREFIX` 规范化（去开头 `/`、补结尾 `/`、拒绝 `..`/控制字符/空字符）；`OSS_CUSTOM_DOMAIN` 必须 HTTPS 且不带结尾 `/`；URL、Bucket 命名、数字范围校验；`OSS_USE_INTERNAL_ENDPOINT=true` 时校验内网 Endpoint 配置
+  - [ ] 本地模式下 OSS 变量可缺省；若提供则校验格式但不阻止启动；OSS 模式缺必填项/格式非法时允许应用启动（由后续启动/健康检查与上传接口体现不可用），校验错误只输出变量名与规则
+  - [ ] 提供类型安全的配置访问 getter（内部/外网 Endpoint 选择由配置决定；浏览器/签名始终使用自定义域名）；同步 `.env.example` 增加新变量占位符与注释（不含真实密钥）
+- **独立交付测试 / 完成标准**：
+  - [ ] 单测覆盖：本地模式无 OSS 配置通过；合法 OSS 配置通过；缺必填项/非法 URL/非法前缀/非法范围/HTTPS 缺失被拒；错误输出不含任何配置值/密钥
+  - [ ] 现有配置与启动相关测试保持通过
 
-> 2026-12-14（4.1 后补充）：根脚本已补齐 `dev`（concurrently 并行 server+web）、`build`（server+web）、`start`（server 生产）、`lint`/`format:check`/`typecheck`/`test`（双端）、`db:migrate`/`db:migrate:dev`/`db:generate`/`db:status`。
->
-> 2026-12-14：已创建目录骨架（`server/src/*`、`web/src/*`、运行目录 `data/`）、根/子包 `package.json`、`.gitignore`、`.env.example`；尚未编写业务代码。
-> 2026-12-14（0.3 补充）：根脚本已补齐 server 侧转发：`dev`、`build`、`start`、`lint`、`test`、`typecheck`、`format:check`；`db:migrate`/`db:generate`（0.4）与前端并行 `dev`（4.1）待对应脚手架就绪后补充。
+### 0.2 Prisma 数据模型与迁移
+- **依赖**：0.1
+- **功能目标**：按需求第 5 章完成数据库模型扩展，空库与现有库均可通过 `prisma migrate deploy` 幂等升级，现有数据自动归属 `LOCAL`。
+- **实现清单**：
+  - [ ] 新增枚举 `StorageType { LOCAL, OSS }`
+  - [ ] `files`：新增 `storage_type StorageType NOT NULL DEFAULT LOCAL`；新增索引 `(storage_type, uploaded_at, id)`
+  - [ ] `upload_sessions`：新增 `storage_type`（默认 `LOCAL`）、`oss_upload_id VARCHAR(255)`、`oss_object_key VARCHAR(512)`、`oss_bucket VARCHAR(64)`、`file_crc64 VARCHAR(20)`；按需求补充清理索引 `(storage_type, status, expires_at)`
+  - [ ] `upload_chunks`：新增 `etag VARCHAR(128)`（可空）；保持 `(session_id, chunk_index)` 唯一约束
+  - [ ] 新增 `system_settings` 表：`key` 主键、`value`、`updated_by`（FK → `users.id`，`ON DELETE SET NULL`）、`updated_at`
+  - [ ] 新增 `storage_deletion_tasks` 表：`id`、`storage_type`、`storage_key`、`attempts`、`last_error`、`next_retry_at`、`created_at`、`updated_at`；唯一约束 `(storage_type, storage_key)`，索引 `(next_retry_at)`
+  - [ ] 生成 Prisma Client；启动自检必要表清单同步包含新增表，旧库未迁移时给出执行 `npm run db:migrate` 的明确提示
+- **独立交付测试 / 完成标准**：
+  - [ ] 空库执行 `npm run db:migrate` 成功；重复执行幂等；`npm run db:status` 正常
+  - [ ] 在含现有文件/会话/分片的库上执行迁移成功，旧记录默认 `storage_type=LOCAL`，数据不丢失、不重写
+  - [ ] 校验字段类型、默认值、外键、唯一约束与索引存在；Prisma Client 生成无错误
+  - [ ] 现有后端测试在迁移后的测试库上保持通过
 
-### 0.2 本地 MySQL 8 环境（不使用 Docker）
-- [x] 确认本机已安装并启动 MySQL 8.0（记录 macOS/Linux/Windows 的常见启动方式，如 `brew services start mysql`、`systemctl start mysql`）
-- [x] 在本机 MySQL 中创建数据库 `arkiv`（字符集 `utf8mb4`、排序规则 `utf8mb4_0900_ai_ci`、存储引擎 `InnoDB`）与应用账号/密码，并授予该库所需权限；脚本化或写入 README 步骤
-- [x] 在 `.env` 中配置连接信息（`DATABASE_URL` 指向 `localhost:3306`，可被环境变量覆盖）
-- [x] 提供连接/就绪检查方法（脚本或命令，如 `mysqladmin ping` / 应用健康检查）
-- **完成标准**：本机 MySQL 服务运行后可用应用账号连接 `arkiv` 库并创建表；不依赖任何容器或 Docker。
+### 0.3 新增错误码与 OSS 错误映射
+- **依赖**：0.1
+- **功能目标**：按需求 6.4 增加错误码与统一错误响应映射，OSS/STS 底层错误转换后返回中文可定位信息且不泄露凭证、签名、请求头等敏感内容。
+- **实现清单**：
+  - [ ] 新增错误码：`STORAGE_NOT_CONFIGURED`、`STORAGE_TYPE_MISMATCH`、`OSS_STS_FAILED`、`OSS_UPLOAD_FAILED`、`OSS_COMPLETE_FAILED`、`OSS_OBJECT_NOT_FOUND`、`OSS_SIGN_FAILED`、`OSS_PART_LIMIT_EXCEEDED`、`OSS_PART_INVALID`；内部记录 `OSS_DELETE_FAILED`（用于删除待办 `last_error`/日志，不直接暴露给删除接口调用方）
+  - [ ] 实现 OSS/STS 错误归一化工具：提取安全的 OSS 错误码/RequestId 供提示与日志，移除 AccessKey、SecurityToken、签名查询参数、Authorization 等敏感信息
+  - [ ] 按需求 6.4 固定各错误码 HTTP 状态映射（在允许范围内统一选型并写入测试），错误体保持 `{ code, message, details? }`
+- **独立交付测试 / 完成标准**：
+  - [ ] 单测覆盖各新错误码的 HTTP 状态与中文错误体；模拟含密钥/签名/Authorization 的底层错误，断言响应与日志脱敏
+  - [ ] 现有错误处理与全局异常过滤器测试保持通过
 
-> 2026-12-14：已确认本机 MySQL 8.0.46 运行（`/opt/homebrew/opt/mysql@8.0`，端口 3306）；新增 `scripts/init-mysql.sql`（建库 `arkiv`、utf8mb4_0900_ai_ci、应用账号 `arkiv`）与 `scripts/check-mysql.sh` 连通性检查；根目录 `.env` 已配置 `DATABASE_URL`（不提交）。
+### 0.4 OSS 服务端客户端封装与测试替身
+- **依赖**：0.1、0.3
+- **功能目标**：封装服务端 OSS 操作，统一 Endpoint 选择、超时、有限重试与错误归一化，并通过可替换接口支持无网络 mock 测试。
+- **实现清单**：
+  - [ ] 定义 OSS 服务端客户端接口（或抽象类）与注入令牌，覆盖：`initiateMultipartUpload`、`listParts`（分页/内部按 Marker 取完）、`completeMultipartUpload`、`abortMultipartUpload`、`headObject`、`putObject`、`deleteObject`、`listMultipartUploads`（分页）及连通性探针所需的读写删操作
+  - [ ] 服务端 API Endpoint 按 `OSS_USE_INTERNAL_ENDPOINT` 选择 `OSS_INTERNAL_ENDPOINT` 或 `OSS_ENDPOINT`；浏览器/签名相关地址不经过此选择，始终使用 `OSS_CUSTOM_DOMAIN`
+  - [ ] 配置合理超时与有限重试；单个 OSS 请求慢/失败不阻塞其他接口；错误统一转换且不打印完整请求头/请求体/密钥
+  - [ ] 提供测试用 Fake/Stub 实现（可模拟分页、NoSuchUpload、超时、失败、对象缺失等场景），供后续集成测试使用
+- **独立交付测试 / 完成标准**：
+  - [ ] 单测验证 Endpoint 选择（内网/外网）、ListParts 分页聚合（超过 1000 片时翻页）、错误归一化、超时不无限重试
+  - [ ] Fake 客户端在无真实网络/密钥下可驱动后续测试；测试断言日志不含密钥/签名/请求头
 
-### 0.3 后端 NestJS 脚手架与配置模块
-- [x] 初始化 NestJS + TypeScript strict + ESLint/Prettier
-- [x] 全局前缀 `/api`，监听 `PORT`；关闭 `x-powered-by`；启用 shutdown hooks
-- [x] `@nestjs/config` 加载 `.env` 并做环境变量校验（类型、范围、必填），校验失败启动即报错并输出明确提示
-- [x] 封装类型安全的配置访问（配置命名空间或 ConfigService getter），覆盖「技术约定」中全部变量与默认值
-- [x] 接入 `cookie-parser`；确认 JSON/urlencoded body 大小限制合理，且不影响后续分片原始二进制流上传
-- **完成标准**：`npm run start:dev -w server` 可启动，缺少关键配置（如 `DATABASE_URL`）时给出清晰错误，日志不打印敏感值。
+### 0.5 STS 与签名 URL 适配层
+- **依赖**：0.1、0.3
+- **功能目标**：封装 STS `AssumeRole` 与 OSS 签名 URL 生成能力，确保临时凭证与签名地址仅通过服务端生成、使用自定义域名并可被 mock。
+- **实现清单**：
+  - [ ] STS 客户端接口：用服务端 RAM 用户凭证调用 `AssumeRole`（角色 ARN、唯一会话名、有效期、Session Policy 入参），返回短期凭证与过期时间；错误转换为 `OSS_STS_FAILED` 且脱敏
+  - [ ] 签名 URL 接口：为指定 `objectKey` 生成短期签名 URL（HTTPS `OSS_CUSTOM_DOMAIN`），支持 `purpose=preview|download` 对应的 `response-content-disposition` / `response-content-type` 覆盖参数；默认有效期取 `OSS_SIGNED_URL_TTL_SECONDS`
+  - [ ] 定义可注入的测试替身；确保永久 AccessKey/Secret 仅从服务端配置读取，不出现在任何返回值、日志或异常中
+- **独立交付测试 / 完成标准**：
+  - [ ] 单测验证签名 URL Host 为 `OSS_CUSTOM_DOMAIN`、包含过期时间与正确响应覆盖参数（含中文文件名编码由后续接口复用）、有效期使用配置值
+  - [ ] 单测验证 AssumeRole 入参透传与错误映射；mock 异常信息含敏感值时输出已脱敏
+  - [ ] 无真实密钥依赖；Fake STS/签名实现可供后续任务使用
 
-> 2026-12-14：已完成。NestJS 11 + TypeScript 5.9 strict + ESLint 9/Prettier；`server/src/app.setup.ts` 统一配置 `/api` 前缀、关闭 `x-powered-by`、接入 `cookie-parser` 与 JSON/urlencoded 2MB 上限（`application/octet-stream` 不经过解析器，3MB 原始流实测不被拦截）；`server/src/config/` 完成根目录 `.env` 加载、全部变量类型/范围/必填校验与默认值填充（失败只输出变量名与规则、不回显配置值），`AppConfigService` 提供类型安全 getter；`main.ts` 启用 shutdown hooks，初始化失败时退出码 1 并脱敏输出。验证：`npm run lint`、`npm run format:check`、`npm run typecheck`、`npm run test`（2 个测试套件 11 个用例）、`npm run build` 均通过；`npm run start:dev -w server` 与构建产物启动成功，`GET /api` 返回 200、`/` 返回 404、响应无 `x-powered-by`；缺少/非法 `DATABASE_URL`、非法 `PORT` 启动即报错且日志不含敏感值；SIGTERM 可触发 shutdown hooks 退出；测试后已停止后台进程。
-
-### 0.4 Prisma 接入与数据库表结构迁移
-- [x] 初始化 Prisma，连接 MySQL；配置连接池大小（`DB_POOL_SIZE` / `connection_limit`）
-- [x] 设计并创建初始迁移（`prisma migrate dev --name init`），表结构满足以下要求：
-  - [x] `users`：`id`（BIGINT 无符号自增）、`username`（varchar(64) 唯一）、`display_name`（可空）、`password_hash`、`role`（`SUPER_ADMIN` / `SUB_ADMIN`）、`status`（`ACTIVE` / `DISABLED`）、`created_at`、`updated_at`
-  - [x] `auth_sessions`：`id`、`user_id`（FK → users，级联删除）、`token_hash`（唯一，SHA-256 hex）、`expires_at`、`created_at`、`last_used_at`；索引 `(user_id, expires_at)`、`(expires_at)`、`token_hash` 唯一索引
-  - [x] `files`：`id`、`original_name`（varchar(255)，唯一约束用于同名去重并发保护）、`storage_key`（唯一）、`extension`、`category`（`PDF/WORD/EXCEL/PPT/IMAGE/VIDEO/AUDIO/OTHER`）、`mime_type`、`size`（BIGINT 无符号）、`fingerprint`（可空）、`file_hash`（整文件 SHA-256，可空）、`uploader_id`（FK → users，`ON DELETE SET NULL`）、`uploader_username`（快照，删除账号后保留显示）、`uploaded_at`、`created_at`；索引 `(uploaded_at, id)`、`(category, uploaded_at, id)`、`(uploader_id)`
-  - [x] `upload_sessions`：`id`（UUID/CHAR(36)）、`user_id`、`fingerprint`、`original_name`、`total_size`（BIGINT 无符号）、`chunk_size`、`total_chunks`、`file_hash`、`status`（`ACTIVE/MERGING/COMPLETED/CANCELED/EXPIRED/FAILED`）、`expires_at`、`completed_file_id`（可空 FK → files，SET NULL）、`created_at`、`updated_at`；索引 `(user_id, fingerprint, status, expires_at)`、`(status, expires_at)`
-  - [x] `upload_chunks`：`id`、`session_id`（FK → upload_sessions，级联删除）、`chunk_index`、`chunk_size`、`checksum`（MD5 hex）、`storage_key`、`created_at`；唯一约束 `(session_id, chunk_index)`，索引 `session_id`
-- [x] 约定并落实时间统一 UTC（MySQL 会话时区/JS Date 一致）、字符集 utf8mb4
-- [x] 约定 BigInt/ID 的 JSON 序列化与反序列化方式（ID 转字符串，size 转 number）
-- [x] 生成 `prisma migrate deploy` 迁移脚本命令与 root `db:migrate`
-- [x] 种子/测试数据脚本（可选，用于列表性能验证；不要在生产默认执行）
-- **完成标准**：空库执行 `npm run db:migrate` 一条命令完成建表；重复执行不报错；`prisma migrate status` 正常。
-
-> 2026-12-14：已接入 Prisma 6.19.3（MySQL），初始迁移 `server/prisma/migrations/20261214134220_init`，包含 5 张表（BIGINT UNSIGNED、InnoDB、utf8mb4_0900_ai_ci）、唯一约束、外键与索引；根脚本 `db:migrate`（deploy）/`db:migrate:dev`/`db:generate`/`db:status` 通过 `dotenv-cli` 加载根 `.env`；`PrismaService` 按 `DB_POOL_SIZE` 注入 `connection_limit` 并纳入 AppModule；BigInt 序列化约定见 `server/src/common/bigint.ts`；MySQL 全局时区已 `SET PERSIST time_zone='+00:00'`（写入 `scripts/init-mysql.sql`），Prisma 写入/读取均为 UTC。验证：空库 `npm run db:migrate` 连续执行两次成功、`npm run db:status` 显示 up to date、表排序规则 `utf8mb4_0900_ai_ci`、lint/format/typecheck/test(16)/build 通过、服务启动连接 DB 正常。
-
-### 0.5 通用后端基础设施
-- [x] 统一错误码常量与业务异常类（如 `UNAUTHENTICATED`、`FORBIDDEN`、`NOT_FOUND`、`VALIDATION_ERROR`、`SETUP_ALREADY_DONE`、`INVALID_CREDENTIALS`、`FILE_TOO_LARGE`、`SESSION_EXPIRED`、`CHUNK_CHECKSUM_MISMATCH`、`UPLOAD_INCOMPLETE`、`CHUNK_CORRUPTED`、`FILE_HASH_MISMATCH`、`CONFLICT`、`INTERNAL_ERROR` 等）
-- [x] 全局异常过滤器：统一输出 `{ code, message, details? }`；校验错误/payload 超限/404/未预期异常分别映射；未预期异常返回通用文案并记录完整堆栈和服务端请求 ID
-- [x] 全局 `ValidationPipe`：`whitelist`、`forbidNonWhitelisted`、类型转换；DTO 校验错误信息中文友好
-- [x] 结构化日志（pino / nestjs-pino）：请求 ID（`x-request-id` 或生成）、method/path/status/耗时/userId；错误日志带 stack；强制脱敏 `cookie`、`authorization`、`password`、`oldPassword`、`newPassword`、`initialPassword` 等，不记录分片请求体
-- [x] 响应头：API 默认 `Cache-Control: no-store`；安全头基础配置
-- [x] 健康检查 `GET /api/health`：检查 `SELECT 1` 与数据目录可写，正常 200 / 异常 503（公开接口，不输出敏感信息）
-- [x] 优雅退出：收到 SIGTERM/SIGINT 时停止接收新连接、关闭定时任务、断开 Prisma、结束进程（超时兜底）
-- **完成标准**：任意业务异常返回统一 JSON；日志能看到请求 ID 与耗时且无明文密码；健康检查能反映 DB/存储异常；`kill -TERM` 能优雅退出。
-
-> 2026-12-14：新增 `common/errors`（错误码常量与 `AppException`）、`AllExceptionsFilter`（统一 `{ code, message, details? }`、未知异常脱敏记录堆栈与 requestId）、全局 `ValidationPipe`（白名单/拒绝未知字段/中文错误）、`nestjs-pino` 结构化请求日志（x-request-id、method/url/status/responseTime/userId、脱敏规则）、安全响应头与 no-store、`GET /api/health`（DB `SELECT 1` + DATA_DIR 可写探测，200/503）、shutdown 日志与 10s 超时兜底。验证：lint/format/typecheck/test（8 套件 28 用例）/build 通过；实测健康检查 200、404 统一 JSON、日志 JSON 含 requestId 与耗时、SIGTERM 后输出退出日志并断开 Prisma。另修复 npm workspace 依赖提升：根 package.json 固定 eslint/jest/typescript devDependencies，确保 @nestjs/* 提升到根 node_modules。
-
-### 0.6 存储层抽象与本地磁盘实现
-- [x] 定义 `StorageService` 接口/抽象类（便于后续替换对象存储）：
-  - 分片写入（流式）、分片读取（流式）、分片 stat/存在性、删除会话分片目录
-  - 临时合并文件写入/删除、最终文件移动/读取（支持 Range）/stat/删除
-  - 目录初始化与磁盘空间/可写性检查
-- [x] 实现 `LocalDiskStorage`：
-  - [x] 路径规则：`data/chunks/<sessionId>/<index>.part`、`data/tmp/merge-<sessionId>-<random>.part`、`data/files/<2位hash前缀>/<uuid><.ext>`（扩展名白名单清洗，存储名随机生成）
-  - [x] 禁止使用用户文件名拼接路径；所有最终路径规范化并校验必须位于存储根目录内（防路径穿越）
-  - [x] 分片与合并文件先写临时文件再原子 `rename`；写流异常立即清理临时文件
-  - [x] 流式读写与背压（`pipeline` / `createReadStream` + `start/end`），不整文件读入内存
-  - [x] `stat`/删除等错误分类处理（文件不存在 vs IO 错误）
-- [x] 启动时自动创建 `data/files`、`data/chunks`、`data/tmp` 并检查可写
-- [x] `data/` 不通过任何静态文件服务暴露
-- **完成标准**：单元测试覆盖 key 生成、路径穿越防护、原子写入与 Range 流式读取边界。
-
-> 2026-12-14：新增 `server/src/storage/`：`StorageService` 抽象、`LocalDiskStorage`、路径安全工具 `storage-path.ts`、全局 `StorageModule`；启动自动创建 `data/{files,chunks,tmp}` 并探测可写；分片路径 `chunks/<uuid>/<index>.part`、临时合并 `tmp/merge-<uuid>-<random>.part`、最终文件 `files/<sha256前缀2位>/<uuid>.<清洗扩展名>`；`pipeline` 流式读写 + 临时文件原子 rename + 失败清理；Range 闭区间读取；ENOENT 与 IO 错误分类；健康检查改为调用 `StorageService.checkWritable()`。验证：10 套件 41 用例通过，lint/format/typecheck/build 通过，启动后健康检查 200 且目录创建成功。
-
-### 0.7 启动自检与公共配置接口
-- [x] 启动时检查 DB 连通性与必要表存在（未迁移时提示执行 `npm run db:migrate`），检查数据目录可写；失败即快速退出并输出可读错误
-- [x] 启动日志输出版本、监听地址、数据目录、关键限制（不输出敏感配置）
-- [x] `GET /api/config/public`（无需登录）返回前端需要的运行时配置：`maxFileSize`、`chunkSize`、`uploadMaxFiles`、`uploadChunkConcurrency`、`uploadChunkRetry`、`pageSize`
-- **完成标准**：DB 未启动/未迁移/目录不可写时启动有明确提示；公共配置接口返回正确值且无敏感字段。
-
-> 2026-12-14：新增 `StartupCheckService`（`common/startup`）：启动前检查 DB `SELECT 1`、5 张业务表是否存在（缺失提示执行 `npm run db:migrate`）、调用 `StorageService.init()` 检查数据目录；`PrismaService` 改为惰性连接以便统一包装启动错误；`main.ts` 启动自检通过后才监听端口并输出版本/地址/数据目录/关键限制，启动失败用同步 stderr 输出可读中文错误（避免 pino 异步缓冲丢失）并以退出码 1 退出；新增 `GET /api/config/public` 仅返回 6 个前端配置字段。验证：lint/format/typecheck/test（11 套件 46 用例）/build 通过；实测正常启动日志完整、DB 不可用/缺表/缺 DATABASE_URL/DATA_DIR 不可写均退出码 1 且有明确中文提示。
+### 0.6 日志脱敏与 OSS 可观测字段扩展
+- **依赖**：0.1、0.3
+- **功能目标**：日志系统支持 OSS 关键排查字段并强制脱敏所有凭证/签名信息，满足需求 4.10.2 与第 7 章第 6 条。
+- **实现清单**：
+  - [ ] 扩展 pino 脱敏规则：AccessKeyId、AccessKeySecret、`SecurityToken`、`x-oss-security-token`、`Authorization`、Cookie、签名 URL 查询参数（`Signature`、`OSSAccessKeyId`、`x-oss-*` 敏感头等）；错误日志不记录完整请求头/分片请求体/`.env` 内容
+  - [ ] 结构化日志允许并统一携带 `storageType`、`sessionId`、`fileId`、`objectKey`（随机键）、`requestId` 与结果/耗时；清理任务输出每步统计与失败原因（截断脱敏）
+  - [ ] 复核请求日志中间件不会把带签名查询参数的 URL 写入日志
+- **独立交付测试 / 完成标准**：
+  - [ ] 单测捕获日志输出：传入含临时凭证、SecurityToken、签名 URL、Authorization、Cookie 的对象/错误，断言日志中均不含敏感值
+  - [ ] 单测验证允许字段（storageType/sessionId/fileId/objectKey/requestId）可正常输出；现有日志脱敏测试保持通过
 
 ---
 
-## 阶段 1：初始化、认证与管理员账号（后端）
+## 阶段 1：系统存储设置（后端）
 
-### 1.1 密码哈希与输入规则
-- [x] 实现 `hashPassword` / `verifyPassword`（argon2id 或 bcrypt）；密码长度 6-128，禁止空白全为空格以外的限制按需求执行（不过度限制字符集）；不 trim 密码
-- [x] 用户名规则：去首尾空格，3-32 位字母/数字/下划线/连字符；明确 MySQL 默认不区分大小写下的用户名唯一语义
-- [x] 显示名称可选，最大 50 字符
-- [x] 登录时对不存在的用户名执行一次 dummy 哈希校验，缓解时序枚举
-- [x] 确保所有日志/响应/错误信息不包含密码或哈希
-- **完成标准**：哈希与校验单测通过；DTO 校验给出中文错误提示。
+### 1.1 系统设置存储服务（`storage.mode`）
+- **依赖**：0.2
+- **功能目标**：持久化读写当前上传目标，未配置时默认 `LOCAL`，切换立即对之后新建上传会话生效。
+- **实现清单**：
+  - [ ] 实现 `SystemSettingsService`：读取 `storage.mode`（缺省/非法值按 `LOCAL` 处理并记录告警）、更新模式（写入 `value`、`updated_by`、`updated_at`）
+  - [ ] 模式值限定 `LOCAL|OSS`；不存储任何 OSS 密钥/凭证；切换不修改已有 `files` 记录与已有 `upload_sessions.storage_type`
+  - [ ] 确保每次新建上传会话读取最新模式（若使用缓存则切换时立即失效），无需重启服务
+- **独立交付测试 / 完成标准**：
+  - [ ] 集成测试：未配置返回 `LOCAL`；更新为 `OSS` 后读取为 `OSS`，重启新应用实例后保持；`updated_by`/`updated_at` 正确记录
+  - [ ] 测试直接写入非法值时的保守回退与日志提示；确认不写入任何密钥
 
-> 2026-12-14：新增 `server/src/auth/password.ts`（`@node-rs/argon2@2.2.2`，argon2id m=19456/t=2/p=1、32 字节输出；`hashPassword`/`verifyPassword`/`validatePasswordRules`/`getDummyPasswordHash`/`verifyPasswordOrDummy`）；`user-rules.ts`（用户名 trim、3-32 位 `[A-Za-z0-9_-]`、大小写不敏感唯一由 utf8mb4_0900_ai_ci 保证并在注释说明；显示名称去空白可选 ≤50）；`validators.ts`（`@IsValidPassword`/`@IsValidUsername`/`@IsValidDisplayName`/`@Trim`/`@TrimToNull`）。验证：13 套件 55 用例通过（含 argon2id 哈希校验、不裁剪密码空白、占位哈希、DTO 中文校验错误）；未在任何日志/响应输出密码或哈希。
+### 1.2 OSS 配置就绪检查与非敏感展示快照
+- **依赖**：0.1、1.1
+- **功能目标**：提供可复用的配置检查能力，返回设置页需要的非敏感信息与缺失变量名，判断当前 OSS 模式是否就绪。
+- **实现清单**：
+  - [ ] 检查函数返回：是否完整/合法、缺失或非法变量名列表（只列变量名与规则，不含值）、当前模式就绪状态
+  - [ ] 非敏感快照字段：Region、Bucket、服务端 Endpoint 使用情况（外网/内网）、自定义访问域名、上传前缀、AccessKey 是否已配置（仅 bool）、Role ARN（可展示，非密钥）、标记是否配置
+  - [ ] 明确禁止返回 `OSS_ACCESS_KEY_ID`/`OSS_ACCESS_KEY_SECRET` 值、临时凭证或签名 URL
+- **独立交付测试 / 完成标准**：
+  - [ ] 单测覆盖：配置完整/缺项/格式非法/内网开关开启但缺内网 Endpoint 等场景，快照字段正确且不含密钥值
+  - [ ] 序列化结果字符串断言不包含测试用 AccessKey/Secret
 
-### 1.2 首次初始化接口
-- [x] `GET /api/setup/status`（公开）：返回 `{ initialized: boolean }`（以是否存在超级管理员判断）
-- [x] `POST /api/setup/init`（公开，仅首次有效）：body 含用户名、密码（可选显示名称）
-  - [x] 并发安全：使用事务 + 数据库锁/原子检查，保证并发请求只成功创建一个超级管理员，其余返回 `409 SETUP_ALREADY_DONE`
-  - [x] 创建 `SUPER_ADMIN` + `ACTIVE` 用户；可选择同时创建登录会话并设置 Cookie 实现自动登录（与前端约定一致）
-  - [x] 初始化完成后入口永久关闭
-- [x] 无任何重置/重复初始化后门
-- **完成标准**：空库首次调用成功并可拿到登录态；再次调用（含并发）返回 409；接口测试覆盖。
+### 1.3 STS AssumeRole 与 Session Policy 生成服务
+- **依赖**：0.5、1.2
+- **功能目标**：为上传会话（及测试连接）生成受限的短期 STS 凭证，最小权限仅限单个对象键的 `oss:PutObject`（含 `UploadPart`）。
+- **实现清单**：
+  - [ ] 生成 Session Policy：资源精确到 `acs:oss:*:*:<bucket>/<objectKey>`，Action 仅 `oss:PutObject`；禁止通配符对象/其他操作
+  - [ ] 会话名按 `sessionId` 唯一（满足长度限制）；有效期取 `OSS_STS_DURATION_SECONDS`（默认 3600，角色最大 1 小时）
+  - [ ] 封装调用方法，返回 `{ accessKeyId, accessKeySecret, securityToken, expiration }`；临时凭证不落库、不写日志；失败返回脱敏 `OSS_STS_FAILED`
+- **独立交付测试 / 完成标准**：
+  - [ ] 单测验证 Session Policy JSON 的资源精确匹配 objectKey、Action 仅 `oss:PutObject`、不同 objectKey 不共享权限、会话名唯一、有效期配置生效
+  - [ ] 测试 mock AssumeRole 失败/超时返回 `OSS_STS_FAILED` 且不含密钥/签名；确认凭证不进入数据库与日志
 
-> 2026-12-14：新增 `SetupController/SetupService`（`GET /api/setup/status`、`POST /api/setup/init`，成功 201 返回 `PublicUser` 并设置 `arkiv_session` Cookie 自动登录）；`SetupInitDto` 使用 1.1 校验装饰器；新增 `AuthSessionService` 生成 32 字节 base64url 令牌、DB 存 SHA-256、设置 httpOnly Cookie；迁移 `20261214135155_add_setup_state` 增加单行锁表 `setup_state`，初始化事务内 `SELECT ... FOR UPDATE` 串行化并发请求（实测 5 并发仅 1 个 201，其余 409）；新增独立测试库 `arkiv_test` + Jest globalSetup 自动迁移 + `resetTestDatabase`，后续集成测试统一使用测试库。验证：14 套件 60 用例通过（含 HTTP 集成：状态/成功/重复 409/并发/非法参数中文校验），lint/format/typecheck/build 通过。
+### 1.4 测试 OSS 连接接口
+- **依赖**：0.4、0.5、1.2、1.3
+- **功能目标**：实现 `POST /api/settings/storage/test`，仅超级管理员可调用，执行配置校验 + STS AssumeRole + Bucket 读写删探针，无残留。
+- **实现清单**：
+  - [ ] 路由权限：仅 `SUPER_ADMIN`；未登录 401，子管理员 403
+  - [ ] 执行流程：校验配置完整与格式 → STS AssumeRole（短有效期测试用途）→ 在配置前缀下创建随机探针对象（极小内容）→ 校验可读取 → 删除探针；`finally` 中尽力清理探针（即使前面失败）
+  - [ ] 不创建/修改/删除用户文件或真实上传会话；不残留探针对象；返回成功或脱敏失败原因（可含 OSS 错误码/RequestId，不含密钥/SecurityToken/签名 URL）
+- **独立交付测试 / 完成标准**：
+  - [ ] 集成测试（mock OSS/STS）：成功路径探针被创建并删除且最终无残留；写入/读取/删除任一步失败时接口返回明确错误且尝试清理
+  - [ ] 权限测试：401/403；响应体与日志不含密钥、临时凭证、签名 URL
+  - [ ] 测试不会新增/修改 `files`、`upload_sessions`、`upload_chunks` 记录
 
-### 1.3 登录会话与鉴权守卫
-- [x] 生成 32 字节安全随机会话令牌（base64url），数据库只存 SHA-256 哈希；Cookie 名 `arkiv_session`，`httpOnly`、`sameSite=lax`、`secure` 由配置控制、`path=/`、`maxAge = AUTH_SESSION_TTL_DAYS`，过期时间同步写 `auth_sessions.expires_at`
-- [x] 实现 `SessionAuthGuard`：读取 Cookie → 按 `token_hash` 查会话并关联用户 → 校验未过期、用户存在且 `ACTIVE`；失败统一 401 `UNAUTHENTICATED`；成功挂载 `{ id, username, displayName, role, sessionId }`
-- [x] `@Public()` 装饰器标记公开接口；未标记接口默认全部需要登录（全局守卫）
-- [x] `@Roles('SUPER_ADMIN')` 装饰器 + 角色守卫，无权限返回 403
-- [x] 过期会话清理（可在阶段 2 清理任务统一做，或每次登录时顺手清理）
-- [x] 退出、停用、重置密码、删除账号时能立即让相关会话失效
-- **完成标准**：未登录访问任意业务接口返回统一 401；停用/删除用户后其旧 Cookie 立即失效；子管理员访问超管接口返回 403。
+### 1.5 存储设置查询与切换接口
+- **依赖**：1.1–1.4
+- **功能目标**：实现 `GET /api/settings/storage` 与 `PUT /api/settings/storage`，仅超级管理员可访问；切换到 OSS 前完成配置与连通性校验，失败保持原设置。
+- **实现清单**：
+  - [ ] `GET /api/settings/storage`：返回当前模式、OSS 配置就绪快照（含缺失变量名）、最后更新人与更新时间；不返回任何密钥
+  - [ ] `PUT /api/settings/storage`：请求 `{ mode: 'LOCAL' | 'OSS' }`；切 `OSS` 时校验配置完整合法 + STS AssumeRole 成功 + Bucket 可访问且具备上传所需权限（探针写入/读取/删除）；失败不修改原设置并返回明确中文错误与错误码（配置类 `STORAGE_NOT_CONFIGURED`，STS/OSS 类对应错误码）
+  - [ ] 切 `LOCAL` 始终允许（即使 OSS 配置缺失或故障）；成功后持久化并返回最新设置；切换不阻塞存在中的 OSS 会话，不修改已有文件/会话存储类型
+  - [ ] 权限：未登录 401、子管理员 403；请求 DTO 严格校验；响应头 `Cache-Control: no-store`
+- **独立交付测试 / 完成标准**：
+  - [ ] 集成测试：默认返回 `LOCAL`；切 OSS 成功并立即影响后续新建上传会话读取的模式；切回 LOCAL 始终成功
+  - [ ] 失败场景：配置缺失/格式非法/STS 失败/Bucket 探针失败均不改写原设置且返回对应错误码；响应不含密钥
+  - [ ] 测试子管理员调用 GET/PUT 403、匿名 401；重启新实例后模式保持；设置不影响已有 `storage_type` 记录
 
-> 2026-12-14：新增 `SessionAuthGuard` 与 `RolesGuard`（均 APP_GUARD，按顺序注册，全局默认需登录）；`@Public()`/`@Roles()` 装饰器；`AuthSessionService` 增加 `resolveSession`（校验过期/用户 ACTIVE，过期顺手删除）、`deleteSessionByToken`/`deleteSessionById`/`deleteOtherSessions`/`deleteAllSessions`；已给 `GET /api`、`/api/health`、`/api/config/public`、`/api/setup/*` 标 `@Public()`。验证：15 套件 67 用例通过（匿名/无效 Cookie 401、公开接口匿名可访、有效会话 req.user、过期清理、停用/删除立即失效、角色 403、会话清理辅助方法），lint/format/typecheck/build 通过。
+### 1.6 当前上传目标只读接口
+- **依赖**：1.1
+- **功能目标**：实现 `GET /api/storage/target`，供上传区域展示当前上传目标，不泄露 OSS 配置细节。
+- **实现清单**：
+  - [ ] 任意已登录管理员可调用，返回 `{ mode: 'LOCAL' | 'OSS' }`；未登录 401
+  - [ ] 不包含 Bucket、Endpoint、AccessKey、Role ARN、缺失变量等配置信息
+- **独立交付测试 / 完成标准**：
+  - [ ] 集成测试：超管/子管理员返回当前模式；匿名 401；响应仅含 `mode`；切换后返回新值
 
-### 1.4 登录 / 退出 / 当前用户 / 修改本人密码接口
-- [x] `POST /api/auth/login`：body `{ username, password }`；用户不存在、被停用、密码错误统一返回 401 `{ code: 'INVALID_CREDENTIALS', message: '用户名或密码错误' }`；成功创建会话、设置 Cookie、返回用户信息（不含密码哈希）
-- [x] `POST /api/auth/logout`：删除当前会话记录并清除 Cookie，幂等
-- [x] `GET /api/auth/me`：返回当前登录用户信息
-- [x] `PUT /api/auth/password`：body `{ oldPassword, newPassword }`；校验原密码；新密码满足规则；更新哈希；删除该用户**其他**会话（保留当前会话）；不记录明文密码
-- **完成标准**：登录失败提示不泄露账号是否存在；退出后旧 Cookie 失效；改密后其他端登录态失效、当前端仍可用。
-
-> 2026-12-14：新增 `AuthController`（`POST /api/auth/login` 200 + Cookie、`POST /api/auth/logout` 204 幂等且标 `@Public()` 手动删会话清 Cookie、`GET /api/auth/me`、`PUT /api/auth/password`）与 `AuthService`、`LoginDto`/`ChangePasswordDto`、`@CurrentUser()` 装饰器。登录对不存在/停用/密码错统一 401 `INVALID_CREDENTIALS`（不存在用户执行占位哈希校验）；原密码错误返回 400 `VALIDATION_ERROR`（details oldPassword）避免前端 401 拦截器误跳登录；改密事务更新哈希并删除该用户其他会话（保留当前 sessionId）。验证：16 套件 73 用例通过（统一错误、大小写不敏感/trim 登录、Cookie/SHA-256、/me、退出幂等、改密其他端失效当前端可用、新旧密码登录、中文校验），lint/format/typecheck/build 通过。
-
-### 1.5 子管理员账号管理接口（仅超级管理员）
-- [x] `GET /api/admins`：列出子管理员（用户名、显示名称、状态、创建时间），按创建时间倒序；不返回密码哈希
-- [x] `POST /api/admins`：创建子管理员（用户名唯一、初始密码、可选显示名称）；用户名重复返回 409；角色固定 `SUB_ADMIN`
-- [x] `PATCH /api/admins/:id/status`：启用/停用；目标只能是子管理员（不可操作超级管理员）；停用时删除该用户全部登录会话；档案不受影响
-- [x] `POST /api/admins/:id/reset-password`：设置新密码并删除该用户全部登录会话
-- [x] `DELETE /api/admins/:id`：删除子管理员（仅子管理员，禁止删除超级管理员）；删除时级联清除其登录会话，`files.uploader_id` 置空但 `uploader_username` 快照保留；历史文件不变
-- [x] 所有接口校验角色，子管理员访问返回 403；不存在的 ID 返回 404
-- **完成标准**：覆盖启用/停用/重置密码/删除全流程；删除账号后其上传文件仍可列出且上传人显示原用户名。
-
-> 2026-12-14：新增 `AdminsModule`（`AdminsController` 类级 `@Roles('SUPER_ADMIN')` + `AdminsService` + DTO）：`GET /api/admins` 返回 `{ items: [{ id(string), username, displayName, status, createdAt(ISO) }] }`（仅 SUB_ADMIN，按 createdAt DESC, id DESC，显式 select 不含 passwordHash）；`POST /api/admins` 201（角色固定 SUB_ADMIN/ACTIVE，重复用户名大小写不敏感 409 `CONFLICT`「用户名已存在」）；`PATCH /api/admins/:id/status`（仅子管理员，停用事务内删除全部会话）；`POST /api/admins/:id/reset-password` 200（更新哈希+删除全部会话）；`DELETE /api/admins/:id` 204（仅子管理员；会话级联删除，files.uploader_id SET NULL、uploader_username 快照保留）；操作超管 403、不存在/非法 ID 404。验证：17 套件 79 用例通过（覆盖 401/403、创建/列表倒序/重名 409、启停与旧 Cookie 失效、重置密码、删除保留文件快照、超管保护与 404），lint/format/typecheck/build 通过。
-
-### 1.6 认证与账号测试
-- [x] 集成测试（真实 MySQL 测试库或独立 schema）：初始化只成功一次（含并发）、登录/退出/me、错误密码统一提示、停用后无法登录、改密后其他会话失效、重置密码后旧会话失效、删除子管理员保留文件、子管理员无法管理账号
-- [x] 检查日志输出确无密码/令牌明文
-- **完成标准**：上述用例全部通过。
-
-> 2026-12-14：阶段 1 测试汇总（均针对真实 MySQL 测试库 `arkiv_test`，18 套件 81 用例全部通过）：`setup.spec.ts` 初始化唯一性/5 并发/非法参数；`auth.spec.ts` 登录成功失败统一提示/退出幂等/me/改密后其他端失效；`auth-guard.spec.ts` 401/403、过期清理、停用/删除旧 Cookie 失效、角色权限、会话清理；`admins.spec.ts` 子管理员全生命周期、删除保留文件、子管理员不可管理账号；`logging.module.spec.ts` 验证 pino 脱敏（password/oldPassword/newPassword/initialPassword/token/tokenHash/cookie 等）且 req 序列化器不记录 Cookie/Authorization/请求体。日志/响应/错误信息中均无密码或令牌明文。
-
----
-
-## 阶段 2：文件上传（后端核心）
-
-> 所有上传（含小文件）统一走分片流程；下表接口均需登录并校验上传会话归属。
-
-### 2.1 文件元数据与命名工具
-- [x] 扩展名提取（小写、去点）与文件分类映射：
-  - PDF：`pdf`
-  - Word：`doc`、`docx`
-  - Excel：`xls`、`xlsx`
-  - PPT：`ppt`、`pptx`
-  - 图片：`jpg`、`jpeg`、`png`、`gif`、`webp`、`bmp`、`svg`
-  - 视频：`mp4`、`webm`、`mov` 等常见浏览器格式
-  - 音频：`mp3`、`wav`、`m4a` 等常见浏览器格式
-  - 其余归 `OTHER`
-- [x] MIME 类型映射（`mime-types` 或维护表），未知类型回退 `application/octet-stream`
-- [x] 原始文件名安全处理：禁止空名/控制字符/非法路径字符，长度限制（≤255 字符），中文与空格保持原样；下载响应头需防 CRLF 注入
-- [x] 同名自动重命名工具：`报告.pdf` → `报告(1).pdf` → `报告(2).pdf`（正确处理无扩展名、多点文件名如 `a.tar.gz` 按最后一个点拆分）
-- [x] 分片数计算工具：`totalChunks = totalSize === 0 ? 0 : ceil(totalSize / chunkSize)`；最后一分片大小 = `totalSize - (totalChunks - 1) * chunkSize`
-- [x] 单元测试覆盖上述边界
-- **完成标准**：工具函数与单测通过，分类结果符合 3.4 需求。
-
-> 2026-12-14：新增 `server/src/files/file-utils.ts`：`extractExtension`（最后一点、小写、≤32）、`categoryForExtension`（PDF/WORD/EXCEL/PPT/IMAGE/VIDEO/AUDIO/OTHER）、`mimeTypeForExtension`（`mime-types@3.0.2` + `@types/mime-types`，未知回退 `application/octet-stream`）、`validateOriginalFileName`（空名/空白/控制字符 CR LF NUL/斜杠反斜杠/`.`/`..` 拒绝，≤255 Unicode 字符，保留中文与空格原样）、`splitFileName`/`dedupeFileName`/`findAvailableFileName`（`报告.pdf`→`报告(1).pdf`，`a.tar.gz`→`a.tar(1).gz`，无扩展名/隐藏文件按最后一点规则）、`calculateTotalChunks`（0 字节为 0，ceil）、`getExpectedChunkSize`（最后一片余数，整倍数时最后一片等于 chunkSize）。验证：19 套件 88 用例通过（覆盖上述全部边界），lint/format/typecheck/build 通过。
-
-### 2.2 上传会话创建 / 恢复接口
-- [x] `POST /api/uploads/init`（登录）：
-  - 请求体：`{ fileName, totalSize, fingerprint, fileHash }`（`fileHash` 为整文件 SHA-256；`fingerprint` 由客户端按约定公式计算）
-  - 校验：`totalSize` 在 `0..MAX_FILE_SIZE`（超限返回明确 `FILE_TOO_LARGE`）；文件名合法；`fingerprint` 格式合法；`fileHash` 为 64 位 hex
-  - 服务端决定 `chunkSize`（配置值）与 `totalChunks`；忽略/拒绝客户端提交的不一致分片大小
-  - 按 `(userId, fingerprint)` 查找未过期且状态为 `ACTIVE` 的会话：
-    - 存在：校验会话中 `totalSize`/`original_name` 与本次一致（不一致视为新文件/冲突，不得误续传）；刷新 `expires_at`；校验已有分片（存在且大小匹配，见 2.6 的一致性规则），返回 `{ sessionId, chunkSize, totalChunks, uploadedChunks, missingChunks, status: 'resumed', expiresAt }`
-    - 不存在：创建新 `ACTIVE` 会话（`expiresAt = now + UPLOAD_SESSION_TTL_DAYS`），返回 `{ sessionId, chunkSize, totalChunks, uploadedChunks: [], missingChunks: [...], status: 'created', expiresAt }`
-  - 并发安全：同一用户同一指纹同时 init 只保留一个有效会话（事务/锁或冲突重查）
-  - 已完成/已取消/已过期会话不复用（不做秒传，同一文件完成后再次上传产生新文件）
-  - `totalSize = 0` 时 `totalChunks = 0`，允许直接进入合并
-- [x] 关键约定：客户端指纹公式与字段写入文档（建议 `fingerprint = sha256(fileName + '\n' + size + '\n' + lastModified + '\n' + fileHash)`），本地文件变化时指纹变化，不会误续传
-- **完成标准**：新建/恢复两种分支返回正确；已完成会话不返回旧分片；超限与非法参数被拒；单测/集成测试覆盖。
-
-> 2026-12-14：新增 `UploadsModule`/`UploadsController`（`POST /api/uploads/init`，200）与 `UploadsService.init`；`InitUploadDto` 使用 `@IsValidFileName` + 64 hex 校验（未知字段如 chunkSize 被拒绝）；服务端计算 chunkSize/totalChunks；事务内 `SELECT id FROM users WHERE id=? FOR UPDATE` 串行同一用户 init，查找 ACTIVE 未过期会话并校验 totalSize/originalName（不一致 409 CONFLICT），命中则刷新 expiresAt 返回 `status: resumed` + 实际 uploaded/missing（核对记录与磁盘存在/大小，损坏记录清理），否则创建 UUID 会话 `status: created`；过期 ACTIVE 会话顺手标 EXPIRED 且不复用；已完成/已取消不复用；totalSize=0 → totalChunks=0；指纹公式 `sha256(fileName + "\n" + totalSize + "\n" + lastModified + "\n" + fileHash)` 已确定。测试环境 DATA_DIR 指向 `/tmp/arkiv-test-data`（test-setup.ts），新增 `test-utils/auth.ts`、`test-utils/storage.ts`。验证：20 套件 96 用例通过（创建/恢复/磁盘缺失/损坏记录/参数不一致/已完成取消过期不复用/0 字节/4 并发 init 唯一/多用户隔离/中文校验/超限），lint/format/typecheck/build 通过。
-
-### 2.3 分片上传接口（幂等、流式、校验）
-- [x] `PUT /api/uploads/:sessionId/chunks/:index`（登录）：
-  - 校验会话归属（非本人按不存在处理，避免泄露）、状态必须 `ACTIVE`、未过期；`index` 在 `0..totalChunks-1`
-  - 校验请求头 `Content-Length` 等于该分片预期大小（最后一分片特殊；缺失或不符返回 400 并提前拒绝）；请求体为 `application/octet-stream` 原始流
-  - 请求头校验值：`X-Chunk-MD5`（32 位 hex），缺失/格式错误返回 400
-  - 边接收流边写入会话分片临时文件并同步计算 MD5；使用流式 `pipeline` + 背压，不把分片读入内存；接收中断/超限/校验失败时立即销毁流并清理临时文件
-  - 校验 MD5 与头一致，否则删除临时文件返回 `400 CHUNK_CHECKSUM_MISMATCH`
-  - 落盘采用临时文件 + 原子 rename 到服务端生成的固定分片路径
-  - 幂等写入数据库：已存在相同 `(session_id, chunk_index)`：
-    - 已存在且大小/校验值一致且磁盘文件完整：直接返回成功（不重复计数、不产生脏数据）
-    - 已存在但校验值/大小不同：返回 409 冲突（不静默覆盖，避免异常数据）
-    - 已存在记录但磁盘文件丢失：重新写入并修复记录
-  - 使用事务/唯一约束处理同分片并发重复上传
-  - 成功后更新会话 `expires_at`（滑动续期）/`updated_at`，返回 `{ chunkIndex, size, checksum }`
-- [x] 确认 NestJS 全局 body 解析不影响该路由的原始二进制读取
-- **完成标准**：分片重复上传幂等；错误校验值/大小被拒；超过 5MB 分片流式处理内存平稳；并发上传同片无脏数据。
-
-> 2026-12-14：新增 `PUT /api/uploads/:sessionId/chunks/:index`（`UploadsController` + `UploadsService.uploadChunk`）：会话归属 404、状态校验（EXPIRED→410 SESSION_EXPIRED、MERGING→409 UPLOAD_IN_PROGRESS、其余非 ACTIVE→409 CONFLICT）、分片序号范围、Content-Type 必须 application/octet-stream、Content-Length 必须等于预期分片大小、X-Chunk-MD5 32hex；原始请求流经 `Transform` 边读边算 MD5/限长，`storage.writeChunk` pipeline 流式原子落盘，失败清理临时文件；同一 `(sessionId, chunkIndex)` 用进程内 `KeyedMutex` 串行 + DB 事务锁会话行完成幂等写入：已有记录且一致/磁盘有效直接成功（丢弃请求流+续期），不一致 409 不覆盖，磁盘缺失/尺寸不符重传修复，新记录写入并续期 expiresAt；返回 `{ chunkIndex, size, checksum }`；修复 storage `isNodeFsError` 仅识别 `/^E[A-Z0-9]+$/` 避免误包业务 AppException；新增 `common/keyed-mutex.ts`。验证：21 套件 107 用例通过（单/多分片含 5MB 尾片、幂等、MD5/头/序号拒绝、冲突不覆盖、磁盘修复、归属 404、状态拒绝、同片并发相同/不同内容），lint/format/typecheck/build 通过。
-
-### 2.4 合并完成接口
-- [x] `POST /api/uploads/:sessionId/complete`（登录）：
-  - 校验归属；状态处理：
-    - `ACTIVE`：执行合并
-    - `COMPLETED`：幂等返回已完成文件记录（可选）
-    - `MERGING`：返回 409 正在合并
-    - `CANCELED/EXPIRED/FAILED`：返回明确错误
-  - 并发保护：条件更新 `UPDATE upload_sessions SET status='MERGING' WHERE id=? AND status='ACTIVE'`，受影响行数不为 1 则走上述分支，防止重复合并
-  - 完整性预检：分片记录数量 = `totalChunks`、序号齐全；逐片 stat 磁盘文件存在且大小正确；缺失则回退 `ACTIVE` 并返回 `409 UPLOAD_INCOMPLETE` + `missingChunks` 列表（由客户端补传）
-  - 流式合并（按分片序号顺序，逐片读取，写入临时合并文件，带背压）：
-    - 合并过程中逐片计算 MD5 与记录比对；若某片校验失败：删除该分片记录与磁盘文件、中止合并、回退 `ACTIVE`，返回 `422 CHUNK_CORRUPTED` + `missingChunks: [index]`（保留其他分片，供客户端只补传坏片）
-    - 同步增量计算整文件 SHA-256；合并结束校验总字节数 = `totalSize`、整文件哈希 = 会话 `file_hash`（0 字节文件按空文件哈希处理）；不一致时删除临时文件、回退 `ACTIVE`，返回 `422 FILE_HASH_MISMATCH`，保留分片供重试
-  - 合并成功：将临时合并文件 `rename` 到最终存储 key（随机 uuid + 清洗后的扩展名，按 hash 前缀分目录）
-  - 同名去重与落库事务：
-    - 计算最终展示文件名（若已存在同名则 `(1)`、`(2)` 递增）；依赖 `files.original_name` 唯一约束，并发冲突时重试下一个候选名（有限次数）
-    - 同一数据库事务中：`INSERT files`（含 `uploader_id`、`uploader_username` 快照）、更新 `upload_sessions` 为 `COMPLETED` 并写 `completed_file_id`、删除该会话 `upload_chunks` 记录
-    - 事务失败：删除已移动的最终文件（或交由清理任务），回退会话为 `ACTIVE` 保留分片，返回明确错误
-    - 事务提交后尽力删除磁盘分片目录（失败仅记录日志，由清理任务兜底）
-  - 返回创建的文件记录（含去重后的最终 `originalName`）
-- [x] 合并失败（任何阶段）都保留分片与会话（除确认损坏的分片记录外），确保可重试且不出现半成品文件记录
-- [x] 启动/定时恢复 `MERGING` 长时间卡住的会话（超过 `MERGE_STALE_MINUTES` 且非活跃合并时回退 `ACTIVE`；清理其残留临时合并文件）
-- [x] 单元/集成测试：0 字节、恰好整分片倍数、普通大小、缺片、坏片、整文件哈希不符、并发 complete、数据库冲突重试
-- **完成标准**：合并后文件内容与原文件逐字节一致；内存占用不随文件大小增长；任何失败场景无半成品记录且可重试。
-
-> 2026-12-14：新增 `POST /api/uploads/:sessionId/complete`（200）与 `UploadsService.complete/performMerge`、`FileItem` mapper（`files/file.types.ts`）：状态幂等/409/410 分支；条件更新 `ACTIVE→MERGING` 防并发重复合并并维护 activeMerges；预检缺片/大小不符 → 回退 ACTIVE + 409 `UPLOAD_INCOMPLETE` details.missingChunks；async generator 按序流式读分片，逐片 MD5、整文件增量 SHA-256 与字节数，`storage.writeTempMerge` 流式落临时文件；坏片 → 删除该片记录与磁盘文件、回退 ACTIVE、422 `CHUNK_CORRUPTED` details.missingChunks；大小/哈希不符 → 删临时文件、回退 ACTIVE、保留分片、422 `FILE_HASH_MISMATCH`；成功后 `commitTempToFinal` 原子移动最终文件，事务（锁会话行）内唯一名检索（`报告(1).pdf` 规则）+ INSERT files + 更新会话 COMPLETED/completedFileId + 删除分片记录，P2002 冲突最多重试 10 次；任何失败删除最终/临时文件并回退 ACTIVE；成功提交后尽力删除磁盘分片目录与临时文件（失败仅日志）；`onApplicationBootstrap` 启动恢复超过 `MERGE_STALE_MINUTES` 且非活跃的 MERGING 会话为 ACTIVE 并清理 tmp（定时调用在 2.6 接入）。验证：22 套件 120 用例通过（普通/0字节/整倍数/缺片补传/坏片重传/哈希不符/同名顺序与并发去重/并发 complete/状态与归属/恢复 stale），lint/format/typecheck/build 通过。
-
-### 2.5 会话查询与取消接口
-- [x] `GET /api/uploads/:sessionId`（登录，仅创建者）：返回会话状态、`chunkSize`、`totalChunks`、`uploadedChunks`、`missingChunks`、`expiresAt`；核对磁盘分片存在性与大小，返回「实际缺失」列表
-- [x] `DELETE /api/uploads/:sessionId`（登录，仅创建者）：
-  - `ACTIVE`：标记 `CANCELED`，删除分片记录与分片目录、清理可能的临时合并文件
-  - `MERGING`：返回 409（合并进行中，稍后再试）
-  - `COMPLETED`：拒绝（已生成文件需走文件删除接口）
-  - 幂等：重复取消/已取消返回成功；非本人返回 404；取消后不可再续传或合并
-- **完成标准**：取消后磁盘分片与记录被清理；取消会话无法继续上传；查询返回缺失分片准确。
-
-> 2026-12-14：新增 `GET /api/uploads/:sessionId`（200，仅创建者，返回 `{ sessionId, status, originalName, totalSize, chunkSize, totalChunks, fileHash, uploadedChunks, missingChunks, expiresAt }`，ACTIVE 时复用 `getActualChunkState` 核对磁盘实际分片，非 ACTIVE 返回空分片列表）与 `DELETE /api/uploads/:sessionId`（204）：ACTIVE 事务条件更新 ACTIVE→CANCELED + 删除分片记录，提交后清理磁盘分片目录与临时合并文件（失败仅日志）；CANCELED 重复取消幂等并清理残留；MERGING 409 `UPLOAD_IN_PROGRESS`；COMPLETED 409 `CONFLICT` 提示需走文件删除；EXPIRED/FAILED 幂等 204 并清理记录/磁盘/临时文件；非本人/不存在 404。验证：24 套件 127 用例通过（查询实际缺失、磁盘删除反映缺失、归属 401/404、取消清理/幂等/后续拒绝、MERGING/COMPLETED 拒绝、EXPIRED/FAILED 清理），lint/format/typecheck/build 通过。
-
-### 2.6 过期清理与服务重启恢复
-- [x] 应用内定时任务（`@nestjs/schedule`，默认每小时，`CLEANUP_CRON` 可配）：
-  - [x] 清理超过 `expires_at` 的 `ACTIVE` 上传会话：标记 `EXPIRED`（或直接删除），删除对应 `upload_chunks` 记录、磁盘分片目录、临时合并文件
-  - [x] 清理长时间卡在 `MERGING` 的会话（回退 `ACTIVE` 或按恢复逻辑处理，清理残留 tmp）
-  - [x] 清理已结束（`COMPLETED/CANCELED/EXPIRED/FAILED`）且超过保留期的会话记录
-  - [x] 清理磁盘孤儿：无对应会话的分片目录、超过阈值的 `tmp` 残留文件；可限额扫描并记录日志
-  - [x] 顺手清理过期的 `auth_sessions`
-  - [x] 任务单飞（防重叠执行）、单项失败不中断整体、记录清理统计日志、优雅退出时停止
-- [x] 服务重启恢复：上传会话/分片全在 MySQL 与磁盘，无内存态依赖；重启后 `init`/`GET` 能返回已完成分片继续上传
-- [x] 测试：将 TTL 调短验证自动清理；重启进程后继续会话成功
-- **完成标准**：过期会话与临时分片按配置自动清理且不误删活跃会话；重启后续传正常。
-
-> 2026-12-14：新增 `@nestjs/schedule@6.1.3` + `cron@4.4.0`，AppModule 导入 `ScheduleModule.forRoot()` 与 `TasksModule`；`CleanupService`（`tasks/cleanup.service.ts`）在 `onApplicationBootstrap` 用 `CronJob.from` 注册按 `CLEANUP_CRON`（UTC 时区、waitForCompletion）的定时任务并注册到 SchedulerRegistry，`onModuleDestroy` 停止/移除；`runCleanup` 单飞（并发触发返回 null）、每步 try/catch 失败不中断、记录 CleanupStats 日志。清理步骤：过期 ACTIVE→EXPIRED 并删 chunk 记录/磁盘分片/临时合并文件；调用 `UploadsService.recoverStaleMergingSessions()` 恢复卡住 MERGING；删除超过 UPLOAD_SESSION_TTL_DAYS 保留期的已结束会话；扫描并删除无会话或已结束会话的 chunks 目录（单次最多 1000，UUID 校验，保留 ACTIVE/MERGING）；清理超时 tmp 残留（跳过 activeMerges 对应文件，单次最多 1000）；清理过期 auth_sessions。StorageService/LocalDiskStorage 新增 `listChunkSessionDirs`、`deleteChunkSessionDir`、`cleanupStaleTempFiles`。验证：27 套件 135 用例通过（后续 2.7/2.8 增至 29 套件 141 用例）（过期清理/孤儿目录/过期 tmp/auth 清理、stale MERGING 恢复、单飞与失败隔离、CronJob 已注册、每秒 cron 自动清理实测、重启新 app 实例后 GET/init 返回已上传分片并成功合并），lint/format/typecheck/build 通过。
-
-### 2.7 上传接口安全与异常处理
-- [x] 所有上传接口校验登录态与会话归属；非本人统一 404（不暴露存在性）
-- [x] 分片存储路径完全由服务端生成；不使用客户端路径/文件名
-- [x] 严格校验 `Content-Length`、分片大小上限与索引范围；对恶意超大请求提前拒绝
-- [x] 客户端断开/超时/错误时正确销毁流与清理临时文件，无句柄泄漏
-- [x] 合并期间禁止取消/二次合并/分片写入（状态机保证）
-- [x] 统一错误码覆盖：超限、校验失败、会话过期/取消/完成、缺片、坏片、哈希不符、合并中
-- **完成标准**：安全用例与异常用例测试通过，日志可定位错误且无敏感信息。
-
-> 2026-12-14：完成上传安全复核与补测：所有上传接口（init/GET/PUT chunk/complete/DELETE）均经全局 SessionAuthGuard，GET/PUT/complete/DELETE 通过 `findFirst({id,userId})` 归属校验，非本人统一 404 `NOT_FOUND`「上传会话不存在」；分片/临时/最终路径完全由 storage 服务端生成并校验 UUID/序号/根目录；Content-Type/Content-Length/预期分片大小/索引范围在流式读取前校验，超限或非法直接拒绝；客户端中途断开（原始 http 请求发 10/100 字节后 destroy）触发 aborted/close 监听销毁 Transform 与请求流、清理临时文件、不写 DB 记录且之后可正常重传；并发 complete 与 cancel 通过条件更新互斥并验证最终状态一致；MERGING 状态拒绝分片写入/取消/二次合并（409 `UPLOAD_IN_PROGRESS`）。新增 `uploads-security.spec.ts`（4 用例）。错误码覆盖核对：FILE_TOO_LARGE、CHUNK_CHECKSUM_MISMATCH、SESSION_EXPIRED、UPLOAD_IN_PROGRESS、UPLOAD_INCOMPLETE、CHUNK_CORRUPTED、FILE_HASH_MISMATCH、CONFLICT、NOT_FOUND、UNAUTHENTICATED、VALIDATION_ERROR、BAD_REQUEST 均有测试覆盖；日志结构化且脱敏，无敏感信息。验证：28 套件 137 用例（含 security spec）通过，lint/format/typecheck/build 通过。
-
-### 2.8 上传模块测试汇总
-- [x] 单元测试：分片大小/序号计算、文件名去重、存储路径、校验值
-- [x] 集成测试（真实 MySQL + 临时数据目录）：
-  - 创建会话 → 并发上传分片 → 完成合并 → 校验最终文件大小/内容哈希
-  - 分片重复上传幂等、错误 MD5 拒绝、错误大小拒绝
-  - 中断后再 init 只返回缺失分片；损坏/删除某分片后返回正确 missingChunks
-  - 同一文件本地变化（不同指纹）创建新会话
-  - 取消清理、过期清理、重启后 resume、并发 complete 保护、同名文件并发去重
-- **完成标准**：上传相关自动化测试全部通过。
-
-> 2026-12-14：新增端到端 `uploads-flow.spec.ts`（种子多分片会话→5 片并发 PUT→GET 确认完整→complete→最终文件字节/sha256 一致；同一文件名/大小但内容变化导致指纹变化时创建新会话不复用旧会话）。阶段 2 上传模块测试汇总（29 套件 141 用例全部通过）：单元测试覆盖分片计算/文件名去重/存储路径/校验（file-utils、storage-path、keyed-mutex）；集成测试覆盖创建会话并发分片合并及最终内容哈希（uploads-flow）、分片幂等与错误 MD5/大小拒绝（uploads-chunks）、init 恢复/损坏分片缺失列表/本地变化新会话（uploads-init、uploads-flow）、取消清理/过期清理/重启续传/并发 complete/同名并发去重（uploads-session、tasks/cleanup、uploads-restart、uploads-complete）、归属与中断安全（uploads-security）。验证：lint/format/typecheck/test（29 套件 141 用例）/build 均通过。
+### 1.7 启动自检与健康检查的存储状态扩展
+- **依赖**：0.2、1.1、1.2
+- **功能目标**：应用在 OSS 配置缺失/非法时仍可启动并允许管理员登录切回本地；健康检查反映当前存储模式与就绪状态且不调用远端 OSS。
+- **实现清单**：
+  - [ ] 启动自检读取当前存储模式：`OSS` 且配置不完整/非法时输出醒目 error 日志（只列变量名/规则），应用继续启动，不静默降级；`LOCAL` 时本地存储目录检查保持现状，OSS 缺失只提示不阻塞
+  - [ ] `GET /api/health` 在现有 DB/目录检查基础上增加非敏感 `storage: { mode, ready }`；当前模式为 OSS 且配置不完整/非法时健康状态异常（采用现有健康检查异常 503 约定，响应体含非敏感字段），不每次健康检查调用 OSS/STS
+  - [ ] 不输出密钥、Bucket 内部错误详情或签名 URL；保留现有健康检查公开接口属性
+- **独立交付测试 / 完成标准**：
+  - [ ] 集成测试：`LOCAL` 且无 OSS 配置启动成功、健康检查 200 且 `storage.mode=LOCAL, ready=true`；`OSS` 且配置完整（mock 校验）ready=true；`OSS` 且缺配置应用仍启动成功并输出脱敏错误日志、健康检查 503 且 `storage.mode=OSS, ready=false`
+  - [ ] 断言健康检查期间未触发任何 OSS/STS 网络调用；现有 DB/数据目录异常健康检查测试保持通过
 
 ---
 
-## 阶段 3：文件列表、检索、下载/预览流、删除（后端）
+## 阶段 2：系统存储设置（前端）
 
-### 3.1 文件列表与详情接口
-- [x] `GET /api/files`（登录）：
-  - 参数：`keyword`（文件名模糊，trim，限制最大长度）、`category`（枚举）、`cursor`（游标，不透明明文或 base64 编码 `uploadedAt|id`）、`pageSize`（默认取配置 20，最大 100）
-  - 默认排序：`uploaded_at DESC, id DESC`；游标条件为 `(uploaded_at, id) < (cursorTime, cursorId)`，使用索引 `(uploaded_at, id)` / `(category, uploaded_at, id)`，避免深分页 `OFFSET`
-  - keyword 使用参数化 `LIKE` 并对 `%`、`_`、`\` 转义（MySQL 默认不区分大小写可满足需求）；搜索与分类筛选可组合
-  - 返回 `{ items: [...], nextCursor, hasMore }`；每项含 `id`（字符串）、文件名、分类、扩展名、MIME、大小、上传人用户名、上传人 ID、上传时间（ISO）
-  - 上传人从 `files.uploader_username` 快照读取（账号删除后仍可显示）
-- [x] `GET /api/files/:id`（登录）：返回单个文件完整元数据（预览页使用）；不存在返回 404
-- [x] 验证查询计划使用索引（`EXPLAIN`），并准备万级测试数据验证 P95 ≤ 500ms
-- [x] 单测/集成测试：分页无重复无遗漏、新数据插入时游标稳定、中文搜索、组合筛选、空结果
-- **完成标准**：列表/筛选/搜索/游标分页行为正确且有索引依据。
+### 2.1 存储设置 API 客户端与状态
+- **依赖**：阶段 1 接口完成
+- **功能目标**：前端具备类型安全的存储设置、测试连接、上传目标接口封装与状态管理。
+- **实现清单**：
+  - [ ] `types.ts` 增加存储模式、设置响应、就绪快照、测试连接结果等类型（不包含任何密钥字段）
+  - [ ] `api/storage.ts`（或并入设置 API 模块）：`getStorageSettings`、`updateStorageSettings`、`testStorageConnection`、`getStorageTarget`，错误提示沿用统一拦截器/可跳过重复 toast
+  - [ ] Pinia 或组合式状态保存当前上传目标，提供刷新方法；切换成功后可立即更新各页面展示
+- **独立交付测试 / 完成标准**：
+  - [ ] Vitest：mock API 成功/失败解析、`updateStorageSettings` 成功后状态刷新、`getStorageTarget` 缓存与强制刷新
+  - [ ] 类型检查通过；测试数据断言不含任何密钥字段
 
-> 2026-12-14：新增 `FilesModule`/`FilesService`/`FilesController`、`ListFilesQueryDto`、游标工具 `file-cursor.ts`、`escapeLikePattern`；`GET /api/files` 使用 `$queryRaw` + `Prisma.sql` 参数化查询：`(uploaded_at, id) < (?, ?)` keyset 游标（base64url JSON `{t,i}`）、`ORDER BY uploaded_at DESC, id DESC LIMIT pageSize+1`、分类筛选、中文关键字模糊搜索（`LIKE ? ESCAPE '!'` 并转义 `%` `_` `\`，utf8mb4_0900_ai_ci 不区分大小写）、pageSize 默认配置 20 最大 100；返回 `{ items: FileItem[], nextCursor, hasMore }`，上传人取快照；`GET /api/files/:id` 返回 FileItem，非法/不存在 404。验证：31 套件 149 用例通过（后续 3.2 增至 35 套件 163 用例）（分页无重复无遗漏、同时间 id 倒序、新数据插入游标稳定、默认 20/上限 100、中文搜索与通配符转义、分类组合、空结果、详情 404/401）；实测 10,000 条数据 EXPLAIN：无筛选/游标走 `files_uploaded_at_id_idx`，分类/分类+游标走 `files_category_uploaded_at_id_idx`（Backward index scan / ref）；API 40 次请求 P95：默认 3.5ms、分类 2.9ms、关键字 2.7ms、组合 5.2ms、深度游标 3.1ms、pageSize=100 3.5ms，全部远低于 500ms。lint/format/typecheck/build 通过。
+### 2.2 系统设置路由、菜单与权限
+- **依赖**：2.1
+- **功能目标**：新增 `/settings`（或 `/settings/storage`）系统设置入口，仅超级管理员可见可访问，子管理员不可见且直接访问被拒绝。
+- **实现清单**：
+  - [ ] 新增 `/settings/storage` 路由与页面占位；不影响现有 `/files`、`/admins`、预览等路由
+  - [ ] 顶部导航/管理菜单新增「系统设置」入口，仅 `isSuperAdmin` 可见
+  - [ ] 路由守卫限制：子管理员直接访问 `/settings/storage` 被重定向/提示无权限（与 `/admins` 风格一致）；未登录跳登录页
+- **独立交付测试 / 完成标准**：
+  - [ ] 路由守卫单测：超管可进入、子管理员被拦截并提示、未登录跳登录并携带 redirect
+  - [ ] 组件/手工验证：子管理员菜单不显示入口；现有路由跳转行为无回归
 
-### 3.2 流式文件读取服务（Range / HEAD）
-- [x] 公共流式读取服务（供 `/content` 与 `/download` 复用）：
-  - 按文件记录查 `storage_key`，磁盘 stat 获取真实大小（与 DB 大小不一致时记录告警/按实际安全处理）
-  - 支持 `Range` 请求：单区间 `bytes=start-end`、`bytes=start-`、`bytes=-suffix`；非法/越界/多区间返回 `416` + `Content-Range: bytes */size`；正常返回 `206` + `Content-Range` + 准确 `Content-Length` + `Accept-Ranges: bytes`
-  - 支持 `HEAD` 请求返回同等响应头无 body
-  - 无 Range 返回 200 流式响应；使用 `createReadStream(path, { start, end })` + `pipeline` 背压；客户端断开时销毁读流
-  - 设置 `Content-Type`（来自记录）、`X-Content-Type-Options: nosniff`、`ETag`（如基于 `id-size-mtime`）和 `Cache-Control: private, no-store`/合理缓存策略
-  - 安全：所有文件响应加 `Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'` 或等效隔离策略，避免上传的 SVG/HTML 等在同源直接打开造成 XSS；不支持预览的类型可强制 `application/octet-stream`/附件
-  - 错误：记录不存在 404；磁盘缺失 404/410 并记录错误日志；流中错误销毁响应
-- **完成标准**：Range（首段/中段/尾段/越界/HEAD）测试正确；大文件内存平稳；播放器可拖动。
+### 2.3 存储设置页面展示
+- **依赖**：2.1、2.2
+- **功能目标**：展示当前模式、切换语义说明、OSS 配置就绪信息与异常状态，不显示任何密钥值。
+- **实现清单**：
+  - [ ] 当前模式单选「本地磁盘」/「阿里云 OSS」并标明当前生效值；语义说明「切换只影响之后新建的上传会话，已有文件与进行中上传不受影响，不会自动迁移或重新上传」
+  - [ ] OSS 配置就绪只读区：Region、Bucket、服务端 Endpoint 使用情况、自定义访问域名、上传前缀、AccessKey 已配置/未配置、Role ARN、缺失变量名列表（仅变量名）
+  - [ ] 当前模式为 OSS 但配置不完整时显示醒目错误状态与处理建议（补全服务器 `.env` 或切换回本地）
+  - [ ] 加载态、加载失败重试；不渲染也不会请求任何密钥值
+- **独立交付测试 / 完成标准**：
+  - [ ] Vitest 组件测试：完整配置/缺项/OSS 异常态渲染正确；AccessKey 仅显示已配置/未配置；页面 HTML 不含测试密钥字符串
+  - [ ] 浏览器手工验收：超管可见完整信息；子管理员不可见设置入口
 
-> 2026-12-14：新增 `files/range.ts`（严格单区间 Range 解析：`bytes=start-end`、`bytes=start-`、`bytes=-suffix`，end 超长按 RFC 截断，多区间/非法/越界/0 字节带 Range 返回 unsatisfiable）、`files/content-disposition.ts`（RFC 5987 编码 + ASCII 安全回退 + 去控制字符防头注入）、`files/file-stream.service.ts`（`FileStreamService`，已加入 FilesModule providers/exports）：按 ID 查记录 → storage.statFile 取真实大小（DB 大小不一致 warn 并按磁盘实际处理；磁盘缺失 error 日志 + 404）→ 设置 nosniff、`Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'`、`Cache-Control: private, no-store`、ETag（id-size-mtime）、Accept-Ranges；Range 合法 206 + Content-Range + Content-Length，无 Range 200，非法 416 + Content-Range bytes */size + JSON `RANGE_NOT_SATISFIABLE`（新增错误码）；HEAD 返回同等头无 body；支持 If-None-Match 304；`pipeline(createFileReadStream, res)` 背压并在客户端断开时销毁流。验证：34 套件 163 用例通过（range 全部边界、Content-Disposition 编码、HTTP 集成 200/206/416/HEAD/304/0 字节/大小不一致/磁盘缺失/未登录 401），lint/format/typecheck/build 通过。
+### 2.4 测试 OSS 连接交互
+- **依赖**：2.1、2.3
+- **功能目标**：设置页提供「测试 OSS 连接」按钮，展示成功或失败原因且不改变当前设置。
+- **实现清单**：
+  - [ ] 按钮调用测试接口，loading 防重复；成功显示成功提示/状态，失败显示接口返回的中文原因（可含 OSS 错误码/RequestId，不含敏感信息）
+  - [ ] 测试过程不改变模式选项与当前生效值；切换页面/刷新后测试结果不持久化
+- **独立交付测试 / 完成标准**：
+  - [ ] Vitest：点击后调用接口、loading 状态、成功/失败展示、失败不修改设置状态
+  - [ ] 手工验收使用 mock/真实配置确认提示清晰且无敏感信息
 
-### 3.3 下载与内联内容接口
-- [x] `GET /api/files/:id/content`（登录）：用于预览的内联流式响应，复用 3.2；按分类决定是否 inline（仅 PDF/图片/视频/音频可内联；其他类型按附件或安全头处理）
-- [x] `GET /api/files/:id/download`（登录）：附件下载，复用 3.2；`Content-Disposition` 正确编码中文与特殊字符：`filename="ascii-fallback"; filename*=UTF-8''<encodeURIComponent(originalName)>`，防止响应头注入
-- [x] 两个接口均强制服务端登录校验；直链未登录返回 401（前端由路由/拦截器跳登录）
-- [x] 集成测试：下载内容与原文件哈希一致、中文文件名正确、大小一致；Range 下载；未登录 401
-- **完成标准**：下载流式、支持 Range、文件名/内容完全还原。
+### 2.5 存储模式切换与二次确认
+- **依赖**：2.1、2.3
+- **功能目标**：超管切换本地/OSS 时弹出二次确认并保存，失败保持原设置并展示中文错误。
+- **实现清单**：
+  - [ ] 点击「保存」时若模式变化弹出二次确认，明确提示「切换只影响之后新建的上传；已有文件与进行中的上传不受影响」
+  - [ ] 确认后调用 `PUT /api/settings/storage`，按钮 loading；成功后更新页面当前模式与上传目标状态、提示成功；取消不请求接口
+  - [ ] 保存失败（如配置缺失、STS/探针失败）保持原生效模式并展示错误；切回本地始终允许且无需 OSS 连通性校验
+- **独立交付测试 / 完成标准**：
+  - [ ] Vitest：弹窗文案断言、取消不调用 API、成功刷新状态、失败保留原模式并提示
+  - [ ] 浏览器手工验收：切换 OSS 确认后生效；模拟配置错误切换失败仍为本地；刷新页面模式保持
 
-> 2026-12-14：`FilesController` 增加 `GET /api/files/:id/content` 与 `GET /api/files/:id/download`（复用 `FileStreamService`）：`/content` 仅 PDF/IMAGE/VIDEO/AUDIO（含 SVG，CSP sandbox 防护）内联 `inline` + 原 MIME，其余类别强制 `attachment` + `application/octet-stream`；`/download` 始终 `attachment` + 原 MIME，`Content-Disposition` 使用 `buildContentDisposition("attachment", originalName)`（ASCII 回退 + RFC 5987 UTF-8 编码中文/特殊字符，去控制字符防注入）；均支持 Range/HEAD/ETag；`FilesService.getFileRecord` 供详情/内容/下载复用。验证：35 套件 168 用例通过（PDF/图片/SVG/视频/音频 inline 与安全头、视频 Range 206/416、非预览类型强制附件 octet-stream、下载内容/大小/SHA-256 一致、中文文件名编码、Range/HEAD 下载、未登录 401/非法与不存在 404/磁盘缺失 404），lint/format/typecheck/build 通过。
-
-### 3.4 文件删除接口
-- [x] `DELETE /api/files/:id`（登录，超管/子管理员均可删任意文件）：
-  - 查找文件记录，删除数据库记录（事务/原子操作，避免并发重复删除出错）
-  - 提交后删除磁盘原始文件；磁盘删除失败记录日志并由清理策略兜底（数据库记录已删，列表/预览/下载立即不可访问）
-  - 返回成功（204 或统一成功体）；不存在返回 404
-- [x] 删除后原 `/content`、`/download`、详情接口立即 404
-- [x] 集成测试：删除后列表/搜索消失、磁盘文件被清理、访问地址失效
-- **完成标准**：删除行为符合 3.7 需求。
-
-> 2026-12-14：新增 `DELETE /api/files/:id`（需登录，超管/子管理员均可删除任意文件，204）：`FilesService.remove` 先查记录（不合法/不存在 404），`deleteMany({ id })` 原子删除（并发重复删除仅一个 204 其余 404），DB 删除成功后调用 `storage.deleteFile` 清理磁盘；磁盘已缺失记 warn、删除磁盘失败记 warn 日志不阻断（DB 已删访问立即 404）；同步在清理任务增加 `cleanupOrphanFiles` 步骤与 `StorageService.listStoredFiles(limit)`：扫描 `files/` 下文件，删除无 DB 记录且 mtime 超过 `MERGE_STALE_MINUTES` 的孤儿最终文件（单次最多 5000，记入 `CleanupStats.orphanFiles`）。验证：36 套件 173 用例通过（删除 204/DB+磁盘清理/详情内容下载列表搜索全部 404/重复 404/非法 ID 404/匿名 401/子管理员删他人文件/超管删除/磁盘缺失仍可删/并发删除 204+404/孤儿最终文件清理仅删旧文件），lint/format/typecheck/build 通过。
-
-### 3.5 后端文件模块测试
-- [x] 覆盖所有文件接口的未登录 401、角色权限、404、参数校验
-- [x] Range/HEAD/下载文件名/中文/大文件流式测试
-- [x] 删除与访问失效测试
-- **完成标准**：文件模块自动化测试通过。
-
-> 2026-12-14：新增 2MB 较大文件流式下载/Range 尾段与中段/HEAD 测试；阶段 3 后端文件模块测试汇总（36 套件 174 用例全部通过）：未登录 401 覆盖列表/详情/content/download/delete；角色权限：文件接口对子管理员与超管均开放（所有文件测试使用 SUB_ADMIN，删除测试另覆盖超管删除他人文件），管理员管理接口仅超管（子管理员 403 已测）；404 覆盖非法/不存在 ID 与磁盘缺失；参数校验覆盖分页/keyword/category/cursor/未知 query 中文错误；Range/HEAD/下载中文文件名/SHA-256/2MB 流式读取与删除后访问失效均通过。lint/format/typecheck/build 通过。
-
----
-
-## 阶段 4：前端基础与账号界面
-
-### 4.1 前端工程初始化
-- [x] Vite + Vue 3 + TypeScript strict + Element Plus + Pinia + Vue Router + Axios；配置 ESLint/Prettier
-- [x] Element Plus 中文 locale；基础全局样式、PC 端布局规范
-- [x] Vite 开发代理：`/api` → 后端地址（支持环境变量覆盖），确保开发时 Cookie 同源
-- [x] 引入 `pdfjs-dist`、`hash-wasm` 依赖；规划 Worker 构建方式
-- [x] 生产构建约定：NestJS 托管 `web/dist`（`ServeStatic`/SPA fallback，排除 `/api`），或将前端作为静态文件由统一服务启动；与 README 启动方式一致
-- **完成标准**：`npm run dev` 可打开前端页面并代理访问 `/api/health`；`npm run build` 成功。
-
-> 2026-12-14：初始化 `web/`：Vue 3.5.47 + Vite 7.3.8 + TypeScript 5.9 strict + Element Plus 2.14.9（`zh-cn` locale 全量引入）+ Pinia 3.0.4 + Vue Router 4.6.5 + Axios 1.22 + pdfjs-dist 6.5.438 + hash-wasm 4.13.0；ESLint 9 flat config（typescript-eslint + eslint-plugin-vue + prettier）、Prettier、Vitest 5.1.2 + @vue/test-utils + jsdom；`vite.config.ts` 开发服务器 127.0.0.1:5173、`/api` 代理到 `VITE_API_TARGET`（默认 http://127.0.0.1:3000）；全局样式与 Element Plus 中文 locale；根脚本已补 `dev`（concurrently 并行 server+web）、`build`、`start`、`lint`、`format:check`、`typecheck`、`test`；NestJS 通过 `@nestjs/serve-static@5.0.5` 在生产构建存在 `web/dist/index.html` 时托管前端（`ServeStaticModule` `exclude: ["/api", "/api/*path"]`，SPA fallback，不暴露 data/）。验证：`npm run lint/format:check/typecheck/test/build` 通过；实测 `npm run dev` 页面 200 且 `http://127.0.0.1:5173/api/health` 代理返回 200；生产构建后 Nest 服务 `/` 与 `/files/...` 返回 index.html、`/api/health` JSON、`/api/not-exists` 统一 404；`npm run build` 成功。
-
-### 4.2 请求层与全局状态
-- [x] Axios 实例：`baseURL: '/api'`、`withCredentials: true`、超时设置、统一错误处理（解析 `{ code, message }`、消息提示去重）
-- [x] 401 统一处理：清除用户状态并跳转登录页（携带当前路径作为登录后回跳）
-- [x] Pinia 用户 store：`user`、`isSuperAdmin`、`fetchMe()`、`logout()`
-- [x] Pinia 配置 store：启动拉取 `/api/config/public` 并缓存（文件大小上限、分片配置等）
-- [x] 通用工具：日期本地化格式化、文件大小 KB/MB/GB 格式化、文件类型图标/标签映射、确认弹窗封装
-- **完成标准**：请求错误有统一中文提示；登录过期自动跳登录；配置可被各页面读取。
-
-> 2026-12-14：新增 `web/src/types.ts`（UserRole/FileCategory/PublicUser/PublicConfig/FileItem/AdminUserItem/UploadInitResponse 等）、`api/http.ts`（Axios 实例 baseURL `/api`、withCredentials、timeout 30s；响应拦截器解析 `{code,message,details}` 为 `ApiError`，网络/超时中文提示，`ElMessage grouping` 去重，401 调用可注入 `setUnauthorizedHandler` 统一处理，`skipErrorToast`/`skipAuthRedirect` 可关闭；导出 get/post/put/patch/del/isApiError/getErrorMessage）、`api/auth.ts`/`api/config.ts`/`api/admins.ts`；`stores/user.ts`（user/loading/isLoggedIn/isSuperAdmin/setUser/reset/fetchMe/login/logout）、`stores/config.ts`（load(force) 缓存+并发共享请求+reset）；`utils/date.ts`、`utils/file.ts`（分类标签与筛选项、1024 进制大小格式化）、`utils/confirm.ts`（统一确认/删除二次确认）；`main.ts` 接入 Pinia、预加载公共配置、注册 401 处理器（清用户状态并按当前路径 redirect 跳登录，4.3 接 router 后改为 router 导航）；Avatar App.vue 占位页保留。验证：web lint/typecheck/build 通过；Vitest 4 文件 9 用例通过（date/file 工具、config store 缓存/并发/强制刷新、http 错误映射/401 处理器/跳过选项/网络与超时中文提示）。
-
-### 4.3 路由与路由守卫
-- [x] 路由规划：`/setup`、`/login`、`/files`（首页重定向）、`/files/:id/preview`、`/admins`、404
-- [x] 全局前置守卫逻辑：
-  - 拉取/缓存 `setup/status`：未初始化 → 非 `/setup` 全部重定向 `/setup`
-  - 已初始化访问 `/setup` → 重定向 `/login`（已登录则 `/files`）
-  - 业务路由校验登录态（首次 `fetchMe`）；未登录 → `/login?redirect=...`
-  - `/admins` 仅超级管理员可进，子管理员访问显示无权限/跳转
-- [x] 已登录访问 `/login` 重定向 `/files`
-- **完成标准**：初始化前后、登录前后、子管理员访问管理页的跳转逻辑全部正确。
-
-> 2026-12-14：新增 `stores/setup.ts`（setup 状态缓存+并发共享 ensure/setInitialized/reset）、`router/guards.ts`（`routes` 与 `installRouteGuards`）、`router/index.ts`（createAppRouter + createWebHistory 默认 router）、占位视图 Setup/Login/Files/Preview/Admins/NotFound 与 `layouts/MainLayout.vue`；路由：`/setup`、`/login`、`/`→`/files`、`/files`、`/files/:id/preview`、`/admins`（meta.requiresSuperAdmin）、`/:pathMatch(.*)*` 404。守卫逻辑：拉取/缓存 setup/status（失败提示并阻止）→ 未初始化非 /setup 全部重定向 /setup → 已初始化访问 /setup 按登录态跳 /files 或 /login → /login 已登录跳 /files → 404 匿名可访问 → 业务路由首次 fetchMe（userStore.checked 避免重复请求）未登录跳 `/login?redirect=<fullPath>` → /admins 子管理员提示无权限跳 /files。`App.vue` 改 `<router-view/>`；`main.ts` 接入 router 并将 401 处理器改为 router.replace 跳登录携带 redirect。验证：web lint/typecheck/build 通过；Vitest 5 文件 15 用例（新增 guard.spec 6 用例覆盖初始化前后、登录前后、子管理员访问管理页、404、状态接口失败）。
-
-### 4.4 首次初始化页面
-- [x] 表单：用户名、密码、确认密码（可选显示名称），前端校验与后端规则一致
-- [x] 提交 `POST /api/setup/init`；成功自动登录并进入 `/files`；若返回 409 提示并跳转登录
-- [x] 错误提示明确、提交按钮 loading 防重复提交
-- **完成标准**：首次访问自动进入初始化页，创建成功后可直接进入系统。
-
-> 2026-12-14：实现 `web/src/views/SetupView.vue`：居中卡片表单（用户名、密码、确认密码、可选显示名称），前端校验规则与后端一致（用户名 trim 后 3-32 位字母数字下划线连字符；密码按 Unicode 码点数 6-128 且禁止全空白、不 trim；确认密码一致；显示名称 ≤50）；`@keyup.enter` 与按钮 loading 防重复提交；`setupInit` 调用配置 skipErrorToast，组件内展示错误 alert；409 `SETUP_ALREADY_DONE` 时标记已初始化并跳转 `/login`；成功后设置 userStore 用户、setupStore.setInitialized(true) 并 `router.replace("/files")`。验证：web lint/typecheck/build 通过。
-
-### 4.5 登录、退出与修改本人密码
-- [x] 登录页：用户名/密码、回车提交、loading；失败展示统一错误「用户名或密码错误」；成功后更新用户状态并按 `redirect` 回跳
-- [x] 主布局 Header：系统名称、当前用户名/角色展示、菜单（文件管理、管理员管理仅超管可见）、用户下拉（修改密码、退出登录）
-- [x] 退出登录调用 `POST /api/auth/logout`，清状态并回登录页
-- [x] 修改密码弹窗：原密码、新密码、确认密码；校验规则；成功后提示（当前会话保留）；401 跳登录
-- **完成标准**：登录/退出/改密全流程可用，刷新页面登录态保持（Cookie）。
-
-> 2026-12-14：实现 `LoginView.vue`（用户名/密码表单、非空校验、回车提交、loading、失败 inline 展示统一错误「用户名或密码错误」、成功按安全校验后的 `redirect` 回跳否则 `/files`，`resolveSafeRedirect` 工具拒绝外部/协议相对/登录初始化路径）；`MainLayout.vue`（Header 系统名、菜单文件管理/管理员管理仅超管可见、角色标签、当前用户名、账号操作下拉修改密码/退出登录、`ChangePasswordDialog`）；`ChangePasswordDialog.vue`（原密码/新密码/确认密码校验与后端一致，成功提示保留当前会话，原密码错误等 inline 展示，`changePassword` api 设 skipErrorToast 防重复提示）；`userStore.logout` 调接口并始终清本地后 `router.replace("/login")`。验证：web lint/typecheck/build 通过；navigation 工具单测通过（累计 6 测试文件 17+ 用例）。
-
-### 4.6 子管理员管理页面
-- [x] 列表：用户名、显示名称、状态标签、创建时间、操作列；加载态/空状态
-- [x] 创建弹窗：用户名、初始密码、显示名称；唯一冲突 409 错误展示
-- [x] 启用/停用（带确认）、重置密码（弹窗输入新密码）、删除（二次确认并提示文件保留/不可恢复）
-- [x] 重名/错误输入校验；操作后刷新列表
-- **完成标准**：超管可完成子管理员全生命周期管理；子管理员菜单不可见且直接访问被拒。
-
-> 2026-12-14：实现 `web/src/views/AdminsView.vue`：表格列用户名/显示名称/状态标签（启用 success/停用 info）/创建时间（formatDateTime）/操作列；v-loading、el-empty 空状态、加载失败 alert+重新加载；创建弹窗（用户名/初始密码/显示名称校验与后端一致、409 重名 inline 错误，`createAdmin` 设 skipErrorToast）；启用/停用带确认弹窗（说明停用后会话失效）；重置密码弹窗（新密码+确认校验，`resetAdminPassword` 设 skipErrorToast，说明历史会话失效）；删除二次确认明确提示账号不可恢复、历史文件保留原用户名；操作成功后刷新列表。验证：web lint/typecheck/build 通过；子管理员菜单隐藏与直接访问 403/重定向由守卫与后端 RolesGuard 测试覆盖。
-
-### 4.7 前端基础测试
-- [x] 工具函数单测（大小格式化、日期、文件名处理等）
-- [x] `npm run lint`、`npm run build` 通过
-- [x] 手工验证守卫与账号流程
-- **完成标准**：构建与检查无错误。
-
-> 2026-12-14：前端基础测试与验收：Vitest 6 个测试文件 17 用例通过（utils/date 2、utils/file 2、utils/navigation 2、stores/config 2、api/http 3、router/guard 6）；根 `npm run lint`、`format:check`、`typecheck`（server tsc + web vue-tsc）、`test`（server 174 + web 17）、`build`（Nest+web）全部通过。浏览器实测（zCode 内置浏览器 + 测试库）：访问 `/` 未初始化重定向 `/setup` → 填表创建超管自动登录进入 `/files` → 顶部菜单（文件管理/管理员管理）、角色「超级管理员」显示正常 → 管理员管理页创建子管理员 `e2e_sub` 列表刷新成功 → 账号操作下拉退出登录跳 `/login` → 子管理员登录后菜单仅「文件管理」且角色「子管理员」→ 直接访问 `/admins` 被守卫重定向 `/files` 并提示「没有权限访问该页面」。全链路正常。
+### 2.6 上传区域只读当前目标展示
+- **依赖**：2.1、2.2
+- **功能目标**：上传区域展示当前上传目标（本地磁盘/阿里云 OSS），子管理员只读可见，切换后自动刷新或下次打开更新。
+- **实现清单**：
+  - [ ] 上传区域（上传按钮/拖拽区/上传队列附近）展示当前目标；读取 `GET /api/storage/target`
+  - [ ] 超管与子管理员均可只读看到；子管理员无修改入口；切换存储模式成功后自动刷新目标展示
+  - [ ] 目标获取失败时有合理兜底/提示，不影响上传功能本身的错误处理
+- **独立交付测试 / 完成标准**：
+  - [ ] Vitest：目标为 LOCAL/OSS 时显示对应中文文案；切换后状态刷新；子管理员不出现修改按钮
+  - [ ] 浏览器手工验收：设置页切换后回到文件页目标文案更新
 
 ---
 
-## 阶段 5：文件列表与分片上传（前端）
+## 阶段 3：OSS 上传会话与分片（后端）
 
-### 5.1 文件列表页面
-- [x] 表格列：文件名（类型图标+名称，过长省略并有 title）、类型、大小（自动 KB/MB/GB）、上传人、上传时间、操作（预览/下载/删除）
-- [x] 分页：每页条数取配置（默认 20），采用游标分页；实现上一页/下一页与当前页状态（游标栈），筛选/搜索变化时重置
-- [x] 搜索：文件名关键字输入防抖（约 300ms）；类型筛选下拉：全部/PDF/Word/Excel/PPT/图片/视频/音频/其他；搜索与筛选组合生效；请求竞态处理（丢弃过期响应）
-- [x] 空状态提示（无数据 vs 无搜索结果）；加载态；错误重试
-- [x] 列表状态同步到 URL query（搜索词、分类、游标），从预览页返回时保留现场
-- [x] 上传成功后立即刷新/插入列表（与上传队列事件联动）
-- [x] 下载：通过同源受鉴权地址 `/api/files/:id/download` 触发浏览器下载（保留中文文件名；大文件不经过内存 blob）
-- [x] 删除入口：调用统一删除确认流程（见阶段 6）
-- **完成标准**：列表、排序、分页、搜索、筛选、空状态全部符合 3.4。
+### 3.1 对象键生成与前缀规范化工具
+- **依赖**：0.1
+- **功能目标**：服务端安全生成 OSS 对象键，前缀规范化并防止路径穿越，不使用原始文件名或用户路径。
+- **实现清单**：
+  - [ ] 实现前缀规范化工具：去掉开头 `/`、确保以 `/` 结尾、拒绝 `..`/控制字符/空字符（非法时返回明确配置错误）
+  - [ ] 实现对象键生成：`<OSS_UPLOAD_PREFIX>files/<sessionId>/<randomUUID><.清洗后的扩展名>`；扩展名复用现有白名单清洗逻辑，禁止原始文件名/路径片段拼接
+  - [ ] 提供辅助校验（单测覆盖 0/多字符前缀、中文/特殊文件名、无扩展名、恶意扩展名）
+- **独立交付测试 / 完成标准**：
+  - [ ] 单测：合法前缀 `dev/`、`arkiv/` 规范化正确；`../x`、`/a`、控制字符、空字符被正确处理/拒绝
+  - [ ] 生成的对象键以配置前缀开头、含会话 ID 与随机 UUID、仅含清洗扩展名、全局不含原始文件名/路径；不同会话对象键不冲突
 
-> 2026-12-14：新增 `web/src/api/files.ts`（listFiles/getFile/deleteFile/getFileContentUrl/getFileDownloadUrl）；实现 `FilesView.vue`：列（类型徽标+文件名省略 title/类型标签/大小 formatFileSize/上传人/上传时间 formatDateTime/操作 预览·下载·删除）；游标分页（pageSize 取 config，游标栈支持上一页/下一页与页码显示）；搜索输入 300ms 防抖、类型下拉筛选（含全部）、组合生效；请求序号竞态丢弃过期响应；加载态 v-loading、错误重试 alert、空状态区分无数据「暂无文件」与无匹配「没有找到匹配的文件」+清除筛选；状态同步 URL query（keyword/category/cursor/cursors 游标栈），刷新或从预览页返回可恢复现场；下载使用同源 `/api/files/:id/download`（window.location，不经过 blob）；删除走 confirmDeleteFile 二次确认+deleteFile+成功后刷新（当前页删空自动上一页）；点击文件名/预览进入 `/files/:id/preview`。验证：web lint/typecheck/test(17)/build 通过。
+### 3.2 `POST /api/uploads/init` 请求扩展（`fileCrc64`）与本地兼容
+- **依赖**：0.2、0.3
+- **功能目标**：init 接口支持新增整文件 CRC64-ECMA 十进制字符串字段，同时保持现有本地请求与校验规则完全兼容。
+- **实现清单**：
+  - [ ] `InitUploadDto` 新增 `fileCrc64`（可选字符串；OSS 会话必填并校验格式：无符号 64 位十进制字符串，合法范围与长度校验）；原有 `fileName`、`totalSize`、`fingerprint`、`fileHash` 校验不变
+  - [ ] 本地会话可记录 `fileCrc64` 备用（缺省允许，兼容旧前端请求）；已有字段与响应结构保持兼容
+  - [ ] 存储会话 `file_crc64` 字段；校验 `fileCrc64` 非法返回明确 `VALIDATION_ERROR`/参数错误且不创建会话
+- **独立交付测试 / 完成标准**：
+  - [ ] 单测/DTO 测试：合法十进制字符串（含空文件/大值边界）通过；负号、非数字、超范围、空串被拒
+  - [ ] 现有本地 init 测试（不传 `fileCrc64`）全部保持通过；传入时写入 `file_crc64`
 
-### 5.2 上传队列与任务状态机（Pinia）
-- [x] 建立全局 `uploadStore`（在布局层常驻，路由切换不丢失上传）：任务列表、并发调度（默认同时 3 个文件，取配置）
-- [x] 任务状态：`waiting` / `hashing`（指纹计算）/ `uploading` / `paused` / `merging` / `success` / `error`；错误记录原因
-- [x] 任务字段：原始 File 引用、文件名、大小、`fingerprint`、`fileHash`、`sessionId`、`chunkSize`、`totalChunks`、`uploadedChunks: Set<number>`、进度、错误信息、AbortController、重试计数
-- [x] 队列调度：按等待顺序启动，单个完成/失败/取消后自动启动下一个；最多 `UPLOAD_MAX_FILES` 个同时执行
-- [x] 重复选择相同文件时的处理：与当前任务同指纹且进行中则复用/提示，已成功后再选则作为新文件上传（不做秒传）
-- [x] 任务完成/失败事件通知文件列表刷新；成功任务保留展示最终文件名（含自动重命名结果）
-- **完成标准**：状态流转清晰无死锁；并发数限制生效。
+### 3.3 上传会话续传匹配跨存储类型语义
+- **依赖**：3.2、1.1
+- **功能目标**：init 按「用户 + 文件指纹」优先匹配未过期 ACTIVE 会话（不限定存储类型），固化并返回原 `storageType`；无匹配时按当前系统模式创建新会话。
+- **实现清单**：
+  - [ ] 查找顺序：按现有 `(userId, fingerprint, ACTIVE, 未过期)` 查找；命中后校验 `totalSize`/`originalName` 一致（不一致沿用现有冲突处理，不误续传），刷新 `expiresAt`，返回 `status: 'resumed'`、原 `storageType` 与对应后端参数
+  - [ ] 未命中：新建会话并固化当前系统模式 `storageType`；`completed/canceled/expired/failed` 不复用；并发 init 仍由用户/会话锁或冲突重查保证只保留一个有效会话
+  - [ ] 响应新增 `storageType`；本地会话保持原有字段（`sessionId/chunkSize/totalChunks/uploadedChunks/missingChunks/status/expiresAt`）不完全破坏旧前端；不因当前模式切换改变已有会话存储类型
+  - [ ] 续传未过期 OSS 会话但 OSS 配置当前不可用时明确报 `STORAGE_NOT_CONFIGURED`，绝不降级为本地会话
+- **独立交付测试 / 完成标准**：
+  - [ ] 集成测试：活跃本地会话在系统切到 OSS 后仍续传并返回 `LOCAL`；活跃 OSS 会话在系统切回 LOCAL 后仍续传并返回 `OSS`（使用 mock OSS 对账）
+  - [ ] 新建会话按当前模式固化 `storageType`；指纹/大小/文件名变化不复用；旧本地 init 行为与测试无回归
+  - [ ] 并发 init、已完成/取消/过期不复用、超限/非法参数等现有测试通过
 
-> 2026-12-14：新增 `web/src/stores/upload.ts` Pinia 上传队列：`UploadTask` 全部字段（id/file(原始 File 经 markRaw)/fileName/size/lastModified/status/hashProgress/fingerprint/fileHash/sessionId/chunkSize/totalChunks/uploadedChunks/uploadedBytes/progress/errorMessage/retryCount/finalName/resumedSkipped/createdAt）；状态 waiting/hashing/uploading/paused/merging/success/error；`addFiles` 校验大小上限（配置 maxFileSize，超限返回 rejected 含文件名与中文原因）、文件名非空、同名同大小同 lastModified 且进行中（waiting/hashing/uploading/paused/merging）去重拒绝，成功后再次选择作为新任务；`schedule()` 按 config.uploadMaxFiles（默认3）并发调度等待任务，runTask finally 释放槽位继续调度并维护 running Map；提供 `pauseTask/resumeTask/retryTask/cancelTask/removeTask/clearCompleted`、`completedVersion`/`lastCompletedFile` 供列表刷新；5.4 执行流程一并接入（见 5.4 记录）。
+### 3.4 OSS `ListParts` 对账服务
+- **依赖**：0.4
+- **功能目标**：实现可复用的 OSS 分片真实状态对账逻辑，分页读取 `ListParts` 并与数据库分片记录比对，及时更新 MySQL。
+- **实现清单**：
+  - [ ] 调用 `ListParts` 使用分页（Marker/PartNumberMarker）取完全部分片，支持最多 10000 片；单次最多 1000 片
+  - [ ] 对账规则：OSS 存在且大小/ETag 合法且与预期分片大小匹配视为已完成（DB 缺失则补写）；DB 有但 OSS 不存在/大小或 ETag 不一致/checksum 与规范化 ETag 不一致视为缺失/损坏，从已完成排除并返回缺失列表（0 起始 `chunkIndex`）；规范化 ETag（去引号、转小写）后比较
+  - [ ] 对账结果更新 MySQL 分片记录（写入 `size`/`checksum`/`etag` 等），保证重复查询一致；`NoSuchUpload`、网络超时等与普通缺失明确区分
+  - [ ] 返回结构化结果（已完成、缺失、损坏、是否 NoSuchUpload、是否网络可重试错误）；网络异常不误删数据库记录、不返回所有分片缺失
+- **独立交付测试 / 完成标准**：
+  - [ ] 单测/mock 集成：分页（>1000 片）、DB 缺失补写、OSS 缺失、大小/ETag/checksum 不一致、ETag 引号大小写差异、网络失败错误分类、NoSuchUpload 分类
+  - [ ] 断言对账失败（网络异常）不修改数据库分片记录、不返回误导性缺失列表
 
-### 5.3 文件指纹与校验值 Web Worker
-- [x] 实现 `file-hash.worker.ts`：
-  - 增量计算整文件 SHA-256（`hash-wasm` `createSHA256`），按块（如 8MB）读取 `file.slice()`，实时上报进度；不阻塞主线程、不整文件读入内存
-  - 按约定公式生成文件指纹（元数据 + fileHash），返回 `fileHash` 与 `fingerprint`
-  - 提供取消机制（中止计算/terminate worker），支持任务取消
-  - 计算分片 MD5 的 Worker 能力（或独立 worker 池），供上传分片时使用，避免主线程卡顿
-- [x] 主线程封装：Promise 化调用、进度回调、取消、Worker 异常处理与重建
-- [x] 大文件（≥1GB）验证：页面交互不卡顿，计算中有明确进度/可取消
-- **完成标准**：同一文件指纹稳定一致；文件变化（大小/修改时间/内容变化）后指纹变化；Worker 无内存泄漏。
+### 3.5 OSS 新会话准备：对象键、分片约束与 `InitiateMultipartUpload`
+- **依赖**：3.1、3.2、3.3、3.4、0.4、1.1、1.2
+- **功能目标**：当新会话存储类型为 OSS 时完成 OSS 分片上传准备并持久化元数据，含 0 字节特殊处理与分片参数限制。
+- **实现清单**：
+  - [ ] 当前系统模式为 OSS 时校验配置就绪；配置缺失/非法返回 503 `STORAGE_NOT_CONFIGURED`（不降级本地）
+  - [ ] 分片约束校验：`totalChunks` 1–10000、单个 Part 100KB–5GB、非末尾分片不小于 100KB；若配置导致超限在创建会话时返回 `OSS_PART_LIMIT_EXCEEDED` 并拒绝（不自动调整分片大小；默认 5MB/10GB 不受影响）
+  - [ ] 生成 `oss_object_key`（3.1）与 `oss_bucket` 快照；调用 `InitiateMultipartUpload` 设置正确 `Content-Type`（按现有扩展名 MIME 映射，服务端决定，不信任客户端），不设置 `Content-Disposition: attachment`
+  - [ ] 短事务创建/更新会话并保存 `storage_type=OSS`、`oss_upload_id`、`oss_object_key`、`oss_bucket`、`file_crc64`、分片参数；OSS 准备失败时回滚/不留下有效 ACTIVE 会话并返回脱敏错误
+  - [ ] 0 字节 OSS 文件：`totalChunks=0`，不调用分片上传/不生成 `uploadId`，仍固化对象键与存储类型，供完成阶段 `PutObject` 空对象
+- **独立交付测试 / 完成标准**：
+  - [ ] 集成测试（mock OSS）：普通多分片会话生成正确对象键/uploadId/Content-Type，无 attachment；0 字节会话不调用 multipart；分片参数超限被拒且错误码正确
+  - [ ] OSS Initiate 失败时无有效 ACTIVE 会话残留；配置缺失返回 `STORAGE_NOT_CONFIGURED`；日志不含密钥/请求头
 
-> 2026-12-14：新增 `workers/hash-protocol.ts`（Worker 请求/响应协议）、`workers/hash-core.ts`（`computeFileHashAndFingerprint`：hash-wasm `createSHA256` 增量按 8MB slice 读取并上报进度、可取消，按约定公式 `sha256(fileName + "\n" + size + "\n" + lastModified + "\n" + fileHash)` 生成指纹；`computeBlobMd5` 用 `createMD5` 计算分片 MD5）、`workers/file-hash.worker.ts`（独立 Worker 处理 hash-file/hash-md5/cancel，支持并发请求 id 与取消标记）、`utils/file-hash.ts`（主线程封装：单例 Worker 懒创建、Promise 化、进度回调、AbortSignal 取消发送 cancel 并 reject AbortError、onerror 拒绝所有任务并 terminate 重建）、`utils/abort.ts`（AbortError/sleepWithAbort）；`workers/hash-core.spec.ts` 5 用例验证 SHA-256/指纹稳定性/内容与元数据变化指纹变化/0 字节空哈希/分块进度与取消/MD5 与 Node crypto 一致。
+### 3.6 OSS 上传 STS 凭证签发与 init 响应字段
+- **依赖**：1.3、3.5、0.5
+- **功能目标**：为 OSS 会话签发受限短期 STS 凭证，并在 init 响应中返回直传所需完整参数。
+- **实现清单**：
+  - [ ] 调用 1.3 生成仅限当前 `objectKey` 的 `oss:PutObject` Session Policy；会话名按 `sessionId` 唯一；有效期取配置
+  - [ ] `init` 响应 OSS 字段：`storageType: 'OSS'`、`oss: { uploadId, objectKey, customDomain, chunkSize, totalChunks, credentials: { accessKeyId, accessKeySecret, securityToken, expiration } }`、`uploadedChunks`/`missingChunks`（新建为空）、`status`、`expiresAt`
+  - [ ] 响应头 `Cache-Control: no-store`；临时凭证不落库、不写日志；永久 AccessKey 不出现在响应中
+  - [ ] STS 失败时返回 `OSS_STS_FAILED`（可重试语义），不返回不含凭证的半残响应；不自动降级本地
+- **独立交付测试 / 完成标准**：
+  - [ ] 集成测试：响应含全部 OSS 直传字段，`customDomain` 为配置值 HTTPS；`credentials` 为 mock STS 短期凭证且非永久密钥
+  - [ ] 断言数据库仅保存 uploadId/objectKey/bucket 等元数据不含凭证；日志不含凭证值；响应头 `no-store`
+  - [ ] STS 失败映射 `OSS_STS_FAILED` 且错误体脱敏
 
-### 5.4 分片上传状态机与断点续传
-- [x] 单任务执行流程：
-  1. 计算指纹（`hashing` 状态，显示进度）
-  2. `POST /api/uploads/init`：保存 `sessionId`、`chunkSize`、`totalChunks`、`uploadedChunks`，计算缺失分片；若为续传显示「已跳过 N 个已完成分片」；若 `totalChunks === 0` 直接进入合并
-  3. 分片调度：仅上传缺失分片，块内并发默认 3（取配置）；每片 `file.slice(start, end)` → Worker 计算 MD5 → `PUT /chunks/:index`（原始二进制 + `X-Chunk-MD5`）
-  4. 单片失败自动重试默认 3 次（指数退避，如 500ms/1s/2s），不影响其他分片和已完成分片；重试耗尽任务置 `error`
-  5. 进度按「已成功分片字节数 / 总大小」实时计算，节流更新 UI
-  6. 全部分片成功后置 `merging`，调用 `POST /complete`；若返回缺失/损坏分片列表，将对应分片从已完成集合移除并补传后再次 complete（有限次数）；整文件哈希不符等错误给出明确提示
-  7. 成功：更新最终文件名，刷新列表，保留成功记录；失败：显示错误原因与「重试」按钮
-- [x] 暂停：停止调度新分片并 abort 在途请求，状态 `paused`；继续时重新查询/init 对齐服务端实际缺失分片并续传
-- [x] 取消：abort 全部请求、调用 `DELETE /uploads/:sessionId`、清理本地任务
-- [x] 手动重试：从缺失分片继续；若会话过期/取消，自动或提示重新 init
-- [x] 断网/网络恢复：失败分片自动重试；彻底失败可手动重试
-- [x] 页面刷新/关闭后重新选择同一文件：重新计算指纹后 `init` 返回已完成分片并跳过（与后端联调验证）
-- [x] 刷新/关闭页面时若有进行中任务给出 `beforeunload` 提示
-- [x] 边界处理：0 字节文件、恰好整分片倍数、最后一片大小、中文/特殊文件名、超限文件前置拒绝
-- **完成标准**：暂停/继续/取消/失败重试/刷新后续传/服务重启后续传均按需求工作且不重复上传已完成分片。
+### 3.7 `init` OSS 续传对账与 `NoSuchUpload` 自动重建
+- **依赖**：3.4、3.6
+- **功能目标**：续传 OSS 会话时返回真实已完成/缺失分片；上传任务已失效时自动重建会话避免用户卡死。
+- **实现清单**：
+  - [ ] 命中 ACTIVE OSS 会话时调用 ListParts 对账并更新数据库，返回 `status: 'resumed'`、真实 `uploadedChunks`/`missingChunks` 与新的/复用 STS 凭证及同一 `uploadId`/对象键
+  - [ ] `ListParts` 返回 `NoSuchUpload` 时：旧会话标记 `EXPIRED` 或 `FAILED` 并清理分片记录，按同一文件指纹创建使用新对象键/新 `uploadId` 的 OSS 会话，返回 `status: 'created'` 且已完成分片为空（旧会话残留资源尽力 `AbortMultipartUpload` 交由清理）
+  - [ ] ListParts 网络异常/超时：返回可重试错误 `OSS_UPLOAD_FAILED`（502/503），保守不返回错误缺失列表、不误改分片记录
+  - [ ] 本地会话续传分支保持不变
+- **独立交付测试 / 完成标准**：
+  - [ ] 集成测试：续传返回真实缺失；OSS 有/DB 缺失补写；DB 有/OSS 缺失或损坏要求补传；`NoSuchUpload` 自动建新会话且新旧对象键不同
+  - [ ] 网络异常时原会话与分片记录保持、返回可重试错误；旧本地续传测试通过
 
-> 2026-12-14：`UploadStore` 完整执行流程：hashing（计算指纹+进度）→ initUpload 对齐服务端会话（每次启动/恢复/重试都调用 init，返回 uploadedChunks/missingChunks/status；续传记录 resumedSkipped 数量）→ uploading（分片并发 config.uploadChunkConcurrency 默认 3，仅上传 missingChunks；每片在 Worker 计算 MD5 后 PUT，进度按已成功分片字节数/总大小实时更新；单片失败自动重试 config.uploadChunkRetry 默认 3 次指数退避 500ms/1s/2s，4xx 不重试；单个分片永久失败时通过 batch abort 终止同批在途请求并进入 error）→ merging（complete；若返回 UPLOAD_INCOMPLETE/CHUNK_CORRUPTED 且 details.missingChunks 非空，最多 2 次移除对应已完成分片并补传后重试 complete；FILE_HASH_MISMATCH 等显示明确错误）→ success（finalName、progress=100、completedVersion 自增）。暂停中止在途请求/哈希并保留已传分片，继续时状态回 waiting 重新 init 对齐；取消 abort 请求、移除本地任务并调用 DELETE /uploads/:sessionId；取消/暂停竞态使用 running/task 状态保护（旧 runTask 不覆盖已继续的 waiting）；0 字节文件 totalChunks=0 跳过分片直接合并；`stores/upload.spec.ts` 9 用例覆盖完整状态流转/队列并发限制/分片并发与重试/暂停继续对齐缺失分片/取消/重复与超限拒绝/0字节/complete 缺片坏片补传与哈希不符/clearCompleted（5.6 测试汇总）。
+### 3.8 `GET /api/uploads/:sessionId` 扩展
+- **依赖**：3.4、3.7
+- **功能目标**：会话查询接口返回 `storageType`，对 OSS 会话以 ListParts 对账返回真实分片状态。
+- **实现清单**：
+  - [ ] 响应新增 `storageType`；OSS 会话 ACTIVE 时执行 ListParts 对账返回真实 `uploadedChunks`/`missingChunks`；不返回永久凭证（是否返回短期凭证按接口约定，避免不必要泄露）
+  - [ ] `NoSuchUpload` 返回 `SESSION_EXPIRED`（或明确冲突错误）供前端重新 init；网络错误返回 `OSS_UPLOAD_FAILED`
+  - [ ] 仅创建者可查询（非本人 404）；状态错误沿用现有语义；本地行为与现有字段兼容
+- **独立交付测试 / 完成标准**：
+  - [ ] 集成测试：本地/OSS 会话返回 `storageType` 正确；OSS 分片真实状态（含对账修复）准确；NoSuchUpload 与网络错误映射正确
+  - [ ] 归属 404、401、状态语义与现有 `uploads-session` 测试无回归
 
-### 5.5 上传界面交互
-- [x] 上传区域：点击选择（支持 `multiple` 一次多选）、拖拽文件到区域上传（处理 dragenter/over/leave/drop 样式与防冒泡）；不限制扩展名
-- [x] 选择前检查每个文件大小 ≤ 配置上限，超限给出明确文件名与提示且不加入队列
-- [x] 全局上传面板/抽屉（可折叠）：展示每个任务的图标、名称、大小、状态、进度条、百分比、已传/总大小、错误原因
-- [x] 每个任务操作按钮按状态显示：暂停/继续/取消/重试/移除；支持清理已完成任务
-- [x] 合并中、成功、失败有明确状态反馈（Toast + 列表项）；成功后文件立即出现在列表
-- [x] 布局层挂载上传管理器，切换页面任务不中断
-- **完成标准**：单个、批量、拖拽上传体验完整，状态与操作与 3.3.1 一致。
+### 3.9 `PUT /api/uploads/:sessionId/parts/:index` 分片上报接口
+- **依赖**：3.5、3.4
+- **功能目标**：新增 OSS 分片上报接口，记录浏览器已成功直传的分片，幂等且严格校验。
+- **实现清单**：
+  - [ ] 路由：仅 OSS 会话可用；本地会话调用返回 `STORAGE_TYPE_MISMATCH`
+  - [ ] body `{ size, checksum, etag }` 校验：分片索引范围、预期分片大小、`checksum` 32 位 hex MD5、`etag` 规范化校验；非法返回 `OSS_PART_INVALID`
+  - [ ] 校验登录、会话归属（非本人 404）、状态必须 `ACTIVE` 且未过期；状态错误沿用现有语义
+  - [ ] 幂等 upsert `upload_chunks`（`chunk_index` 0 起始，etag 规范化存储）；重复上报相同值返回成功；相同序号但 size/checksum/etag 冲突时不静默覆盖并返回明确冲突/非法错误；并发上报安全
+  - [ ] 上报失败不影响已上传到 OSS 的字节；成功更新会话 `updated_at`/滑动续期（与现有本地语义一致或按需求确认）
+- **独立交付测试 / 完成标准**：
+  - [ ] 集成测试：正常上报、重复幂等、冲突拒绝、索引/大小/校验格式非法、非 OSS 会话 `STORAGE_TYPE_MISMATCH`、非本人 404、过期/取消/合并状态拒绝
+  - [ ] 并发重复上报无脏数据；数据库记录 `etag` 已规范化
 
-> 2026-12-14：新增 `UploadDropZone.vue`（点击打开隐藏 `<input type=file multiple>`、dragenter/dragover/dragleave/drop 防冒泡与高亮样式、键盘 Enter/Space 可选文件；不限制扩展名；通过 `uploadStore.addFiles` 校验，超限/重复逐文件 ElMessage.warning 文件名+原因且不入队；同一文件可再次选择，重置 input.value）；新增 `UploadPanel.vue`（Header 内「上传队列」按钮带 el-badge 活动数 + el-drawer 抽屉；任务项类型徽标/文件名/大小/状态/百分比/进度条/已传·总大小/续传跳过分片数/错误原因/重命名后最终文件名与原文件名；操作按钮按状态显示：hashing/uploading 暂停·取消、paused 继续·取消、waiting 取消、merging 取消、error 重试·移除、success 移除；「清除已完成」按钮；通过 watch 检测状态跃迁弹出 Toast：合并中 info、成功 success（含重命名提示）、失败 error，列表项同步展示）；MainLayout Header 挂载 UploadPanel（常驻，路由切换不中断）；FilesView 挂载 UploadDropZone 并 watch `uploadStore.completedVersion` 自动刷新列表；`utils/file.ts` 增加 `extractExtension/categoryFromFileName`。验证：web lint/typecheck/test(31)/build 通过；浏览器实测拖拽上传 5MB+1 字节多分片文件成功，最终磁盘文件 sha256 与浏览器生成内容一致，任务抽屉显示进度/状态/操作，列表立即刷新，删除二次确认及删除后列表更新正常。
+### 3.10 本地分片接口存储类型守卫
+- **依赖**：3.5
+- **功能目标**：确保本地二进制分片接口只服务本地会话，OSS 会话调用返回明确类型不匹配，防止前端路由错配。
+- **实现清单**：
+  - [ ] `PUT /api/uploads/:sessionId/chunks/:index` 在处理前检查会话 `storageType`：OSS 会话返回 `STORAGE_TYPE_MISMATCH`，不写入记录/不触碰磁盘
+  - [ ] 本地会话行为、流式读取、校验、幂等与现有测试保持完全一致
+- **独立交付测试 / 完成标准**：
+  - [ ] 集成测试：OSS 会话调用本地分片接口返回 `STORAGE_TYPE_MISMATCH` 且无副作用；本地会话所有既有分片测试通过
 
-### 5.6 前端上传测试
-- [x] 单测（Vitest）：状态机转换、并发队列、进度计算、重试逻辑（mock API 与 Worker）
-- [x] 手工/联调测试：小文件、多文件、拖拽、暂停继续、断网重试、取消清理、刷新后重选续传、超限拒绝、同名重命名、0 字节文件
-- **完成标准**：核心上传流程全部可用且错误可恢复。
+### 3.11 临时凭证续期接口
+- **依赖**：3.6、0.5
+- **功能目标**：新增 `POST /api/uploads/:sessionId/credentials`，为长耗时上传重新签发同一对象键的短期 STS 凭证。
+- **实现清单**：
+  - [ ] 仅 OSS 会话可用（本地返回 `STORAGE_TYPE_MISMATCH`）；校验登录、会话归属（非本人 404）、状态 `ACTIVE` 且未过期；过期会话返回 `SESSION_EXPIRED`
+  - [ ] 重新调用 AssumeRole，Session Policy 仍精确限制同一 `objectKey` 与 `oss:PutObject`；不返回新 `uploadId`、不改变对象键、不延长会话 `expiresAt`
+  - [ ] 响应结构与 init 的凭证字段一致，`Cache-Control: no-store`；凭证不落库、不写日志；失败 `OSS_STS_FAILED` 脱敏
+- **独立交付测试 / 完成标准**：
+  - [ ] 集成测试：续期成功返回新 mock 凭证且对象键/uploadId 不变、会话 `expiresAt` 不变；过期返回 `SESSION_EXPIRED`；本地/取消/合并状态拒绝
+  - [ ] 非本人 404、匿名 401；Session Policy 断言仅限同一对象键；响应无缓存头与日志脱敏测试通过
 
-> 2026-12-14：`web/src/stores/upload.spec.ts` 9 用例（mock API 与哈希模块）覆盖：完整状态流转 hashing→uploading→merging→success 与进度/最终文件名/完成版本通知；队列并发上限 uploadMaxFiles=1 时等待任务顺序启动；分片并发上限与单分片失败指数退避重试成功、4xx 永久失败进入 error；暂停/继续（重新 init 对齐服务端已有分片、只补传缺失分片、resumedSkipped 记录）；取消中止请求/调用 DELETE 会话/移除本地任务；重复选择进行中拒绝、成功后同文件可新上传；超限拒绝且 0 字节直接合并；complete 缺片/坏片自动补传重试与 FILE_HASH_MISMATCH 错误提示；clearCompleted 仅移除成功任务。`workers/hash-core.spec.ts` 5 用例覆盖 SHA-256/指纹公式稳定性/元数据变化/空文件/分块进度与取消/MD5 一致。浏览器联调：拖拽 5MB+1 字节多分片文件上传成功、任务面板与 Toast、列表刷新、删除确认与删除后列表更新；最终文件内容 sha256 与源一致。web 共 8 套件 31 用例全部通过；阶段 5 完成。
+### 3.12 取消 OSS 上传会话
+- **依赖**：3.5、3.4、0.4
+- **功能目标**：`DELETE /api/uploads/:sessionId` 支持 OSS 会话取消并清理已上传分片，失败由清理任务兜底且不阻塞取消返回。
+- **实现清单**：
+  - [ ] 沿用现有取消状态规则：`ACTIVE` 标记 `CANCELED` 并删除分片记录，调用 `AbortMultipartUpload`；`MERGING` 拒绝（409）；`COMPLETED` 拒绝；已取消/过期/失败幂等清理
+  - [ ] Abort 失败（网络/临时错误）时不能阻塞接口返回：保留可重试信息（如保留会话 `oss_upload_id`/`oss_object_key` 供清理任务重试，成功 abort 后再清空/标记完成）；记录脱敏日志
+  - [ ] 取消后该文件重新上传将创建新会话（新对象键/新 uploadId）；非本人/不存在 404
+  - [ ] 本地取消逻辑与现有测试保持不变
+- **独立交付测试 / 完成标准**：
+  - [ ] 集成测试：取消调用 mock Abort、分片记录清理、状态 CANCELED、后续再上传创建新 key/uploadId；重复取消幂等
+  - [ ] 模拟 Abort 失败：接口仍成功返回、会话保留待清理信息、随后清理任务可重试成功；MERGING/COMPLETED/非本人/401 测试通过
 
----
+### 3.13 过期 OSS 会话清理与 Abort 重试
+- **依赖**：3.12、0.4、现有清理服务
+- **功能目标**：过期 ACTIVE OSS 会话按 TTL 清理并中止 OSS 分片任务，Abort 失败可后续重试，不提前丢失 uploadId。
+- **实现清单**：
+  - [ ] 扩展清理服务步骤：过期（超过 `expires_at`）ACTIVE OSS 会话 → 标记 `EXPIRED`、删除分片记录、调用 `AbortMultipartUpload`
+  - [ ] Abort 失败保留清理所需信息（如 uploadId/对象键）并在后续清理重试；确保已结束 OSS 会话记录在确认 abort 成功或无需 abort 前不被清理逻辑删除
+  - [ ] 本地过期会话清理步骤与现有行为保持不变；记录清理计数与失败原因（脱敏）；单飞与失败隔离保持
+- **独立交付测试 / 完成标准**：
+  - [ ] 集成测试：TTL 缩短后过期 OSS 会话被标记 EXPIRED、分片记录删除、mock Abort 被调用；Abort 首次失败后记录保留、下次清理重试成功
+  - [ ] 断言本地清理步骤无回归；日志无密钥/签名
 
-## 阶段 6：文件预览、下载与删除（前端）
-
-### 6.1 预览页面框架
-- [x] 路由 `/files/:id/preview` 需要登录；进入时请求 `GET /api/files/:id`，加载中/404（已删除或不存在）状态处理
-- [x] 顶部信息区：文件名、类型、大小、上传人、上传时间；操作：下载源文件、删除（带确认）、关闭/返回列表
-- [x] 按分类渲染对应预览组件；不支持预览类型展示信息卡 + 下载入口 + 提示文案
-- [x] 预览加载失败统一兜底提示「无法预览，请下载查看」并给下载按钮
-- **完成标准**：预览页信息完整，返回/关闭回到列表并保留原筛选现场（若从列表进入）。
-
-> 2026-12-14：实现 `web/src/views/PreviewView.vue`：`/files/:id/preview` 通过 `getFile` 加载（loading 骨架/404 或加载失败 el-result + 返回列表）；顶部信息区展示返回按钮、类型标签、文件名、上传人、上传时间、类型；操作「下载源文件」（`utils/download.ts` `downloadFile` 同源 `/api/files/:id/download`）与「删除」（`confirmDeleteFile` 二次确认 → `deleteFile` → 成功提示 → `goBackToList`：history.back 为 `/files` 则 `router.back()` 保留列表 query 现场，否则 `router.push("/files")`）；按 category 分发 PdfPreview/ImagePreview/MediaPreview/UnsupportedPreview；`watch(route.params.id)` 支持同路由切换文件；`utils/download.ts` 新增。浏览器实测：从带 keyword query 的列表进入预览点返回，列表 URL query 与搜索结果保留；预览页删除确认后返回 /files 且文件从列表消失。
-
-### 6.2 PDF 预览
-- [x] 集成 `pdfjs-dist`：配置 worker（Vite 适配），加载 `/api/files/:id/content`（同源 Cookie 鉴权，利用服务端 Range 按需加载）
-- [x] 页面渲染按需/懒加载（IntersectionObserver 或分页渲染 + 虚拟化），大 PDF 不一次性渲染/加载全部页
-- [x] 工具栏：上一页/下一页、页码输入/总页数、放大/缩小/适应宽度、全屏
-- [x] 加载进度/错误处理（损坏、加密 PDF 给出提示与下载引导）；离开页面释放 pdf.js 资源
-- **完成标准**：翻页、缩放、全屏可用；大 PDF 首屏加载快、Range 请求正常。
-
-> 2026-12-14：实现 `PdfPreview.vue`：`pdfjs-dist@6.5.438` + Vite `?url` 引入 `pdf.worker.min.mjs` 配置 `GlobalWorkerOptions.workerSrc`；`getDocument({ url: /api/files/:id/content, withCredentials: true })` 利用服务端 Range 加载；工具栏上一页/下一页/页码输入/总页数/缩小/放大/适应宽度/全屏；仅渲染当前页（分页懒渲染，不一次性渲染全部页）；canvas 按 devicePixelRatio 输出清晰渲染、适应宽度根据容器宽度计算 scale；加载进度通过 onProgress 进度条；加密 PDF（PasswordException）与损坏/解析失败分别给出中文提示 + 下载引导；离开页面取消渲染任务并 destroy loadingTask。浏览器实测预览文档.pdf 成功渲染 canvas（900×600）且工具栏可用。
-
-### 6.3 图片预览
-- [x] 支持 jpg/jpeg/png/gif/webp/bmp/svg；使用 `<img>` 加载 `/content`（避免 SVG 脚本执行风险）
-- [x] 自适应显示；放大/缩小/重置缩放；全屏查看；加载失败提示并引导下载
-- **完成标准**：各图片格式正常显示，缩放与全屏可用。
-
-> 2026-12-14：实现 `ImagePreview.vue`：支持 jpg/jpeg/png/gif/webp/bmp/svg 通过 `<img :src="/api/files/:id/content">` 展示（SVG 不使用 innerHTML/v-html，避免脚本执行）；自适应显示（max-width/max-height）、缩小/重置缩放/放大（25%-500% 宽度缩放、舞台可滚动）、全屏（Fullscreen API + fullscreenchange 同步）、加载中 v-loading、加载失败 `PreviewFallback` 提示「图片加载失败，无法预览，请下载查看」+ 下载按钮。浏览器实测 PNG 与 SVG 均正确加载（naturalWidth 320×200 / 200×120）。
-
-### 6.4 视频与音频预览
-- [x] 视频：HTML5 `<video controls preload="metadata">`，src 指向 `/content`；支持播放/暂停、拖动进度、音量、全屏（原生控件）；依赖服务端 Range 实现边下边播与拖动定位
-- [x] 音频：HTML5 `<audio controls>`，播放/暂停、进度、音量
-- [x] 监听 `error` 事件：浏览器不支持格式/编码失败时展示「当前格式无法在线预览，请下载查看」+ 下载按钮
-- [x] 元数据加载中状态；离开页面暂停并释放资源
-- **完成标准**：mp4/webm 等可播放且拖动正常；mp3/wav/m4a 可播放；不支持格式有明确提示。
-
-> 2026-12-14：实现 `MediaPreview.vue`：视频使用 `<video controls preload="metadata" :src="/api/files/:id/content">`、音频使用 `<audio controls preload="metadata">`，依赖服务端 Range 边下边播/拖动；未加载完成显示「正在加载媒体信息...」；`error` 事件显示 `PreviewFallback`「当前格式无法在线预览，请下载查看」+ 下载按钮；离开页面 pause + 移除 src + load 释放资源。浏览器实测 WAV（duration 1s, readyState 4）与 MP4（duration 2s, 320×240, readyState 4）正常加载播放。
-
-### 6.5 不支持站内预览的类型
-- [x] Word/Excel/PPT、压缩包及其他类型：展示文件信息、提示不支持在线预览、下载源文件按钮
-- **完成标准**：符合 3.5 表格要求，不出现空白页。
-
-> 2026-12-14：实现 `UnsupportedPreview.vue`：Word/Excel/PPT/OTHER 展示类型徽标、文件名、类型与格式化大小、提示「该文件类型暂不支持在线预览，请下载源文件后在本地软件中查看。」与「下载源文件」按钮；浏览器实测 DOCX 信息卡正常展示且无空白页。
-
-### 6.6 下载与删除交互
-- [x] 列表与预览页均有下载入口；下载走 `/api/files/:id/download`，保留原始中文文件名，大文件流式不占内存
-- [x] 删除二次确认：弹窗明确展示文件名并提示删除后不可恢复；确认后调用 `DELETE /api/files/:id`
-- [x] 删除成功：从列表移除或从预览页返回列表并刷新；搜索/筛选结果中不再出现；失败给出错误提示
-- **完成标准**：下载与删除行为符合 3.6、3.7。
-
-> 2026-12-14：列表页与预览页下载统一使用 `utils/download.ts` 的 `downloadFile(id)`（同源受鉴权 `/api/files/:id/download`，保留中文文件名，大文件流式下载）；删除统一使用 `confirmDeleteFile(originalName)` 二次确认，弹窗显示文件名与「删除后不可恢复，文件将从列表和搜索结果中移除」；列表删除成功后刷新当前页（当前页删空回退上一页），预览页删除成功后提示并返回列表（从列表进入走 router.back 保留搜索/筛选现场，否则 push /files），列表重新加载后搜索/筛选结果不再出现；失败由全局拦截器显示中文错误提示。浏览器实测：列表删除确认与删除后列表更新、预览页删除确认后返回 /files 且对应行消失。
-
-### 6.7 前端预览/下载/删除测试
-- [x] 手工验收：PDF（含大文件）、图片、视频拖动、音频、不支持类型、损坏文件；下载内容/文件名/大小一致；删除确认与地址失效
-- [x] 检查各预览页在未登录/会话过期时跳转登录
-- **完成标准**：验收项全部通过。
-
-> 2026-12-14：新增 `web/src/views/PreviewView.spec.ts`（jsdom + @vue/test-utils，9 用例）：文件信息展示与 PDF 组件分发、IMAGE/VIDEO/AUDIO/WORD/OTHER 分类到正确预览组件、404 文件不存在提示、删除二次确认确认后调用 deleteFile、取消确认不调用。浏览器手工验收（测试库+临时数据目录）：PDF 文档成功渲染（pdf.js canvas 900×600，工具栏可用）、PNG/SVG 图片加载且缩放/全屏工具可用、WAV 音频与 MP4 视频均 readyState=4 且 duration/分辨率正确、DOCX 展示不支持信息卡与下载入口；带 keyword 的列表进入预览后返回保留 URL query 与搜索结果；列表与预览页删除均弹二次确认，删除后列表行消失且返回列表刷新；未登录/会话失效由全局路由守卫重定向 `/login?redirect=...`（守卫单测已覆盖 `/files/12/preview?from=list` 场景）且 content/download API 未登录返回 401（后端测试覆盖）。web 共 9 测试文件 40 用例通过。
-
----
-
-## 阶段 7：安全/性能加固、验收与文档
-
-### 7.1 安全自查清单
-- [x] 所有业务与文件接口在服务端校验登录态与角色（未登录 401、越权 403）
-- [x] 上传会话归属、状态、参数、校验值全部服务端校验；分片/文件磁盘路径均为服务端生成且校验根目录范围
-- [x] 原始文件名不用于磁盘路径；下载响应头防注入；页面输出由 Vue 默认转义防 XSS；上传文件内容响应加 CSP sandbox 等隔离头
-- [x] 密码哈希存储、日志与错误不泄露密码/令牌；Cookie httpOnly/SameSite；生产配置支持 Secure
-- [x] 数据库访问全部参数化/ORM；搜索通配符转义
-- [x] 初始化接口防并发重复；账号停用/删除/改密/重置后会话失效
-- [x] 数据目录不被静态服务直接暴露；`.env` 不进版本库
-- [x] 依赖审计（`npm audit`）与无高危问题/记录说明
-- **完成标准**：逐项核对通过，形成自查结论。
-
-> 2026-12-14 安全自查结论：① 接口鉴权：路由审计确认仅 `/api`、`/api/health`、`/api/config/public`、`/api/setup/*`、`POST /api/auth/login`、`POST /api/auth/logout` 标 `@Public()`，其余全局 SessionAuthGuard + `/api/admins` 类级 `@Roles("SUPER_ADMIN")`；上传/文件接口归属校验非本人 404（测试覆盖）。② 上传会话状态/参数/Content-Length/索引/MD5/文件哈希全部服务端校验；存储 key 由 storage-path 严格校验 UUID/index/根目录内并拒绝跨越；用户文件名仅用于展示/下载头。③ 原始文件名校验禁止 `/ \`、控制字符与 `..`；Content-Disposition 使用 ASCII 回退 + RFC 5987 编码并剔除控制字符防 CRLF；前端全站无 `v-html`/`innerHTML`（ESLint 禁 `vue/no-v-html`，grep 无匹配），Vue 默认转义；文件响应统一 CSP `sandbox; default-src 'none'; style-src 'unsafe-inline'` + nosniff，非预览类型 /content 强制 attachment + octet-stream。④ argon2id 哈希；pino 自定义序列化不记录 body/Cookie/Authorization，redact 覆盖 password/oldPassword/newPassword/initialPassword/token/tokenHash/cookie 并有 logging.spec 捕获测试；错误响应不返回密码/哈希/令牌；Cookie 安全属性单测（httpOnly/SameSite=Lax/path、COOKIE_SECURE=true 带 Secure）。⑤ 数据库访问全部 Prisma 参数化/Prisma.sql，搜索 LIKE 使用 `ESCAPE '!'` 转义 `! % _ \` 并有测试；生产代码无 `$queryRawUnsafe`（仅测试工具常量）。⑥ 初始化通过 setup_state 行锁 + 5 并发测试；停用/删除/改密/重置后会话立即失效均有测试。⑦ 静态托管仅映射 `web/dist` 且排除 `/api`，`data/` 不在静态目录；git ls-files 确认 `.env`/`data/`/构建产物未跟踪（仅 `.env.example`）。⑧ `npm audit --omit=dev` 报告 4 个 high，均来自 Prisma 6.19.3 CLI 的 @prisma/config 传递依赖 deepmerge-ts@7.1.5 与 effect@3.21.0（devOptional，仅 migrate/generate CLI 使用；服务运行时的 @prisma/client 查询引擎不加载 @prisma/config）；修复需升级 Prisma 7 大版本，记录风险接受并在升级时跟进；`npm audit` 全量另含 dev 工具链 glob/minimatch 等 moderate 项（ESLint/Jest/测试工具，不进入运行时）。无其它高危问题。验证：server 176 用例 + web 40 用例通过。
-
-### 7.2 性能与稳定性验证
-- [x] 大文件上传（≥1GB，可加测 5GB）：分片并发上传/合并/下载过程中服务端内存平稳（不随文件大小线性增长）
-- [x] 流式合并、下载、预览、视频 Range 均无整文件读入内存
-- [x] 列表性能：造万级文件数据，验证分页、搜索、类型筛选 P95 ≤ 500ms，`EXPLAIN` 确认走索引
-- [x] 并发验证：多用户同时上传/预览/下载互不阻塞，上传大文件不影响列表/登录响应
-- [x] 稳定性：上传中断重试、服务重启续传、过期清理、异常退出/优雅退出验证
-- [x] 数据库连接池参数合理，长事务/慢查询排查
-- **完成标准**：性能与稳定性目标有实测记录，无明显内存泄漏或阻塞。
-
-> 2026-12-14 实测记录（测试库 arkiv_test + 独立临时 DATA_DIR，构建产物 node dist/main.js）：① 1GB（1,073,741,824 字节，205 片 = 204×5MB + 4MB）文件经 HTTP 分片并发 3 路流式上传耗时 2.535s，流式合并耗时 2.088s，整文件流式下载耗时 0.683s；服务端 RSS 基线 115.6MB，上传峰值 222.3MB，合并峰值 223.9MB，下载峰值 225.1MB，阶段结束 RSS 222.3→223.9→225.1MB，未随文件大小线性增长（流式 pipeline/逐片读取生效）。下载 1,073,741,824 字节 sha256 与原文件 5ac3aa07...75c6f7 完全一致；Range `bytes=-1024` 与中段 1024 字节均 206 且内容逐字节一致。上传期间并发查询 `/api/files` P95=22.4ms（7 次采样），并发登录（argon2id 校验）13.5–18ms，大文件上传不明显阻塞列表/登录。② 10,000 条文件数据 EXPLAIN 使用 `files_uploaded_at_id_idx` / `files_category_uploaded_at_id_idx`，40 次 API 请求 P95：默认 3.5ms、分类 2.9ms、关键字 2.7ms、组合 5.2ms、游标 3.1ms、pageSize=100 3.5ms（3.1 实测）。③ 稳定性：中途断开清理重传（uploads-security）、服务重启续传（uploads-restart）、过期/孤儿清理（tasks/cleanup、cleanup-cron）、优雅退出 SIGTERM 停止接收并断开 Prisma/退出（0.5 实测 + 本次 perf 服务 kill -TERM 后进程退出）均有自动化/实测证据。④ DB 连接池默认 DB_POOL_SIZE=10 注入 Prisma connection_limit，pool_timeout=10s；事务仅短事务（setup 初始化行锁、上传分片/合并状态行锁、同名去重事务），大文件处理在事务外流式进行。结论：满足性能与稳定性目标。
-
-### 7.3 对照需求第 5 章逐条验收
-- [x] 验收 1：首次初始化 → 登录 → 退出需重登 → 未登录无法访问列表/预览/下载
-- [x] 验收 2：创建子管理员、登录、改密、停用不可登、重置密码可登、删除账号后其文件仍在列表且上传人保留
-- [x] 验收 3：单个/批量/拖拽上传，进度/暂停继续/失败重试，同名自动重命名，超限提示
-- [x] 验收 4：大文件（≥1GB）分片上传合并成功，内容/大小一致，并发分片可用，内存平稳
-- [x] 验收 5：暂停继续只传剩余分片；断网/刷新/关闭重开浏览器重选同一文件续传；重启服务后续传；完成后/取消后过期清理生效
-- [x] 验收 6：列表分页倒序、搜索、类型筛选、展示信息准确
-- [x] 验收 7：PDF/图片/视频预览（视频拖动 Range）、音频播放、Office/压缩包信息+下载、无法预览提示
-- [x] 验收 8：下载原文件，中文名/内容/大小一致，大文件流式
-- [x] 验收 9：删除二次确认；删除后列表/搜索消失、原预览/下载地址失效、磁盘清理
-- [x] 验收 10：重启服务后账号/文件/元数据保留；MySQL 8 + 迁移脚本建表
-- [x] 验收 11：README 按文档可完成 MySQL 准备、迁移、启动、访问
-- **完成标准**：11 条全部勾选通过。
-
-> 2026-12-14 验收记录（在干净主库 `arkiv` 上按生产构建 `npm run build && npm run start` 单端口实测，验收后已重置主库与 data/ 为空，便于用户从初始化开始验收）：① 生产浏览器访问 `/` → 未初始化重定向 `/setup` → 表单创建超管自动登录进入 `/files`；退出/登录流程在 4.7 浏览器实测通过；未登录访问 `/api/files` 与 `/api/files/1/content` 均 401（验收脚本断言）。② API 脚本实测创建子管理员→登录→改密（原密码失效、另一会话失效、新密码可登）→停用后无法登录且会话立即失效→启用→重置密码（旧密码失效新密码可登）→删除子管理员；删除前子管理员上传的文件在列表中保留，`uploaderUsername` 保留、`uploaderId` 置空。③ 生产浏览器拖拽 5MB+1 字节多分片文件上传成功（Web Worker 在构建产物下工作）并立即出现在列表；单/批量/拖拽选择、暂停/继续、失败重试、超限拒绝、去重由 upload.spec 9 用例覆盖；同名自动重命名 API 实测 `同名验收.txt` / `同名验收(1).txt`。④ 1GB 文件分片上传/合并/下载实测见 7.2：sha256 一致、RSS 峰值 225MB 平稳。⑤ 断点续传/暂停继续/刷新重选/重启续传/取消/过期清理/定时清理均通过自动化测试（upload.spec、uploads-init/chunks/session/restart、tasks/cleanup、cleanup-cron）。⑥ 列表分页倒序、搜索、类型筛选与组合由 API 验收脚本断言通过（分页无重复无遗漏、关键词「同名验收」2 条、category=PDF 正确），10k 性能测试见 3.1/7.2。⑦ 生产构建浏览器验证：PDF 渲染 canvas（1800×1200）、PNG/SVG 图片加载、WAV 音频 readyState=4 duration=1s、MP4 视频 readyState=4 320×240 duration=2s、DOCX 展示不支持卡片；视频 `Range: bytes=0-99` 返回 206 且 Content-Range 正确。⑧ 下载验收：中文文件名 RFC 5987 头正确、内容与 Content-Length 一致、Range 206 内容正确；2MB 与 1GB 流式下载测试通过。⑨ 列表与预览页删除均弹二次确认（含文件名与不可恢复提示）；API 验收删除后详情/content/download 均 404、搜索结果消失、磁盘文件已移除。⑩ 生产服务 kill -TERM 后重启：setup 状态仍为已初始化，管理员登录成功、文件列表 9 条保留、详情与 PDF 下载 200；MySQL 8 迁移表 `_prisma_migrations` 2 条记录。⑪ 按 README 步骤完成 MySQL 准备/检查、配置、安装、`npm run db:migrate`、构建、启动、访问与首次初始化。11 条全部通过。
-
-### 7.4 README 与运行文档
-- [x] 环境要求：Node.js ≥ 20、本机 MySQL 8.0（不使用 Docker）
-- [x] 快速开始步骤：启动本机 MySQL 服务 → 创建数据库 `arkiv` 与应用账号 → 复制 `.env.example` 为 `.env` 并填写连接信息 → 安装依赖 → 一条命令迁移 → 一条命令启动（开发/生产分别说明）
-- [x] 环境变量表（名称、说明、默认值）
-- [x] 数据目录说明（files/chunks/tmp、备份注意、不要静态暴露）
-- [x] 首次启动初始化超级管理员流程说明
-- [x] 测试/代码检查/构建命令
-- [x] 常见问题（端口冲突、MySQL 连接失败、未执行迁移、数据目录权限）
-- **完成标准**：按 README 从零可跑通全部流程。
-
-> 2026-12-14：重写 `README.md` 与更新 `.env.example`：包含环境要求（Node ≥20 LTS、本机 MySQL 8.0 不用 Docker）、快速开始（启动 MySQL → `scripts/init-mysql.sql` 创建 arkiv/arkiv_test 与账号 → 复制 `.env.example` 为 `.env` → 连通检查 → `npm install` → `npm run db:migrate` → `npm run dev` 或 `npm run build && npm run start` → 首次初始化超管）、完整环境变量表（17 项含默认值与说明）、数据目录说明（files/chunks/tmp、备份注意、不静态暴露）、首次初始化流程、测试/代码检查/构建/数据库命令（含测试库 arkiv_test 与 globalSetup 说明）、常见问题（端口冲突、MySQL 连接失败、未迁移、目录权限、测试库缺失、代理、401/Cookie Secure、大文件配置）、项目结构、Git 说明与文档索引。已按 README 流程在本地实际验证。
-
-### 7.5 收尾检查
-- [x] `.gitignore` 确认未提交 `.env`、`data/`、构建产物、测试文件
-- [x] 全量 `lint`、`test`、`build` 通过
-- [x] 代码中无 TODO 占位实现与调试日志；错误信息为中文且清晰
-- [x] 按模块提交代码，提交信息简短精要（如 `feat: 上传会话与分片接口`、`feat: 断点续传上传面板`）
-- **完成标准**：仓库干净、构建测试通过、可直接本地演示。
-
-> 2026-12-14：收尾自查：`.gitignore` 覆盖 `.env`、`data/`、`dist/`、`node_modules/`、coverage/日志/tsbuildinfo；`git ls-files` 确认未跟踪 `.env`/`data/`/构建产物（仅 `.env.example`）；`git check-ignore` 验证 `.env`、`data`、`server/dist`、`web/dist`、`node_modules` 均被忽略。全量 `npm run lint`、`format:check`、`typecheck`、`test`（server Jest + web Vitest）、`build` 通过；代码源码无 TODO/FIXME/调试 `console.*`/占位页面，错误信息中文且统一错误体。按模块完成提交并推送至 origin/main；主库 `arkiv` 与 `data/` 已重置为空（保留迁移表与 setup_state 行），`npm run start` 或 `npm run dev` 后首次访问即进入 `/setup` 初始化页，可直接验收。
+### 3.14 孤儿 OSS 分片上传任务清理
+- **依赖**：3.13、0.4
+- **功能目标**：利用 `ListMultipartUploads` 清理配置前缀下早于阈值且无活动会话对应的遗留分片任务（不依赖 `ListObjects`）。
+- **实现清单**：
+  - [ ] 按配置前缀分页扫描 `ListMultipartUploads`（单次批量/分页限制）；与数据库 ACTIVE/MERGING OSS 会话 `uploadId` 比对
+  - [ ] 对早于阈值（`UPLOAD_SESSION_TTL_DAYS`）且无有效活动会话对应的上传任务执行 `AbortMultipartUpload`；跳过活动会话；`NoSuchUpload` 视为成功
+  - [ ] 单次清理数量限制、失败隔离并记录脱敏日志与统计；不调用 `ListObjects`/`ListBuckets`；不触碰前缀外对象
+- **独立交付测试 / 完成标准**：
+  - [ ] 集成测试（mock）：分页扫描、跳过活动会话、清理超阈值孤儿、保留未超阈值任务、单个 abort 失败不影响其他项、计数日志正确
+  - [ ] 断言不发起 ListObjects 调用、不清理前缀外/活动任务
 
 ---
 
-## 阶段 8：生产部署与运维（独立文档，尚未执行）
+## 阶段 4：OSS 完成合并、一致性与恢复（后端）
 
-> 部署目标：Ubuntu 22.04 + 本机 MySQL 8.0 + Nginx + Certbot + systemd，访问地址 `https://arkiv.iwujiang.cc`。
-> 完整步骤、环境盘点、备份恢复、升级回滚与排障见 `docs/DEPLOYMENT.md`。
-> 2026-12-17：本阶段仅完成部署文档编写与服务器环境盘点，**未执行任何实际部署操作**。
+### 4.1 完成接口状态机与存储类型分发
+- **依赖**：阶段 3
+- **功能目标**：`POST /api/uploads/:sessionId/complete` 同时正确处理 LOCAL 与 OSS 会话，状态机与并发保护沿用现有语义。
+- **实现清单**：
+  - [ ] 按会话 `storageType` 分发：LOCAL 走现有合并逻辑（不变）；OSS 走 4.2–4.6
+  - [ ] 鉴权与会话归属校验（非本人 404）；已 `COMPLETED` 幂等返回对应文件记录（含 `storageType`）；`MERGING` 返回 409；`CANCELED/EXPIRED/FAILED` 返回对应错误；过期返回 `SESSION_EXPIRED`
+  - [ ] 条件更新 `ACTIVE → MERGING`（受影响行数校验）+ 进程内互斥防并发重复合并；合并失败路径回退 `ACTIVE` 或按明确失败规则处理
+- **独立交付测试 / 完成标准**：
+  - [ ] 集成测试：本地 complete 既有测试全部通过；OSS 会话状态分支（ACTIVE/COMPLETED/MERGING/CANCELED/EXPIRED/FAILED/非本人/401）正确
+  - [ ] 并发 complete 仅一个进入合并，其余按幂等/冲突规则返回
 
-### 8.1 部署文档与交接
-- [x] 生成 `docs/DEPLOYMENT.md`：当前服务器环境盘点与缺口、部署架构、系统/MySQL/Nginx/HTTPS/systemd 步骤、首次初始化与验收、备份恢复、日常维护、升级回滚、排障与灾难恢复
-- [x] 同步更新 `README.md`、`AGENTS.md`、`docs/HANDOFF.md`、`TODO.md` 与本检查清单
-- **完成标准**：文档内容与当前仓库代码/服务器实际环境一致，下一次 Agent 可据此直接接手。
+### 4.2 OSS 合并前分片完整性核对
+- **依赖**：3.4、4.1、0.4
+- **功能目标**：合并前以 OSS `ListParts` 为事实来源核对分片数量、编号、大小与校验，缺片/坏片不调用合并并返回缺失列表。
+- **实现清单**：
+  - [ ] 调用 ListParts（分页）对账，检查：分片数量、编号连续 `1..totalChunks`（对应 0 起始索引）、每片大小符合预期、`ETag`/MD5 与记录一致、总大小等于 `totalSize`
+  - [ ] 缺片返回回退 `MERGING → ACTIVE` + `409 UPLOAD_INCOMPLETE` + `details.missingChunks`（0 起始）；单分片损坏返回 `CHUNK_CORRUPTED` + `details.missingChunks`（可复用/更新损坏分片记录供补传）
+  - [ ] 任何缺失/损坏时不得调用 `CompleteMultipartUpload`；对账网络失败返回可重试错误并回退 ACTIVE
+- **独立交付测试 / 完成标准**：
+  - [ ] 集成测试：完整通过；缺片返回正确缺失列表；坏片（size/ETag/checksum 不一致）返回 `CHUNK_CORRUPTED` 与索引；确认未调用 Complete
+  - [ ] 对账网络异常时状态回退 ACTIVE、分片记录保留、返回可重试错误
 
-### 8.2 服务器基础设施准备（待执行）
-- [ ] 云控制台：确认固定公网 IP `120.76.43.51`；安全组仅放行 22/80/443；添加 DNS A 记录 `arkiv.iwujiang.cc → 120.76.43.51`
-- [ ] 服务器：创建 2 GB Swap、设置 UTC、安装 `mysql-server`、`nginx`、`certbot`、`python3-certbot-nginx`、`ufw`、`rsync`
-- [ ] 配置 UFW 与云安全组，验证公网无法访问 3000/3306
-- [ ] 配置 MySQL 8.0（仅 127.0.0.1、UTC、utf8mb4、内存限制），创建 `arkiv` 库与 `'arkiv'@'127.0.0.1'` 最小权限账号（不使用本地开发脚本的弱密码/`*.*` 授权）
-- **完成标准**：MySQL 本地可连接、端口监听与防火墙符合 `docs/DEPLOYMENT.md` 第 2–3 章。
+### 4.3 `CompleteMultipartUpload` 执行与不确定结果处理
+- **依赖**：4.2、0.4
+- **功能目标**：服务端使用 RAM 用户凭证按 ListParts 得到的 Part 列表升序完成合并，并安全处理超时/重复合并。
+- **实现清单**：
+  - [ ] 使用服务端凭证调用 `CompleteMultipartUpload`，传入服务端从 `ListParts` 获得的 PartNumber/ETag 列表（升序），不信任客户端上报的 ETag
+  - [ ] 网络超时等不确定结果：重试前通过 `HeadObject` 检查对象是否已存在及 `NoSuchUpload` 语义，避免重复合并或误报失败
+  - [ ] 可重试失败回退 `MERGING → ACTIVE`（保留分片便于重试），返回 `OSS_COMPLETE_FAILED`；分片已被清理/不存在按 `UPLOAD_INCOMPLETE` 返回缺失列表
+  - [ ] 合并调用日志包含 storageType/sessionId/objectKey/requestId，脱敏凭证
+- **独立交付测试 / 完成标准**：
+  - [ ] mock 集成测试：正常合并传入的 part 列表升序且来自 ListParts；超时后对象已存在时不再重复合并；NoSuchUpload 转换为 `UPLOAD_INCOMPLETE`；可重试错误回退 ACTIVE + `OSS_COMPLETE_FAILED`
 
-### 8.3 应用部署（待执行）
-- [ ] 创建系统用户 `arkiv`（仅运行服务）；创建 `/opt/arkiv/data` 并归属 `arkiv:arkiv`（750）；代码目录保持 root 持有可读
-- [ ] 创建生产 `/opt/arkiv/.env`（`NODE_ENV=production`、`COOKIE_SECURE=true`、绝对路径 `DATA_DIR`、强密码 `DATABASE_URL`，`root:arkiv` 权限 640）
-- [ ] 以 root 执行 `npm ci`、`npm run db:generate`、`npm run db:migrate`、`npm run build`，并确认 `server/dist`、`web/dist` 对 `arkiv` 可读
-- [ ] 创建并启用 `/etc/systemd/system/arkiv.service`，启动服务，本机 `/api/health` 返回 200
-- **完成标准**：`systemctl is-active arkiv mysql nginx` 均为 active，应用启动日志无错误。
+### 4.4 OSS 0 字节文件完成
+- **依赖**：3.5、4.1、0.4
+- **功能目标**：0 字节 OSS 会话不调用分片合并，由服务端直接写入空对象并校验大小后落库。
+- **实现清单**：
+  - [ ] `complete` 识别 0 字节 OSS 会话：调用 `PutObject` 写入 0 字节空对象并设置正确 `Content-Type`，不调用 `CompleteMultipartUpload`
+  - [ ] `HeadObject` 校验大小为 0（及必要元数据），按 4.5/4.6 完成完整性校验收尾
+  - [ ] 重复调用 complete 幂等返回同一文件；失败不产生文件记录且对象清理/重试语义明确
+- **独立交付测试 / 完成标准**：
+  - [ ] 集成测试（mock）：0 字节 OSS 会话 complete 调用 PutObject 而非 CompleteMultipartUpload，生成大小 0、MIME/分类正确的文件记录；重复 complete 幂等
+  - [ ] PutObject/HeadObject 失败时无文件记录，异常对象按规则清理；本地 0 字节测试无回归
 
-### 8.4 HTTPS 与上线验收（待执行）
-- [ ] 配置 Nginx 代理片段与站点，Certbot 申请证书，切换 HTTPS 并启用 HTTP→HTTPS 301
-- [ ] 验证 `certbot renew --dry-run` 与 `certbot.timer`；可选配置 `/api/auth/login` 限流
-- [ ] 立即完成 `/setup` 超级管理员初始化，确认入口关闭
-- [ ] 按 `docs/DEPLOYMENT.md` 6.2 完成登录/上传（含大文件与断点续传）/预览/下载/删除/账号管理/重启持久化验收；确认公网 3000/3306 不可达
-- **完成标准**：`https://arkiv.iwujiang.cc` 全流程验收通过。
+### 4.5 最终对象校验（大小、MIME、CRC64）
+- **依赖**：4.3、4.4、3.2
+- **功能目标**：合并完成后校验 OSS 对象存在、大小、Content-Type 与整文件 CRC64-ECMA，校验失败不落库并清理异常对象。
+- **实现清单**：
+  - [ ] `HeadObject` 校验对象存在、`Content-Length == totalSize`、Content-Type 与预期（按扩展名 MIME 映射）一致；不一致时按规则修正或记录告警（以不破坏内容与预览为准）
+  - [ ] 整文件 CRC64-ECMA 校验：对比 OSS 返回的 `x-oss-hash-crc64ecma`（CompleteMultipartUpload 响应或 HeadObject）与会话 `file_crc64`（十进制字符串，统一无符号 64 位比较），不一致返回 `FILE_HASH_MISMATCH`
+  - [ ] 校验失败：不得写入文件记录；尽力删除已合并的异常对象；会话回退/标记失败供重试或清理，返回明确错误
+  - [ ] 保留客户端 SHA-256 作为 `file_hash`/指纹字段记录；不对 OSS 对象做服务端回读计算 SHA-256
+- **独立交付测试 / 完成标准**：
+  - [ ] 集成测试：大小/CRC64 一致通过；大小不一致、CRC64 不一致（`FILE_HASH_MISMATCH`）、对象缺失分别正确拒绝且无 `files` 记录、异常对象被清理
+  - [ ] 验证不产生服务端 `GetObject` 整文件读取调用；Content-Type 校验/记录正确
 
-### 8.5 备份、监控与维护（待执行）
-- [ ] 安装 `/usr/local/sbin/arkiv-backup` 与 `arkiv-backup.timer`，手动执行一次并确认成功
-- [ ] 配置异机/对象存储备份或 ECS 自动快照，并完成一次恢复演练
-- [ ] 配置健康检查/磁盘/内存/证书到期监控告警与 UFW/SSH 加固
-- **完成标准**：备份可恢复、监控告警可用、维护清单明确。
+### 4.6 完成落库事务与同名去重
+- **依赖**：4.5、3.3
+- **功能目标**：校验通过后在同一数据库事务中创建文件记录并完成会话，提交前文件不可见，失败可恢复。
+- **实现清单**：
+  - [ ] 同一事务：创建 `files` 记录（`storageType=OSS`、`storageKey=objectKey`、原始文件名、扩展名/分类/MIME/大小/指纹/SHA-256/上传人快照/上传时间）；沿用同名自动重命名（`报告(1).pdf`）与唯一约束冲突有限重试（P2002）
+  - [ ] 同事务更新 `upload_sessions` 为 `COMPLETED` 并写 `completed_file_id`；分片记录清理可在事务内或提交后尽力清理（不影响一致性）
+  - [ ] 事务提交前不得出现半成品文件；事务失败时清理/补偿已合并对象（或交由恢复/清理），回退会话并返回明确错误
+  - [ ] 返回创建的文件 `FileItem`（含 `storageType`，不暴露对象键/Bucket/路径）
+- **独立交付测试 / 完成标准**：
+  - [ ] 集成测试：成功后文件记录字段/上传人快照/同名重命名正确，会话 COMPLETED 且 completedFileId 正确，分片清理；重复 complete 返回同一文件不产生重复记录
+  - [ ] 模拟事务失败/唯一冲突：不产生半成品可见记录、冲突重试得到正确名称、失败后状态可重试且无不可恢复残留
+
+### 4.7 卡住 `MERGING` OSS 会话恢复
+- **依赖**：4.3、4.5、4.6
+- **功能目标**：对超过 `MERGE_STALE_MINUTES` 的卡住 OSS `MERGING` 会话，在启动时与定时清理中幂等恢复，避免孤儿对象、重复文件或半成品。
+- **实现清单**：
+  - [ ] 恢复入口可被启动自检与清理任务调用；按 `MERGE_STALE_MINUTES` 找出卡住的 OSS MERGING 会话，避免与正在进行的完成请求并发冲突（进程内互斥/状态条件保护）
+  - [ ] 分支处理：
+    - 对象存在且大小符合预期、无对应文件记录：重试完成落库（同一对象键，不重复合并）；持续落库失败记录错误并保留 MERGING 供后续重试；确认无法恢复时删除孤儿对象并标记 `FAILED`
+    - 对象存在且已有对应文件记录：补全会话 `COMPLETED`/`completedFileId`
+    - 对象不存在且原 `uploadId` 仍有效：回退 `ACTIVE` 允许继续上传/完成
+    - 对象不存在且 `uploadId` 无效：标记 `EXPIRED`/`FAILED` 并清理记录
+  - [ ] 恢复过程幂等；记录脱敏日志（storageType/sessionId/objectKey/结果）；不误删其他对象
+- **独立交付测试 / 完成标准**：
+  - [ ] mock 集成测试覆盖四个分支及重复恢复幂等；验证重试落库不重复合并且不生成重复文件记录
+  - [ ] 启动时与定时清理调用均可触发；与正常 complete 并发时结果一致；本地 stale MERGING 恢复测试无回归
+
+### 4.8 OSS 完成合并自动化测试汇总
+- **依赖**：4.1–4.7
+- **功能目标**：形成覆盖完成/异常/恢复全链路的独立自动化测试，并确认本地合并回归通过。
+- **实现清单**：
+  - [ ] 覆盖：正常多分片完成、0 字节、缺片/坏片（`UPLOAD_INCOMPLETE`/`CHUNK_CORRUPTED` + `missingChunks` 0 起始）、CRC64 不一致、大小不一致、Complete 超时/不确定结果、NoSuchUpload、重复/并发 complete、同名并发去重、事务失败回滚、MERGING 恢复四分支
+  - [ ] 校验所有失败场景无半成品文件、会话状态可恢复、异常对象清理/可被清理；日志脱敏断言
+  - [ ] 运行 `npm run test -w server` 确认本地上传与文件测试全部保持通过
+- **独立交付测试 / 完成标准**：
+  - [ ] 新增 OSS 完成测试套件全部通过且可在无真实 OSS 环境下运行；本地 complete 套件无回归
+  - [ ] 记录测试清单与结果到本任务下方（交付时补充）
 
 ---
 
-## 附录 A：接口总表（实现对照）
+## 阶段 5：OSS 直传上传（前端）
+
+### 5.1 前端类型与上传 API 更新
+- **依赖**：阶段 3、4 接口完成
+- **功能目标**：前端类型与 API 层支持 `storageType`、OSS 直传参数、分片上报、凭证续期与会话查询新语义。
+- **实现清单**：
+  - [ ] 更新 `UploadInitResponse`：新增 `storageType`、`oss`（uploadId、objectKey、customDomain、chunkSize、totalChunks、credentials）；`FileItem` 新增 `storageType`
+  - [ ] 新增/更新 API：`reportUploadPart(sessionId, index, { size, checksum, etag })`、`refreshUploadCredentials(sessionId)`、`getUploadSession`（响应含 storageType）、`initUpload` 传 `fileCrc64`；沿用错误体解析与 `STORAGE_NOT_CONFIGURED`/`STORAGE_TYPE_MISMATCH` 等错误处理
+  - [ ] 不把永久 AccessKey/Secret 放入任何前端类型、状态或存储
+- **独立交付测试 / 完成标准**：
+  - [ ] Vitest/类型检查：响应/请求结构、错误码解析；mock API 断言上报与续期请求路径/参数正确
+  - [ ] 构建产物与类型定义中无永久密钥字段
+
+### 5.2 Web Worker 计算 CRC64-ECMA
+- **依赖**：5.1 或与 5.1 并行
+- **功能目标**：在文件哈希 Worker 中与 SHA-256 一同使用 `hash-wasm` `createCRC64`（ECMA 多项式）计算整文件 CRC64，并输出无符号十进制字符串。
+- **实现清单**：
+  - [ ] 扩展 `hash-core.ts` / `file-hash.worker.ts`：按块增量计算 SHA-256 与 CRC64，上报统一进度，支持取消；返回 `fileHash`、`fingerprint`、`fileCrc64`
+  - [ ] CRC64 结果转换：正确将 hash-wasm 输出转换为无符号 64 位十进制字符串（使用 `BigInt`，不使用 Number 防止精度丢失），空文件按算法返回对应十进制值
+  - [ ] 保持现有指纹公式 `sha256(fileName + '\n' + size + '\n' + lastModified + '\n' + fileHash)` 不变（不把 CRC64 加入指纹，保证续传兼容）
+- **独立交付测试 / 完成标准**：
+  - [ ] 单测：标准向量（如空内容、`123456789`）与独立参考值一致；大文件分块计算与一次性计算一致；进度与取消正常
+  - [ ] 验证输出为十进制字符串且无精度丢失；现有 SHA-256/指纹/MD5 测试全部通过
+
+### 5.3 哈希客户端封装与 UploadStore 传递 `fileCrc64`
+- **依赖**：5.2
+- **功能目标**：主线程哈希封装返回 `fileCrc64`，上传任务保存并随 `init` 提交。
+- **实现清单**：
+  - [ ] 扩展 `utils/file-hash.ts` 返回类型与 worker 协议，任务状态增加 `fileCrc64`
+  - [ ] UploadStore 计算哈希完成后调用 `initUpload` 携带 `fileCrc64`；本地与 OSS 模式均传递（本地可选但记录备用）
+  - [ ] Worker 异常重建/取消逻辑保持，不泄漏内存
+- **独立交付测试 / 完成标准**：
+  - [ ] Vitest：mock Worker/API 断言任务 `fileCrc64` 正确传入 init；取消/异常路径处理正常
+  - [ ] 现有哈希 Worker 与上传 store 测试回归通过
+
+### 5.4 浏览器 OSS 分片直传请求模块
+- **依赖**：5.1
+- **功能目标**：封装浏览器使用 STS 临时凭证向 `https://oss.iwujiang.cc` 直传分片（`UploadPart`）的请求，支持进度、中止与 ETag 解析。
+- **实现清单**：
+  - [ ] 使用 XHR（或官方 SDK 等价封装，需支持进度与 abort）向自定义域名发起 `UploadPart`：参数 `partNumber = chunkIndex + 1`、`uploadId`；请求携带 OSS 签名鉴权头与 `x-oss-security-token`
+  - [ ] 每个分片携带 `Content-MD5`（由 Worker 计算的分片 MD5 hex 转 Base64，按 OSS 要求编码）；上传成功解析响应头 `ETag` 并规范化（去引号）
+  - [ ] 支持上传进度事件、单分片中止、超时与错误分类（鉴权过期/403、网络错误、OSS 业务错误）；请求不经过 `/api`/Nginx 代理，不携带 arkiv Cookie 到 OSS（除签名必要信息）
+  - [ ] 模块可注入请求实现，便于无网络 mock 测试；永不读取/使用永久 AccessKey
+- **独立交付测试 / 完成标准**：
+  - [ ] 单测/mock XHR：断言请求 URL 使用 `customDomain`、`partNumber = index + 1`、`uploadId`、`x-oss-security-token`、`Content-MD5` 编码正确；解析 ETag；abort/进度/错误分类正确
+  - [ ] 断言不请求 Bucket 默认 `*.aliyuncs.com` 域名；无永久密钥出现在请求或代码测试数据中
+
+### 5.5 UploadStore OSS 模式分支与分片上报衔接
+- **依赖**：5.3、5.4、阶段 3 API
+- **功能目标**：上传状态机根据 `init` 返回的 `storageType` 选择本地分片或 OSS 直传分支，并在 OSS 分片成功后上报服务端。
+- **实现清单**：
+  - [ ] 根据 init 响应记录任务 `storageType` 与 OSS 会话信息（uploadId、objectKey、customDomain、credentials）；本地分支保持现有二进制分片上传流程不变
+  - [ ] OSS 分支：仅上传 `missingChunks`，每片计算分片 MD5 → `UploadPart` 直传 OSS → 成功后调用 `PUT /api/uploads/:sessionId/parts/:index` 上报 `{ size, checksum, etag }`
+  - [ ] 上报失败不丢失已上传的 OSS 分片：允许重试上报或忽略，后续续传/完成依赖服务端 ListParts 对账恢复；不因单次上报失败直接重传字节
+  - [ ] 进度按已成功分片总字节数计算（OSS 模式同样实时更新）；本地模式不得调用 parts 上报接口，OSS 模式不得调用本地 chunks 接口；错误码如 `STORAGE_NOT_CONFIGURED` 展示明确中文提示
+- **独立交付测试 / 完成标准**：
+  - [ ] Vitest（mock API/Worker/直传模块）：OSS init 分支不调用本地 chunks、每个成功分片上报一次；上报失败不重传分片；本地分支流程与现有测试一致
+  - [ ] 断言本地模式不调用 OSS 直传/上报接口；错误提示正确（含 OSS 不可用场景）
+
+### 5.6 OSS 分片调度：并发、重试、进度、暂停与取消
+- **依赖**：5.5
+- **功能目标**：OSS 直传的分片调度与现有本地模式体验一致，支持并发、自动重试、暂停、继续、取消和失败手动重试。
+- **实现清单**：
+  - [ ] 仅调度缺失分片；分片并发取 `uploadChunkConcurrency`（默认 3），文件并发沿用 `uploadMaxFiles`（默认 3）
+  - [ ] 单分片失败按 `uploadChunkRetry`（默认 3）指数退避重试，只重试失败分片；4xx 鉴权/参数错误不无限重试并交由凭证续期或错误提示处理；重试耗尽任务置 `error`
+  - [ ] 暂停：停止调度新分片并中止在途 OSS 请求，状态 `paused`，不取消会话；继续：重新对齐服务端真实缺失分片（init/查询）仅补传缺失；取消：中止全部在途请求并调用 `DELETE /uploads/:sessionId` 中止 OSS 分片任务
+  - [ ] 进度按成功分片字节数实时更新并节流；支持失败后手动重试从缺失分片继续
+- **独立交付测试 / 完成标准**：
+  - [ ] Vitest：并发上限、单分片重试退避成功、重试耗尽 error、暂停中止在途/继续只补缺失、取消调用 DELETE 并清理本地任务、进度计算正确
+  - [ ] 边界：0 字节（直接进入 complete）、整分片倍数、最后一片大小、中文/特殊文件名、超限前置拒绝
+
+### 5.7 临时凭证续期（前端单飞与 403 处理）
+- **依赖**：5.5、5.6、3.11
+- **功能目标**：长耗时 OSS 上传在凭证接近过期或 OSS 鉴权过期时自动续期并继续同一 `uploadId` 的剩余分片。
+- **实现清单**：
+  - [ ] 分片上传前检查凭证剩余有效期（剩余不足约 5 分钟）触发续期；收到 OSS 鉴权过期/403 错误时刷新凭证后重试当前分片
+  - [ ] 并发分片同时触发续期时单飞（共享同一次刷新 Promise），刷新成功统一更新任务凭证；同一 `uploadId`/对象键不变
+  - [ ] 续期失败不影响已上传分片，任务可暂停/重试；会话已过期/不存在时按 `SESSION_EXPIRED` 提示并允许重新 `init`
+  - [ ] 续期接口返回 `Cache-Control: no-store` 的临时凭证，不持久化到 localStorage 等长期存储
+- **独立交付测试 / 完成标准**：
+  - [ ] Vitest：短有效期触发一次续期且并发分片共享同一 Promise；403 触发刷新后重试成功；续期失败保留已完成分片并可重试
+  - [ ] 断言刷新使用同一 sessionId/uploadId，凭证仅保存在内存任务状态
+
+### 5.8 OSS 断点续传：刷新/重开浏览器/服务重启/NoSuchUpload
+- **依赖**：5.5–5.7、3.7、3.8
+- **功能目标**：刷新页面、关闭重开浏览器、断网恢复、服务重启后重新选择同一文件可续传，仅上传缺失分片；外部中止/过期不卡死。
+- **实现清单**：
+  - [ ] 重新选择同一文件时重新计算指纹（含 `fileCrc64`）调用 init；命中 ACTIVE OSS 会话返回真实缺失分片并跳过已完成分片；文件内容/大小变化指纹变化时不误续传，创建新会话
+  - [ ] 处理 init 返回旧本地会话但当前系统目标为 OSS 的场景：继续原会话并提示「已有未完成的本地上传会话，已继续续传；如需改用 OSS 请先取消该上传任务」
+  - [ ] `NoSuchUpload` 导致 init 返回 `status=created` 新会话时重置已完成分片集合并按新 uploadId/对象键上传；`SESSION_EXPIRED` 给出明确提示并可重新 init
+  - [ ] 刷新/关闭页面有进行中任务时保留 `beforeunload` 提示；暂停/继续/重试均以服务端对账结果为准
+- **独立交付测试 / 完成标准**：
+  - [ ] Vitest：续传仅上传缺失分片、文件变化创建新会话、跨存储类型续传提示、NoSuchUpload 新会话重置、凭证/会话过期提示
+  - [ ] 现有本地断点续传 store 测试保持通过；与后端（mock 或真实 dev）联调验证刷新重选续传
+
+### 5.9 OSS 完成与缺片/坏片自动补传、0 字节
+- **依赖**：5.5–5.8、4.2–4.4
+- **功能目标**：OSS 上传完成后调用 complete，缺片/坏片自动补传后重试，0 字节直接完成，错误明确可恢复。
+- **实现清单**：
+  - [ ] 所有缺失分片成功后置 `merging` 调用 complete；返回 `UPLOAD_INCOMPLETE`/`CHUNK_CORRUPTED` 且 `details.missingChunks` 非空时，从已完成集合移除对应分片并仅补传缺失/损坏分片，再次 complete（有限次数，沿用现有逻辑）
+  - [ ] 0 字节 OSS 任务 `totalChunks=0` 跳过直传直接调用 complete；成功后展示最终文件名/存储类型
+  - [ ] `FILE_HASH_MISMATCH`、`OSS_COMPLETE_FAILED` 等给出明确中文错误与重试入口；complete 重试不重复生成文件
+- **独立交付测试 / 完成标准**：
+  - [ ] Vitest：complete 缺片/坏片触发对应分片重传后成功；0 字节直接 complete；`FILE_HASH_MISMATCH`/`OSS_COMPLETE_FAILED` 错误展示；重复 complete 幂等处理
+  - [ ] 本地完成自动补传/0 字节测试无回归
+
+### 5.10 上传界面：当前目标、存储标签、耗时与平均速度
+- **依赖**：阶段 2.6、5.5–5.9
+- **功能目标**：上传区域与任务面板展示当前上传目标、每个任务存储类型、完成后耗时与平均速度，并给出跨类型续传提示。
+- **实现清单**：
+  - [ ] 上传区域展示当前目标（本地磁盘/阿里云 OSS，来自只读目标状态）；切换存储模式后自动更新或下次打开更新
+  - [ ] 每个任务按 init 返回的 `storageType` 显示「本地」/「OSS」标签；任务完成后显示本次上传耗时与平均速度（平均速度 = 文件大小 / 耗时，易读单位，如 MB/s），不改变现有进度/状态展示
+  - [ ] 续传旧存储类型会话时展示提示文案；OSS 不可用时提示「OSS 存储暂不可用，请联系超级管理员切换存储方式或补全配置」；现有单/批量/拖拽、暂停/继续/取消/重试/移除/清理已完成交互保持不变
+  - [ ] 上传成功后文件列表刷新（含存储位置展示依赖阶段 6）
+- **独立交付测试 / 完成标准**：
+  - [ ] Vitest 组件测试：LOCAL/OSS 标签、目标文案、完成耗时/速度格式、续传提示与 OSS 不可用提示渲染正确
+  - [ ] 浏览器手工验收：本地与 OSS 上传任务面板显示完整；切换目标后上传区文案更新
+
+---
+
+## 阶段 6：混合文件库（列表与筛选）
+
+### 6.1 `FileItem.storageType` 与文件接口兼容
+- **依赖**：阶段 4
+- **功能目标**：列表、详情与上传完成返回的 `FileItem` 增加 `storageType`，不暴露对象键/Bucket/磁盘路径等内部信息，API 向后兼容。
+- **实现清单**：
+  - [ ] `FileItem`/mapper 增加 `storageType: 'LOCAL' | 'OSS'`；列表、详情、complete 返回一致
+  - [ ] 确保不返回 `oss_object_key`、`oss_upload_id`、`oss_bucket`、`storage_key`/磁盘路径等内部字段
+  - [ ] 现有字段、排序与分页语义不变；已有本地文件返回 `LOCAL`
+- **独立交付测试 / 完成标准**：
+  - [ ] 集成测试：现有文件与新建 OSS 文件在列表/详情/complete 中返回正确 `storageType`；响应 JSON 不包含内部对象键/Bucket/路径字段
+  - [ ] 现有文件列表/详情测试保持通过
+
+### 6.2 文件列表按存储类型筛选与查询性能
+- **依赖**：6.1、0.2
+- **功能目标**：`GET /api/files` 支持 `storageType=LOCAL|OSS` 筛选，并与关键字、类型筛选、游标分页组合，使用索引保持性能。
+- **实现清单**：
+  - [ ] 查询 DTO 增加 `storageType` 枚举校验（非法值返回中文校验错误）；参数化 SQL/ORM 查询加入存储类型条件
+  - [ ] 与 `keyword`、`category`、`cursor`、`pageSize` 组合生效；排序保持 `uploaded_at DESC, id DESC`；游标稳定无重复无遗漏
+  - [ ] 使用新增 `(storage_type, uploaded_at, id)` 索引；`EXPLAIN` 验证存储类型筛选及组合查询走索引
+  - [ ] 文件列表不因判断存储类型产生额外 OSS 请求
+- **独立交付测试 / 完成标准**：
+  - [ ] 集成测试：混合 LOCAL/OSS 数据按存储类型筛选、组合搜索/分类/分页正确；非法 `storageType` 400 中文错误
+  - [ ] `EXPLAIN` 记录使用索引；万级数据组合查询 P95 保持 ≤ 500ms（记录实测）
+
+### 6.3 文件列表存储列/标签与存储筛选（前端）
+- **依赖**：6.1、6.2
+- **功能目标**：列表展示文件存储位置并支持按存储类型筛选，状态同步 URL query，预览页信息区也显示存储位置（与阶段 7 联动）。
+- **实现清单**：
+  - [ ] 列表新增「存储」列或标签展示「本地」/「阿里云 OSS」（与类型标签风格一致）；文件详情/预览页信息区展示存储位置
+  - [ ] 筛选区新增存储类型下拉（全部/本地/阿里云 OSS），与关键字、类型筛选、游标分页组合；筛选变化重置游标栈；状态同步 URL query，从预览返回保留现场
+  - [ ] 请求竞态处理沿用；加载/错误/空状态兼容
+- **独立交付测试 / 完成标准**：
+  - [ ] Vitest/组件测试：LOCAL/OSS 标签渲染、存储筛选参数传递与 URL 同步、筛选变化重置分页
+  - [ ] 浏览器手工验收：混合文件列表标签与筛选组合正常，返回预览保留筛选现场
+
+---
+
+## 阶段 7：混合预览与下载
+
+### 7.1 OSS 签名 URL 生成服务
+- **依赖**：0.5、1.3
+- **功能目标**：服务端为 OSS 文件生成短期预览/下载签名 URL，使用自定义域名并设置正确的响应覆盖参数，不记录 URL 日志。
+- **实现清单**：
+  - [ ] 按文件记录 `oss_object_key` 与配置生成签名 URL，Host 必须为 HTTPS `OSS_CUSTOM_DOMAIN`；有效期取 `OSS_SIGNED_URL_TTL_SECONDS`
+  - [ ] `purpose=preview`：保持内联（必要时设置正确的 `response-content-type`，不强制 attachment）；`purpose=download`：设置 `response-content-disposition=attachment; filename*=UTF-8''<编码后的原始文件名>`（保留中文原始文件名，防 CRLF/头注入），并设置正确 `response-content-type`
+  - [ ] 编码/签名失败返回 `OSS_SIGN_FAILED` 且脱敏；签名 URL 查询参数不写入日志；不在响应中暴露永久凭证
+- **独立交付测试 / 完成标准**：
+  - [ ] 单测：预览/下载 URL 的 Host、过期时间、响应覆盖参数（中文/特殊/重命名文件名编码）正确；无 CRLF 注入
+  - [ ] 日志捕获测试断言签名 URL 与临时/永久凭证不出现在日志；签名失败映射 `OSS_SIGN_FAILED`
+
+### 7.2 `GET /api/files/:id/signed-url` 接口
+- **依赖**：7.1、6.1
+- **功能目标**：新增短期签名地址接口，仅 OSS 文件可用，供前端直连 OSS 预览/下载。
+- **实现清单**：
+  - [ ] 登录校验（未登录 401）、文件存在校验（不存在 404）、`purpose` 仅允许 `preview|download`（非法 400）
+  - [ ] 仅 OSS 文件可用：本地文件调用返回 `STORAGE_TYPE_MISMATCH`；OSS 文件返回 `{ url, expiresAt, storageType }`，响应头 `Cache-Control: no-store`
+  - [ ] SVG 等需服务端代理预览的类型不签发直连预览 URL：对 SVG `purpose=preview` 返回明确错误并引导前端走 `/content` 代理；下载用途仍可按规则签发附件 URL
+  - [ ] 不返回永久凭证；不把签名 URL 写入日志；对象键/Bucket 不返回
+- **独立交付测试 / 完成标准**：
+  - [ ] 集成测试：OSS 文件 preview/download 返回正确结构与签名 URL；本地文件 `STORAGE_TYPE_MISMATCH`；SVG 预览拒绝直连；非法 purpose 400
+  - [ ] 401/404、`no-store`、日志脱敏与响应不含内部字段断言通过
+
+### 7.3 OSS 文件 `/content` 与 `/download` 的 302 兼容行为
+- **依赖**：7.1、2、现有 FileStreamService
+- **功能目标**：本地文件保持现有流式响应；OSS 文件通过鉴权接口 302 跳转到短期签名 URL，按既有 inline/attachment 规则设置参数。
+- **实现清单**：
+  - [ ] 本地文件 `/content`、`/download` 保持现有流式实现、Range/HEAD、CSP、nosniff、中文文件名、`private, no-store` 完全不变
+  - [ ] OSS 普通文件 `/content` 返回 302 到 `purpose=preview` 签名 URL（按既有 inline/attachment 规则设置 `response-content-type` / `response-content-disposition`）；OSS `/download` 返回 302 到带 `response-content-disposition=attachment` 的签名 URL，保留中文原始文件名
+  - [ ] OSS SVG 的 `/content` 不走 302（由 7.4 服务端代理）；`/download` 始终 302 附件
+  - [ ] 签名 URL 不写入服务端日志；响应不暴露永久凭证/对象键；OSS 文件不存在记录按 `OSS_OBJECT_NOT_FOUND`/404 语义处理（DB 记录不存在 404）
+- **独立交付测试 / 完成标准**：
+  - [ ] 集成测试：本地两类接口全部现有测试通过；OSS `/download` 302 Location 为自定义域名签名 URL 且包含 attachment 中文文件名参数；OSS `/content` 非 SVG 为 302；SVG `/content` 非 302
+  - [ ] 响应头/日志脱敏断言通过；未登录 401、不存在 404
+
+### 7.4 OSS SVG 服务端代理（安全头与 Range）
+- **依赖**：7.3、0.4
+- **功能目标**：OSS 模式 SVG 由服务端从 OSS 流式代理返回并附加与本地一致的安全响应头，支持 Range/HEAD，保留在线预览且不暴露无沙箱直链。
+- **实现清单**：
+  - [ ] 识别 OSS SVG 文件（按扩展名/分类），通过服务端 OSS 客户端流式读取对象（支持 Range 请求与 HEAD），不把整个对象读入内存；处理客户端断开销毁流
+  - [ ] 附加安全响应头：`Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'`（与本地一致）、`X-Content-Type-Options: nosniff`、`Cache-Control: private, no-store`、正确 `Content-Type: image/svg+xml`
+  - [ ] 支持 Range 206/416 与 HEAD；OSS 对象缺失/不可达返回友好错误（如 `OSS_OBJECT_NOT_FOUND`/404/410 或 502）并记录脱敏日志（fileId/storageType/requestId，不记录签名 URL）
+  - [ ] 不接受客户端传入对象键，只用数据库记录映射；不向浏览器返回 OSS 直连地址（避免无沙箱执行）
+- **独立交付测试 / 完成标准**：
+  - [ ] 集成测试（mock OSS 流）：完整/Range/HEAD/416 正确；响应头含 CSP sandbox 与 nosniff；客户端断开清理流；权限 401/404
+  - [ ] 断言响应不包含 OSS 签名直链；日志不含签名/凭证
+
+### 7.5 前端预览适配（OSS 签名 URL、SVG 代理、错误提示）
+- **依赖**：7.1–7.4、6.3
+- **功能目标**：预览页对 OSS 文件使用签名 URL 直连 OSS 预览（SVG 走服务端代理），本地模式保持不变，展示存储位置并处理过期/失败提示。
+- **实现清单**：
+  - [ ] 预览页信息区展示存储位置（本地/阿里云 OSS）及文件名、大小、上传人、上传时间、类型；下载/删除入口不变
+  - [ ] OSS 文件：PDF、栅格图片（jpg/jpeg/png/gif/webp/bmp）、视频、音频通过 `GET /api/files/:id/signed-url?purpose=preview` 获取 URL 作为资源地址（pdf.js 分段请求/视频拖动直达 OSS）；本地文件继续使用 `/content`；OSS SVG 使用 `/content` 服务端代理
+  - [ ] 签名 URL 加载失败/过期（403/错误事件）提示并允许重试/重新获取签名 URL；PDF/图片/音视频加载失败沿用兜底「无法预览，请下载查看」+ 下载按钮；对象缺失/不可达友好提示
+  - [ ] 不支持预览类型（Office/压缩包等）保持信息卡 + 下载入口；离开页面释放 pdf.js/媒体资源
+- **独立交付测试 / 完成标准**：
+  - [ ] Vitest（mock API/组件）：OSS PDF/图片/音视频使用 signed-url 地址；本地使用 `/content`；SVG 使用 `/content` 代理；错误重试与存储位置渲染正确
+  - [ ] 现有预览组件测试无回归；浏览器手工验收（可与阶段 9 真实 OSS 联调合并）
+
+### 7.6 下载交互与 OSS 下载验收联调
+- **依赖**：7.3、7.5
+- **功能目标**：列表与预览页下载对 OSS 文件通过 `/download` 302 到附件签名 URL，保留中文原始文件名并支持浏览器 Range/续传；本地下载保持原行为。
+- **实现清单**：
+  - [ ] 列表/预览下载入口继续使用同源受鉴权 `/api/files/:id/download`（不经过前端 Blob，不经过 ECS 文件流）；确认 OSS 302 后浏览器保存文件名为原始中文名（含同名重命名名称）
+  - [ ] 签名 URL 过期后再次点击下载可获取新地址；下载失败有错误提示
+  - [ ] 本地文件下载/预览 Range 行为回归确认
+- **独立交付测试 / 完成标准**：
+  - [ ] 后端集成测试覆盖 OSS download 302 的编码头与本地下载回归；前端测试/手工验收确认浏览器下载文件名/内容/大小一致
+  - [ ] 真实 OSS 下载验证记录（可与阶段 9 合并）：响应不经 ECS 文件流、支持 Range/续传、中文文件名正确
+
+---
+
+## 阶段 8：文件删除与存储清理
+
+### 8.1 OSS 文件删除与持久化待删除任务
+- **依赖**：4.6、0.2、0.4
+- **功能目标**：删除 OSS 文件时数据库立即删除并持久化待删除任务，事务提交后立即尽力删除对象，失败由清理任务重试，删除接口不因 OSS 故障回滚。
+- **实现清单**：
+  - [ ] `DELETE /api/files/:id`：事务内删除 `files` 记录并插入 `storage_deletion_tasks`（`storage_type=OSS`、`storage_key=objectKey`，唯一约束防重复入队）；本地文件保持现有逻辑不变
+  - [ ] 事务提交后立即调用 `DeleteObject`（幂等：对象不存在视为成功）；成功删除待办任务；失败保留任务记录并记录脱敏错误（`attempts`/`last_error`/`next_retry_at` 按策略）
+  - [ ] 删除接口仍立即返回 204，不因 OSS 临时不可用阻塞/回滚；删除后列表/搜索立即不可见，详情/预览/下载立即 404
+  - [ ] 只删除数据库记录对应的精确对象键，不误删其他会话/文件对象；并发重复删除行为沿用现有（仅一个 204 其余 404）
+- **独立交付测试 / 完成标准**：
+  - [ ] 集成测试：OSS 文件删除后 DB 记录/待办任务/对象删除正确；删除后详情/content/download/列表搜索立即不可见
+  - [ ] 模拟 DeleteObject 失败：接口仍 204、待办任务保留（尝试次数/错误已记录）、对象由后续重试删除；本地删除测试无回归
+
+### 8.2 待删除任务重试清理
+- **依赖**：8.1、现有清理服务
+- **功能目标**：清理任务按重试策略处理 `storage_deletion_tasks`，成功后移除记录，失败记录脱敏原因并退避，定期重试直到成功。
+- **实现清单**：
+  - [ ] 查询到期任务（`next_retry_at <= now` 或空）批量处理，限制单次数量/分页；调用 `DeleteObject`（对象不存在视为成功）
+  - [ ] 成功删除任务行；失败递增 `attempts`、更新脱敏 `last_error`（≤512 字符，不含凭证/签名）并按退避计算 `next_retry_at`；不无限高频重试、不静默丢失
+  - [ ] 唯一约束 `(storage_type, storage_key)` 防重复入队；任务日志包含计数/失败原因脱敏；服务重启后继续处理
+  - [ ] 本地文件清理继续使用现有孤儿文件逻辑，不扫描 OSS
+- **独立交付测试 / 完成标准**：
+  - [ ] 集成测试（可控时间/mock OSS）：到期任务重试成功删除行；失败递增次数/退避/错误截断脱敏；未到期任务不处理；对象已不存在也成功
+  - [ ] 重启后待办任务仍可被清理；日志不含密钥/签名
+
+### 8.3 清理任务 OSS 步骤整合与单飞/失败隔离
+- **依赖**：3.13、3.14、4.7、8.2、现有 CleanupService
+- **功能目标**：将全部 OSS 清理步骤纳入现有定时清理任务，保持单飞、失败隔离、批量限制与统计日志，本地清理步骤不受影响。
+- **实现清单**：
+  - [ ] 清理任务新增/扩展步骤：① 过期 OSS 会话 Abort 重试；② 待删除 OSS 文件任务重试 DeleteObject；③ 孤儿未完成分片任务清理（ListMultipartUploads）；④ 卡住 MERGING OSS 会话恢复；⑤ 现有本地清理步骤（过期本地会话、孤儿本地分片/临时/最终文件、过期登录会话）保持不变且只处理本地数据
+  - [ ] 单飞防重叠执行、每步失败隔离不中断其他步骤、单次批量/分页限制、优雅退出停止；输出每步统计（成功/失败数量、耗时）与脱敏日志
+  - [ ] 清理顺序保证：已结束 OSS 会话在确认 abort 成功/无需 abort 前不被删除记录；清理失败项可在下次继续重试
+- **独立交付测试 / 完成标准**：
+  - [ ] 集成测试：各 OSS 步骤被调用且独立失败不影响其他步骤；单飞有效；批量限制生效；统计日志正确
+  - [ ] 现有本地清理测试全部通过；断言本地清理不发起 OSS 对象扫描请求
+
+---
+
+## 阶段 9：安全、性能、真实联调与文档验收
+
+### 9.1 日志与可观测性复核
+- **依赖**：阶段 0–8
+- **功能目标**：确认关键路径日志字段齐全、脱敏有效、清理/恢复任务可观测。
+- **实现清单**：
+  - [ ] 核对上传创建/续传/上报/续期/完成/取消/删除/清理/恢复关键日志包含 `storageType`、`sessionId`、`fileId`、`objectKey`（随机键）、`requestId` 与结果/耗时
+  - [ ] 全量检索日志代码与测试输出：无永久 AccessKey/Secret、SecurityToken、签名 URL 查询参数、Authorization、Cookie、分片请求体、`.env` 内容
+  - [ ] 清理任务输出每步成功/失败计数与耗时；错误原因截断脱敏
+- **独立交付测试 / 完成标准**：
+  - [ ] 新增/更新日志脱敏自动化测试通过；抽查真实运行日志（本地/真实 OSS 联调）输出附件记录无敏感信息
+  - [ ] 本任务记录复核结论
+
+### 9.2 安全核查（需求第 7 章）与自动化测试补齐
+- **依赖**：阶段 0–8
+- **功能目标**：逐条核对安全要求并补齐自动化测试，确保无权限绕过与凭证泄露。
+- **实现清单**：
+  - [ ] 永久密钥零泄露：检查前端构建产物、API 响应、日志、数据库、Git 工作区均无永久密钥；设置页仅显示是否已配置
+  - [ ] STS 最小权限测试：Session Policy 精确到当前 objectKey 且仅 `oss:PutObject`；临时凭证不能上传其他 key（mock/真实策略断言）；续期仅限会话创建者且 ACTIVE 未过期
+  - [ ] 上传会话安全：所有会话接口校验登录与归属（跨用户 404/403 不泄露存在性）；对象键仅服务端生成；分片索引/大小/校验严格校验；完成不信任客户端 ETag
+  - [ ] 访问控制与签名 URL：contents/download/signed-url 未登录 401、不存在 404；签名 URL 短期可配置且 `no-store`、不写日志；下载文件名编码防 CRLF；SVG 不暴露无沙箱直链并带 CSP sandbox
+  - [ ] 数据与日志：列表/详情不暴露对象键/Bucket/路径；权限矩阵沿用需求（超管设置接口 403 对子管理员）；数据库访问参数化/ORM；依赖审计记录（如有新依赖）
+- **独立交付测试 / 完成标准**：
+  - [ ] 对应自动化测试全部通过；形成安全自查结论记录（逐项核对结果与证据）
+  - [ ] `git ls-files`/构建产物检查无 `.env`、密钥、`data/`、构建产物被跟踪或泄露
+
+### 9.3 性能与稳定性实测记录
+- **依赖**：阶段 4–8
+- **功能目标**：按需求 8.1/8.2 验证 OSS 模式流量与资源特征、混合列表性能、超时隔离与清理稳定性。
+- **实现清单**：
+  - [ ] OSS 模式下浏览器分片直传与下载大文件流量不经过 ECS（除 SVG 代理/0 字节/元数据）；测量上传大文件时 ECS 内存与带宽基本不随文件大小增长，其他接口响应正常
+  - [ ] 服务端不整文件读入内存；启动恢复/清理按页/批量；OSS 请求配置超时与有限重试，单个慢/失败请求不阻塞登录/列表等接口
+  - [ ] 混合 LOCAL/OSS 万级数据列表性能验证：分页、搜索、类型筛选、存储类型筛选及组合 P95 ≤ 500ms，`EXPLAIN` 确认索引使用
+  - [ ] 稳定性：批量清理限制、清理单步失败隔离、重启后待办/会话继续处理、并发上传/预览/下载互不阻塞
+- **独立交付测试 / 完成标准**：
+  - [ ] 产出实测记录（测试环境、数据规模、耗时、内存、接口 P95、请求流量路径证据）
+  - [ ] 结果满足需求 8.1/8.2 目标，无明显内存泄漏或阻塞
+
+### 9.4 真实 OSS 联调：CRC64-ECMA 与哈希一致性验证
+- **依赖**：5.2–5.9、4.5
+- **功能目标**：使用真实 OSS 验证 `hash-wasm` CRC64-ECMA 算法与十进制编码和 OSS `x-oss-hash-crc64ecma` 完全一致，确保完成校验可正确通过/拒绝。
+- **实现清单**：
+  - [ ] 使用本地 `.env` 真实配置与 `dev/` 前缀上传真实 OSS 对象（至少覆盖 0 字节、小文件、多分片文件，最好含较大文件），记录客户端 `fileCrc64`、OSS `x-oss-hash-crc64ecma`（Complete 响应/HeadObject）与判定结果
+  - [ ] 验证正常文件校验通过、篡改/不一致数据被 `FILE_HASH_MISMATCH` 拒绝；验证每个分片 `Content-MD5`/ETag 与 ListParts 对账一致
+  - [ ] 若发现算法/编码不一致，交付前修正实现并重新验证；如无法修正，按需求 4.5 退回「分片 MD5 + ListParts ETag/Size + HeadObject 大小」校验并在实现记录中说明
+  - [ ] 验收后清理 `dev/` 下测试对象并 abort 测试分片任务，确认无残留
+- **独立交付测试 / 完成标准**：
+  - [ ] 联调记录包含原始实测数据与结论；CRC64 一致（或已记录按需求降级方案与原因）
+  - [ ] 真实对象上传/完成校验链路通过；测试对象清理完成
+
+### 9.5 真实 OSS 端到端手工验收（`dev/` 前缀）
+- **依赖**：阶段 3–8、9.4
+- **功能目标**：在真实 OSS 上按核心流程完整验收，覆盖直传、断点续传、NoSuchUpload 恢复、预览、下载、删除与清理。
+- **实现清单**：
+  - [ ] 切换 OSS 后上传单/多分片文件：浏览器 Network 确认分片 `PUT/UploadPart` 直达 `https://oss.iwujiang.cc`，带 STS 临时凭证与 `x-oss-security-token`，分片字节不经过 ECS `/api`；任务显示耗时与平均速度
+  - [ ] 暂停/继续、刷新页面重新选择、断网恢复、服务重启后续传仅上传缺失分片；本地文件变化不误续传；NoSuchUpload（如外部中止/过期）可恢复新会话或明确提示不卡死
+  - [ ] 缺片/坏片自动补传成功；0 字节上传成功；同名自动重命名正确；重复 complete 幂等
+  - [ ] OSS 文件预览：PDF 翻页/缩放/分段加载、图片、视频拖动进度、音频播放、SVG 走服务端代理且带 CSP sandbox、Office/压缩包信息卡+下载；签名 URL 过期后重试可恢复；对象缺失友好提示
+  - [ ] OSS 文件下载：内容/大小/中文文件名正确，浏览器 Range/续传可用，302 签名地址不经过 ECS 文件流
+  - [ ] 删除 OSS 文件：列表/搜索立即消失、详情/预览/下载立即 404、OSS 控制台对象被删除；模拟 OSS 临时失败时删除接口仍成功且清理任务重试删除；取消/过期会话 Abort 生效，孤儿分片清理生效
+  - [ ] 验收后清理所有 `dev/` 测试对象/会话；记录验收步骤与结果
+- **独立交付测试 / 完成标准**：
+  - [ ] 上述手工验收项全部通过并记录证据；无 `dev/` 残留对象
+  - [ ] 现有本地模式回归路径同步复测通过
+
+### 9.6 浏览器兼容与本地开发直传验收
+- **依赖**：5.x、7.x
+- **功能目标**：验证 Chrome/Edge/Safari/Firefox 近期版本核心链路，以及本地 `localhost:5173` 直传 OSS 与生产同源构建。
+- **实现清单**：
+  - [ ] Chrome/Edge/Safari/Firefox 最近版本完成核心链路：选择文件、分片直传、暂停/继续、预览 Range（PDF/视频）、下载中文文件名
+  - [ ] 本地开发 `npm run dev`（`http://localhost:5173` / `http://127.0.0.1:5173`）配置真实本地 `.env` 与 `dev/` 前缀直传 OSS 通过；CORS 允许实际 Origin（若 Vite 端口变化按 `docs/OSS-PREPARATION.md` 6.3 手动补充并记录）
+  - [ ] 生产构建 `npm run build && npm run start` 同源访问下核心链路通过；前端上传实现使用自定义域名而非 Bucket 默认域名
+- **独立交付测试 / 完成标准**：
+  - [ ] 四类浏览器与本地/生产构建验收结果记录；无浏览器控制台 CORS/签名错误
+  - [ ] 本地开发 http 页面与 HTTPS 自定义域名直传无混合内容/证书问题
+
+### 9.7 文档更新：`.env.example` 与 `README.md`
+- **依赖**：功能实现完成后
+- **功能目标**：同步环境变量示例与项目使用文档，说明双存储配置、本地直传与运维注意事项。
+- **实现清单**：
+  - [ ] `.env.example` 更新全部 OSS 变量占位符与注释（`OSS_USE_INTERNAL_ENDPOINT`、`OSS_STS_DURATION_SECONDS`、`OSS_SIGNED_URL_TTL_SECONDS` 等；真实密钥保持空白占位，不提交 `.env`）
+  - [ ] `README.md` 更新：双存储功能概览、系统存储设置与切换说明、OSS 配置说明（本地 `dev/` / 生产 `arkiv/`、内网/外网 Endpoint、自定义域名）、本地开发直传 OSS 说明、数据模型/目录/测试说明与常见问题
+  - [ ] 文档中不出现任何真实 AccessKey/Secret/SecurityToken/签名 URL
+- **独立交付测试 / 完成标准**：
+  - [ ] 按 README 说明可完成本地配置与运行说明校验；`.env.example` 无真实密钥；文档命令与 `package.json` 实际脚本一致
+  - [ ] 文档审阅记录
+
+### 9.8 文档更新：`docs/DEPLOYMENT.md`、`AGENTS.md` 与 TODO
+- **依赖**：9.7、功能实现完成后
+- **功能目标**：同步生产部署文档与 Agent 协作说明，使生产 OSS 配置与仓库状态准确，不执行任何服务器/控制台操作。
+- **实现清单**：
+  - [ ] `docs/DEPLOYMENT.md` 更新：生产 `/opt/arkiv/.env` 的 OSS 变量、`OSS_UPLOAD_PREFIX=arkiv/`、`OSS_USE_INTERNAL_ENDPOINT=true` 及内网 Endpoint、`.env` 权限与更新流程、证书到期提醒（`oss.iwujiang.cc` 2027-03-22 前按 `docs/OSS-PREPARATION.md` 5.5 续期）、Bucket 生命周期规则确认与上线前检查；说明 Nginx 不需为 OSS 文件流量增加代理/缓冲，CDN 保持不配置
+  - [ ] `AGENTS.md` 更新当前仓库状态（阶段 0–10 完成后由「待开发」改为实际状态）、模块目录说明与约束（OSS 双存储、测试方式、真实联调注意事项）
+  - [ ] 按实现进度勾选并补充本 `TODO.md`；`docs/OSS-PREPARATION.md` 保持作为 OSS 控制台操作依据
+- **独立交付测试 / 完成标准**：
+  - [ ] 文档内容与实现/配置一致，无真实密钥；生产配置项与需求第 11 章确认结论一致
+  - [ ] 审阅确认未执行任何服务器/OSS 控制台修改
+
+### 9.9 全量回归与需求第 9 章验收对照
+- **依赖**：阶段 0–8、9.1–9.8
+- **功能目标**：运行全部质量检查与自动化测试，按需求第 9 章 14 项验收标准逐项核对并记录证据。
+- **实现清单**：
+  - [ ] 全量执行 `npm run lint`、`npm run format:check`、`npm run typecheck`、`npm run test`、`npm run build` 全部通过
+  - [ ] 迁移回归：`npm run db:migrate` 在空库与现有库成功；已有本地文件 `storageType=LOCAL`，本地列表/搜索/预览/下载/删除与验收前一致
+  - [ ] 逐项核对验收 1–14（迁移与回归、设置与权限、本地模式回归、OSS 直传、分片与断点续传、完成与一致性、凭证与长上传、预览、下载、混合文件库、删除与清理、配置与健康检查、兼容性与性能、文档）并记录对应测试/手工证据
+  - [ ] 发现缺陷全部修复并复测；确认无 TODO 占位实现与调试日志；错误信息中文清晰
+- **独立交付测试 / 完成标准**：
+  - [ ] 自动化与手工证据完整，14 项全部勾选通过并记录验收结论
+  - [ ] 仓库工作区无 `.env`、真实密钥、`data/`、构建产物等敏感/忽略项
+
+### 9.10 收尾检查与交付说明
+- **依赖**：9.9
+- **功能目标**：完成交付前收尾与交接说明，便于用户验收与后续运维。
+- **实现清单**：
+  - [ ] 核对 `.gitignore` 仍覆盖 `.env`、`data/`、`dist/`、日志、测试临时数据；`git status` 仅包含应提交的源码/文档/测试变更
+  - [ ] 更新 `TODO.md` 全部任务勾选与交付记录；整理关键实现决策/遗留事项（如有 CRC64 降级方案、外部手动前置项）
+  - [ ] 提交信息按模块简短精要（具体提交时机与操作遵循用户指示）；不提交任何敏感文件
+- **独立交付测试 / 完成标准**：
+  - [ ] 交付清单完整，用户可按文档与 TODO 逐项复验
+  - [ ] 无未记录的阻塞项或敏感信息残留
+
+---
+
+## 阶段 10：上线准备（仅清单与文档，不执行实际部署）
+
+> 本阶段不执行任何服务器、DNS、Nginx、systemd、数据库生产变更或 OSS 控制台操作；实际部署必须等待用户明确授权并遵循 `docs/DEPLOYMENT.md` 与 `docs/OSS-PREPARATION.md`。
+
+### 10.1 生产配置与运维前置核对清单
+- **依赖**：阶段 9
+- **功能目标**：将生产 OSS 配置、上线前运维前置项与检查方法文档化，便于上线前逐项核对。
+- **实现清单**：
+  - [ ] 文档列出生产 `.env` OSS 配置：`OSS_UPLOAD_PREFIX=arkiv/`、`OSS_USE_INTERNAL_ENDPOINT=true`、`OSS_INTERNAL_ENDPOINT`、`OSS_CUSTOM_DOMAIN=https://oss.iwujiang.cc`、`OSS_STS_DURATION_SECONDS=3600`、`OSS_SIGNED_URL_TTL_SECONDS=3600` 等（真实密钥仅存服务器 `.env`）
+  - [ ] 核对项包含需求已确认的运维前置：Bucket 生命周期规则「7 天清理未完成分片碎片、不删除正常文件」已保存；曾暴露的 AccessKey 已按 `docs/OSS-PREPARATION.md` 8.5 轮换且含明文密钥 CSV 已删除；预算/证书到期提醒已设置（`oss.iwujiang.cc` 证书 2027-03-22 到期前续期）
+  - [ ] 明确 Nginx 无需为 OSS 文件流量增加代理/缓冲，CDN 保持不配置；说明上线后 `/api/health` 与设置页如何体现存储状态
+- **独立交付测试 / 完成标准**：
+  - [ ] 清单完整覆盖需求 4.10.3/第 10/11 章确认事项；无任何实际环境修改
+  - [ ] 用户可按清单在授权后执行上线前核对
+
+### 10.2 上线后验证与回滚/证书提醒清单
+- **依赖**：10.1、9.5
+- **功能目标**：准备上线后验证步骤与回滚路径，确保生产可安全验收与回退。
+- **实现清单**：
+  - [ ] 列出上线后验证步骤：登录、设置页测试连接、切换 OSS/LOCAL、真实文件上传/续传/预览/下载/删除、健康检查、日志脱敏抽查、清理任务统计
+  - [ ] 列出回滚方式：设置页切回本地（随时可回退）、应用版本回滚与 `.env` 恢复注意、保留 `arkiv/` 下对象与待删除/待 abort 清理项处理说明
+  - [ ] 记录证书续期后续操作与生命周期规则复核提醒
+- **独立交付测试 / 完成标准**：
+  - [ ] 清单与 `docs/DEPLOYMENT.md`、`docs/OSS-PREPARATION.md` 一致，可操作且不要求未授权操作
+  - [ ] 交付时向用户说明需其授权后执行的生产步骤
+
+---
+
+## 附录 A：接口总表（变更与新增）
 
 | 模块 | 方法 | 路径 | 权限 | 说明 |
 | --- | --- | --- | --- | --- |
-| 基础 | GET | `/api/health` | 公开 | 健康检查（DB + 存储） |
-| 基础 | GET | `/api/config/public` | 公开 | 前端运行时配置 |
-| 初始化 | GET | `/api/setup/status` | 公开 | 是否已初始化 |
-| 初始化 | POST | `/api/setup/init` | 公开（仅首次） | 创建超级管理员（可自动登录） |
-| 认证 | POST | `/api/auth/login` | 公开 | 登录 |
-| 认证 | POST | `/api/auth/logout` | 登录 | 退出 |
-| 认证 | GET | `/api/auth/me` | 登录 | 当前用户 |
-| 认证 | PUT | `/api/auth/password` | 登录 | 修改本人密码 |
-| 账号 | GET | `/api/admins` | 超级管理员 | 子管理员列表 |
-| 账号 | POST | `/api/admins` | 超级管理员 | 创建子管理员 |
-| 账号 | PATCH | `/api/admins/:id/status` | 超级管理员 | 启用/停用 |
-| 账号 | POST | `/api/admins/:id/reset-password` | 超级管理员 | 重置密码 |
-| 账号 | DELETE | `/api/admins/:id` | 超级管理员 | 删除子管理员 |
-| 上传 | POST | `/api/uploads/init` | 登录 | 创建/恢复上传会话 |
-| 上传 | GET | `/api/uploads/:sessionId` | 登录（会话所有者） | 查询会话与缺失分片 |
-| 上传 | PUT | `/api/uploads/:sessionId/chunks/:index` | 登录（会话所有者） | 上传分片（幂等） |
-| 上传 | POST | `/api/uploads/:sessionId/complete` | 登录（会话所有者） | 合并完成 |
-| 上传 | DELETE | `/api/uploads/:sessionId` | 登录（会话所有者） | 取消上传 |
-| 文件 | GET | `/api/files` | 登录 | 列表（游标分页/搜索/筛选） |
-| 文件 | GET | `/api/files/:id` | 登录 | 文件详情 |
-| 文件 | GET | `/api/files/:id/content` | 登录 | 内联流式内容（Range） |
-| 文件 | GET | `/api/files/:id/download` | 登录 | 附件流式下载（Range） |
-| 文件 | DELETE | `/api/files/:id` | 登录 | 删除文件 |
+| 存储设置 | GET | `/api/settings/storage` | 超级管理员 | 当前模式、OSS 非敏感就绪信息、更新时间；不返回密钥 |
+| 存储设置 | PUT | `/api/settings/storage` | 超级管理员 | 请求 `{ mode: 'LOCAL' \| 'OSS' }`；切 OSS 校验配置与连通性，失败保持原设置 |
+| 存储设置 | POST | `/api/settings/storage/test` | 超级管理员 | STS AssumeRole + Bucket 读写删探针；无残留对象 |
+| 存储目标 | GET | `/api/storage/target` | 任意已登录管理员 | 只读返回 `{ mode: 'LOCAL' \| 'OSS' }` |
+| 上传 | POST | `/api/uploads/init` | 登录 | 新增 `fileCrc64`；响应新增 `storageType` 与 OSS 直传参数；OSS 必填 CRC64 |
+| 上传 | GET | `/api/uploads/:sessionId` | 登录（会话所有者） | 响应新增 `storageType`；OSS 通过 ListParts 对账返回真实缺失分片 |
+| 上传 | PUT | `/api/uploads/:sessionId/chunks/:index` | 登录（会话所有者） | 仅本地会话；OSS 会话返回 `STORAGE_TYPE_MISMATCH` |
+| 上传 | PUT | `/api/uploads/:sessionId/parts/:index` | 登录（会话所有者） | 新增；仅 OSS 会话上报 `{ size, checksum, etag }`，幂等 |
+| 上传 | POST | `/api/uploads/:sessionId/credentials` | 登录（会话所有者） | 新增；仅 OSS ACTIVE 未过期会话续发 STS 凭证，不延长会话 |
+| 上传 | POST | `/api/uploads/:sessionId/complete` | 登录（会话所有者） | 本地保持；OSS 校验/合并/落库；缺片坏片返回缺失列表 |
+| 上传 | DELETE | `/api/uploads/:sessionId` | 登录（会话所有者） | 本地保持；OSS 取消并 AbortMultipartUpload，失败由清理重试 |
+| 文件 | GET | `/api/files`、`/api/files/:id` | 登录 | `FileItem` 新增 `storageType`；列表支持 `storageType=LOCAL\|OSS` 筛选 |
+| 文件 | GET | `/api/files/:id/content` | 登录 | 本地保持流式；OSS 非 SVG 返回 302 到签名 URL；SVG 服务端代理（含安全头/Range） |
+| 文件 | GET | `/api/files/:id/download` | 登录 | 本地保持流式；OSS 返回 302 到 attachment 签名 URL，保留中文原名 |
+| 文件 | GET | `/api/files/:id/signed-url` | 登录 | 新增；仅 OSS；`?purpose=preview\|download` 返回 `{ url, expiresAt, storageType }`，`no-store` |
+| 文件 | DELETE | `/api/files/:id` | 登录 | OSS 删除记录并持久化待删除任务、异步清理对象；本地保持现状 |
+| 基础 | GET | `/api/health` | 公开 | 增加非敏感 `storage: { mode, ready }`；不调用远端 OSS |
 
-## 附录 B：关键边界与易错点备忘
+> 既有认证、初始化、子管理员管理接口保持不变；所有业务接口继续服务端鉴权与统一错误体 `{ code, message, details? }`。
 
-- **分片索引与大小**：最后一片大小单独计算；0 字节文件 `totalChunks = 0`；恰好整倍数时最后一片等于 `chunkSize`。
-- **幂等与并发**：分片唯一约束 `(session_id, chunk_index)`；同片并发/重传要稳定；`complete` 用条件更新防重复合并；同名文件用唯一约束 + 冲突重试去重。
-- **流式处理**：上传写盘、合并读取/写入、下载、预览、Range 响应都必须用流 + 背压；任何环节不得 `readFile` 整文件；客户端 abort 要销毁流与清理临时文件。
-- **Range 细节**：200/206/416 状态码、`Content-Range`、`Accept-Ranges`、`Content-Length`、`HEAD` 都要正确；单区间解析，非法回 416。
-- **中文文件名下载**：`Content-Disposition` 使用 `filename*=UTF-8''...` 编码；防止头注入。
-- **XSS**：`/content` 可能被直接打开（如上传的 HTML/SVG），必须加 `CSP sandbox` + `nosniff`，仅预览类型内联，或对不可预览类型强制附件/octet-stream。
-- **续传一致性**：init/GET 返回实际存在的分片（校验文件存在与大小）；合并时校验每片 MD5 与整文件 SHA-256；坏片删除记录并返回缺失列表由客户端补传；本地文件变化（指纹变化）绝不误续传。
-- **失败恢复**：合并失败保留分片与会话；数据库事务失败不得留半成品文件记录；进程崩溃残留的分片目录/tmp 由定时清理兜底；`MERGING` 卡死会话可恢复。
-- **时间与时区**：DB 存 UTC，接口 ISO 8601，前端本地化；清理任务按同一时区比较。
-- **BigInt/ID**：Prisma 的 BIGINT 需统一序列化，避免 JSON 序列化报错或精度丢失。
-- **Cookie 与媒体/PDF**：`<video>`/`<audio>`/pdf.js/下载都依赖同源 Cookie，确认 Vite 代理与生产同源部署下 Cookie 自动携带。
-- **刷新后的续传**：前端内存任务会丢失，靠重新选择同一文件重新计算指纹 + `init` 恢复；Worker 哈希需支持大文件分段读取与进度。
-- **MySQL 排序规则**：用户名/文件名在默认 `utf8mb4_0900_ai_ci` 下不区分大小写，唯一约束与去重逻辑按此保持一致。
+## 附录 B：OSS 环境变量清单（实现对照）
+
+| 变量 | 必填性 | 默认值/示例 | 说明 |
+| --- | --- | --- | --- |
+| `OSS_REGION` | OSS 模式必填 | `oss-cn-shenzhen` | OSS 区域 |
+| `OSS_BUCKET` | OSS 模式必填 | `arkiv-files-prod-7k2m` | 目标 Bucket |
+| `OSS_ENDPOINT` | OSS 模式必填 | `https://oss-cn-shenzhen.aliyuncs.com` | 服务端公网 Endpoint |
+| `OSS_INTERNAL_ENDPOINT` | 可选 | `https://oss-cn-shenzhen-internal.aliyuncs.com` | 同地域 ECS 内网 Endpoint |
+| `OSS_USE_INTERNAL_ENDPOINT` | 可选（新增） | 默认 `false`；生产 `true` | 服务端调用是否使用内网 Endpoint |
+| `OSS_CUSTOM_DOMAIN` | OSS 模式必填 | `https://oss.iwujiang.cc` | 浏览器直传、签名 URL、预览/下载使用；必须 HTTPS 无结尾 `/` |
+| `OSS_ACCESS_KEY_ID` | OSS 模式必填 | 真实值仅在 `.env` | RAM 用户 `arkiv-oss-app` AccessKey ID |
+| `OSS_ACCESS_KEY_SECRET` | OSS 模式必填 | 真实值仅在 `.env` | 对应 Secret（最高敏感级） |
+| `OSS_ROLE_ARN` | OSS 模式必填 | `acs:ram::<账号ID>:role/arkiv-oss-upload-role` | 浏览器直传 RAM 角色 ARN |
+| `OSS_UPLOAD_PREFIX` | 可选 | 本地开发 `dev/`；生产 `arkiv/` | 对象键前缀，规范化后使用 |
+| `OSS_STS_DURATION_SECONDS` | 可选（新增） | `3600` | STS 凭证有效期（900–3600） |
+| `OSS_SIGNED_URL_TTL_SECONDS` | 可选（新增） | `3600` | 签名 URL 有效期（60–86400） |
+
+## 附录 C：数据模型变更汇总
+
+- `files`：`storage_type`（默认 `LOCAL`）、索引 `(storage_type, uploaded_at, id)`；`storage_key` 保持唯一（本地路径或 OSS 对象键）。
+- `upload_sessions`：`storage_type`、`oss_upload_id`、`oss_object_key`、`oss_bucket`、`file_crc64`；续传查找不限定存储类型；OSS 会话对象键/uploadId 创建时固化。
+- `upload_chunks`：`etag`（OSS 分片 ETag 规范化值）；`(session_id, chunk_index)` 唯一约束保持。
+- `system_settings`：键值设置（`storage.mode`），记录 `updated_by`/`updated_at`，不存密钥。
+- `storage_deletion_tasks`：`storage_type`、`storage_key`、`attempts`、`last_error`、`next_retry_at`、时间字段；唯一约束 `(storage_type, storage_key)`。
+
+## 附录 D：新增错误码对照
+
+| 错误码 | HTTP 状态码 | 场景 |
+| --- | --- | --- |
+| `STORAGE_NOT_CONFIGURED` | 503 | 当前模式为 OSS 但必填配置缺失/非法；切换 OSS 配置类错误 |
+| `STORAGE_TYPE_MISMATCH` | 409 / 400（实现固定） | 接口与会话/文件存储类型不匹配 |
+| `OSS_STS_FAILED` | 502 / 503 | STS AssumeRole 失败（脱敏） |
+| `OSS_UPLOAD_FAILED` | 502 / 503 | 服务端访问 OSS 失败（ListParts/HeadObject/Initiate 等） |
+| `OSS_COMPLETE_FAILED` | 502 / 503 | CompleteMultipartUpload 可重试失败 |
+| `OSS_OBJECT_NOT_FOUND` | 404 / 410 | 文件记录存在但 OSS 对象不存在/上传任务失效 |
+| `OSS_SIGN_FAILED` | 500 / 502 | 生成签名 URL 失败 |
+| `OSS_PART_LIMIT_EXCEEDED` | 400 | OSS 分片参数超限（>10000 片或非末尾分片 <100KB） |
+| `OSS_PART_INVALID` | 400 / 409 | 上报分片索引/大小/ETag/校验值非法 |
+| `OSS_DELETE_FAILED` | 内部记录/日志 | 删除任务重试失败（不直接暴露给删除接口调用方） |
+
+> HTTP 状态在需求 6.4 允许范围内统一固定并在实现测试中断言；其余复用现有错误码。
+
+## 附录 E：关键边界与易错点备忘
+
+- **存储类型快照**：文件与会话创建后 `storageType` 固定不变；切模式只影响之后新建会话；续传优先匹配原会话，不因模式变化切换后端；不静默降级本地。
+- **对象键安全**：对象键完全由服务端生成（前缀 + `files/<sessionId>/<uuid><清洗扩展名>`）；禁止用户文件名/路径拼接；前缀拒绝 `..`/控制字符/空字符。
+- **STS 最小权限**：`AssumeRole` 必须传 Session Policy，资源精确到单个 `objectKey`、Action 仅 `oss:PutObject`；会话名按 sessionId 唯一；凭证不落库、不写日志、不返回前端永久密钥；续期不延长会话过期时间。
+- **分片映射**：`partNumber = chunkIndex + 1`；接口/前端/错误 `missingChunks` 仍用 0 起始索引；`ListParts` 分页（单页最多 1000、最多 10000 片）；ETag 去引号转小写后比较；checksum 为分片 MD5 hex；OSS 请求 `Content-MD5` 为 Base64。
+- **对账与失败恢复**：OSS 为字节事实来源、MySQL 为元数据事实来源；网络异常不得误判分片缺失或误删记录；`NoSuchUpload` 在 init 自动重建新会话、在 get/complete 明确报错可重新 init；`MERGING` 卡住恢复需幂等且与正常完成互斥。
+- **CRC64-ECMA**：Web Worker 用 `hash-wasm` `createCRC64` 计算并转十进制无符号 64 位字符串（用 `BigInt`），与服务端 OSS 返回的 `x-oss-hash-crc64ecma` 比较；真实 OSS 联调必须验证算法/编码一致；不采用服务端回读整文件计算 SHA-256。
+- **签名 URL 与代理**：签名 URL 必须使用 `https://oss.iwujiang.cc` 自定义域名；`no-store` 且不写日志；下载中文名通过 `response-content-disposition` RFC 5987 编码防头注入；SVG 由服务端流式代理并附加 CSP sandbox/nosniff、支持 Range，不暴露无沙箱直链；对象键/Bucket/路径不出现在文件列表/详情。
+- **删除最终一致**：OSS 文件删除 DB 立即生效（访问立即 404），待删除任务持久化并重试 `DeleteObject`；删除接口不因 OSS 失败回滚；只删记录对应的精确对象键；本地清理逻辑保持不变且不扫描 OSS。
+- **清理任务**：单飞、步骤失败隔离、批量/分页限制、输出脱敏统计；定期清理需保留待 abort/待删除信息直至成功；不依赖 `ListObjects`；使用 `ListMultipartUploads` 前缀扫描清理孤儿分片。
+- **本地回归**：本地上传、续传、合并、预览/下载 Range/HEAD、中文文件名、删除、清理、账号与健康检查行为不得退化；旧前端本地 init 请求不传 `fileCrc64` 仍兼容。
+- **测试与密钥**：自动化测试使用 mock/stub OSS/STS；真实 OSS 联调仅用本地 `.env` + `dev/` 前缀并清理测试对象；任何真实密钥、`.env`、`data/`、构建产物不得提交或写入文档/日志。
+
+## 附录 F：需求第 9 章验收标准 → 任务对照
+
+| 验收项 | 主要覆盖任务 |
+| --- | --- |
+| 1 迁移与回归 | 0.2、6.1、3.3、9.9 |
+| 2 设置与权限 | 1.1–1.7、2.1–2.6 |
+| 3 本地模式回归 | 3.2、3.10、4.1、7.3、8.1、各阶段门禁、9.9 |
+| 4 OSS 直传 | 3.5–3.7、5.4–5.10、9.5、9.6 |
+| 5 OSS 分片与断点续传 | 3.4、3.7–3.14、5.6–5.8、9.5 |
+| 6 完成与一致性 | 4.1–4.8、5.9、9.4 |
+| 7 凭证与长上传 | 1.3、3.6、3.11、5.7、9.2 |
+| 8 预览 | 7.1–7.5、9.5 |
+| 9 下载 | 7.3、7.6、9.5 |
+| 10 混合文件库 | 6.1–6.3、7.5 |
+| 11 删除与清理 | 3.12–3.14、8.1–8.3、9.5 |
+| 12 配置与健康检查 | 0.1、1.2、1.7、9.1、9.7、9.8 |
+| 13 兼容性与性能 | 9.3、9.6 |
+| 14 文档 | 9.7、9.8、9.10 |
