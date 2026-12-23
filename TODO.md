@@ -423,13 +423,14 @@
 - **依赖**：3.5、3.4、0.4
 - **功能目标**：`DELETE /api/uploads/:sessionId` 支持 OSS 会话取消并清理已上传分片，失败由清理任务兜底且不阻塞取消返回。
 - **实现清单**：
-  - [ ] 沿用现有取消状态规则：`ACTIVE` 标记 `CANCELED` 并删除分片记录，调用 `AbortMultipartUpload`；`MERGING` 拒绝（409）；`COMPLETED` 拒绝；已取消/过期/失败幂等清理
-  - [ ] Abort 失败（网络/临时错误）时不能阻塞接口返回：保留可重试信息（如保留会话 `oss_upload_id`/`oss_object_key` 供清理任务重试，成功 abort 后再清空/标记完成）；记录脱敏日志
-  - [ ] 取消后该文件重新上传将创建新会话（新对象键/新 uploadId）；非本人/不存在 404
-  - [ ] 本地取消逻辑与现有测试保持不变
+  - [x] 沿用现有取消状态规则：`ACTIVE` 标记 `CANCELED` 并删除分片记录，调用 `AbortMultipartUpload`；`MERGING` 拒绝（409）；`COMPLETED` 拒绝；已取消/过期/失败幂等清理
+  - [x] Abort 失败（网络/临时错误）时不能阻塞接口返回：保留可重试信息（如保留会话 `oss_upload_id`/`oss_object_key` 供清理任务重试，成功 abort 后再清空/标记完成）；记录脱敏日志
+  - [x] 取消后该文件重新上传将创建新会话（新对象键/新 uploadId）；非本人/不存在 404
+  - [x] 本地取消逻辑与现有测试保持不变
 - **独立交付测试 / 完成标准**：
-  - [ ] 集成测试：取消调用 mock Abort、分片记录清理、状态 CANCELED、后续再上传创建新 key/uploadId；重复取消幂等
-  - [ ] 模拟 Abort 失败：接口仍成功返回、会话保留待清理信息、随后清理任务可重试成功；MERGING/COMPLETED/非本人/401 测试通过
+  - [x] 集成测试：取消调用 mock Abort、分片记录清理、状态 CANCELED、后续再上传创建新 key/uploadId；重复取消幂等
+  - [x] 模拟 Abort 失败：接口仍成功返回、会话保留待清理信息、随后清理任务可重试成功；MERGING/COMPLETED/非本人/401 测试通过
+- **交付记录（2026-12-24）**：扩展 `uploads.service.ts` 并新增 `uploads-oss-cancel.spec.ts`；ACTIVE 条件更新 CANCELED、删分片后立即 204，Abort 通过 `scheduleAbortEndedOssSession` fire-and-forget 触发并去重，失败/崩溃保留 uploadId/objectKey 供 `retryAbortEndedOssSession` 及 3.13 清理重试，成功清空两字段；缺字段返回 `missing_upload_id`/`missing_object_key`，0 字节安全跳过；MERGING/COMPLETED 409、结束态取消幂等、重新上传新 key/uploadId、404/401、本地回归均通过。验收修复了同步等待 Abort 最长约 91s 阻塞接口的问题。专项 11 用例（连续 3 次稳定）、server 77 套件 627 用例、lint、typecheck、format:check 通过。交接见 `docs/handoffs/3.12-oss-cancel-session.md`。
 
 ### 3.13 过期 OSS 会话清理与 Abort 重试
 - **依赖**：3.12、0.4、现有清理服务

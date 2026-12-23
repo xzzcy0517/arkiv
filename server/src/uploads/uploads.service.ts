@@ -35,6 +35,7 @@ import { FileItem, toFileItem } from '../files/file.types';
 import { PrismaService } from '../prisma/prisma.service';
 import { OssStsCredentialsService } from '../settings/oss-sts-credentials.service';
 import { SystemSettingsService } from '../settings/system-settings.service';
+import { getOssClientErrorInfo, isOssNoSuchUploadError } from '../storage/oss/oss-client.errors';
 import { InjectOssClient, type OssClient } from '../storage/oss/oss-client.types';
 import {
   generateOssObjectKey,
@@ -127,6 +128,17 @@ export interface OssPartReportResult {
   etag: string;
 }
 
+/**
+ * 已结束 OSS 会话中止重试结果：
+ * - aborted：本次 AbortMultipartUpload 成功（含 NoSuchUpload），已清空 uploadId/对象键；
+ * - skipped：非 OSS/非结束状态/0 字节/已成功清空（uploadId 与对象键均为空），无需调用 OSS；
+ * - failed：Abort 失败或清理待中止标记失败，保留 uploadId/对象键供后续重试；
+ * - missing_upload_id：非 0 字节结束态会话缺少 uploadId（但仍有对象键），无法调用 Abort，需统计关注；
+ * - missing_object_key：有 uploadId 但缺少对象键，无法调用 Abort，需统计关注。
+ */
+export type OssAbortRetryResult =
+  'aborted' | 'skipped' | 'failed' | 'missing_upload_id' | 'missing_object_key';
+
 export interface UploadSessionQueryResult {
   sessionId: string;
   storageType: StorageType;
@@ -149,6 +161,12 @@ const MAX_NAME_ATTEMPTS = 1000;
 /** 与 upload_sessions.oss_upload_id VARCHAR(255) 对齐。 */
 const OSS_UPLOAD_ID_MAX_LENGTH = 255;
 const CHUNK_INDEX_PATTERN = /^\d{1,15}$/;
+/** 允许执行/重试 AbortMultipartUpload 的已结束会话状态（ACTIVE 需先由取消接口标记 CANCELED）。 */
+const ENDED_OSS_ABORT_STATUSES = new Set<UploadSessionStatus>([
+  UploadSessionStatus.CANCELED,
+  UploadSessionStatus.EXPIRED,
+  UploadSessionStatus.FAILED,
+]);
 
 /**
  * 解析本地分片路径中的序号格式；非法格式返回 null。
@@ -227,6 +245,8 @@ export class UploadsService implements OnApplicationBootstrap {
   private readonly chunkLocks = new KeyedMutex();
   private readonly initLocks = new KeyedMutex();
   private readonly activeMerges = new Set<string>();
+  /** 同一会话正在进行中的后台 Abort 重试，避免重复取消/并发触发重复调用 OSS。 */
+  private readonly abortRetriesInFlight = new Set<string>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -2031,11 +2051,13 @@ export class UploadsService implements OnApplicationBootstrap {
 
   /**
    * 取消上传会话：
-   * - ACTIVE：条件更新为 CANCELED 并删除分片记录，提交后尽力清理磁盘分片与临时合并文件
-   * - CANCELED：幂等成功
+   * - ACTIVE：事务内条件更新为 CANCELED、删除分片记录并保留 oss_upload_id/oss_object_key，
+   *   提交后尽力清理磁盘分片与临时合并文件；OSS 会话随后异步触发 AbortMultipartUpload
+   *   （不等待 OSS 网络，失败/进程崩溃保留信息由重复取消或 3.13 清理任务重试）
+   * - CANCELED：幂等成功；若仍有待中止的 OSS 信息则异步重试
    * - MERGING：409 正在合并
    * - COMPLETED：409 拒绝（需走文件删除接口）
-   * - EXPIRED/FAILED：幂等返回成功
+   * - EXPIRED/FAILED：幂等返回成功并清理残留分片；OSS 会话同样异步重试中止残留任务
    */
   async cancel(userId: bigint, sessionId: string): Promise<void> {
     const startedAt = Date.now();
@@ -2045,9 +2067,14 @@ export class UploadsService implements OnApplicationBootstrap {
       sessionId,
       ...(session.ossObjectKey ? { objectKey: session.ossObjectKey } : {}),
     };
-    const logCanceled = (outcome: string): void => {
+    const logCanceled = (outcome: string, ossAbortScheduled = false): void => {
       this.logger.info(
-        { ...baseLogFields, outcome, durationMs: Date.now() - startedAt },
+        {
+          ...baseLogFields,
+          outcome,
+          ...(ossAbortScheduled ? { ossAbortScheduled: true } : {}),
+          durationMs: Date.now() - startedAt,
+        },
         '上传会话取消完成',
       );
     };
@@ -2069,9 +2096,52 @@ export class UploadsService implements OnApplicationBootstrap {
       await this.storage.deleteTempMergeFiles(sessionId).catch(() => 0);
     };
 
+    // 非阻塞触发 OSS 中止重试：失败不阻塞也不影响取消接口返回，待清理信息保留给后续重试。
+    const scheduleAbortIfNeeded = (): boolean => {
+      if (session.storageType !== StorageType.OSS) {
+        return false;
+      }
+      // 0 字节会话本就无分片上传任务。
+      if (session.totalChunks === 0 && !session.ossUploadId) {
+        return false;
+      }
+      // 成功中止/清空后 uploadId 与对象键同时为空，表示无需再处理。
+      if (!session.ossUploadId && !session.ossObjectKey) {
+        return false;
+      }
+      if (!session.ossUploadId) {
+        this.logger.warn(
+          {
+            ...baseLogFields,
+            status: session.status,
+            operation: 'abortEndedOssUpload',
+            outcome: 'failure',
+            reason: 'missing_upload_id',
+          },
+          'OSS 上传会话缺少 uploadId，无法调用 AbortMultipartUpload',
+        );
+        return false;
+      }
+      if (!session.ossObjectKey) {
+        this.logger.warn(
+          {
+            ...baseLogFields,
+            status: session.status,
+            operation: 'abortEndedOssUpload',
+            outcome: 'failure',
+            reason: 'missing_object_key',
+          },
+          'OSS 上传会话缺少对象键，无法调用 AbortMultipartUpload',
+        );
+        return false;
+      }
+      this.scheduleAbortEndedOssSession(sessionId);
+      return true;
+    };
+
     if (session.status === UploadSessionStatus.CANCELED) {
       await cleanupDisk();
-      logCanceled('idempotent');
+      logCanceled('idempotent', scheduleAbortIfNeeded());
       return;
     }
     if (session.status === UploadSessionStatus.MERGING) {
@@ -2085,7 +2155,7 @@ export class UploadsService implements OnApplicationBootstrap {
       session.status === UploadSessionStatus.FAILED
     ) {
       await cleanupDisk();
-      logCanceled('idempotent');
+      logCanceled('idempotent', scheduleAbortIfNeeded());
       return;
     }
 
@@ -2115,7 +2185,7 @@ export class UploadsService implements OnApplicationBootstrap {
       }
       if (outcome.current.status === UploadSessionStatus.CANCELED) {
         await cleanupDisk();
-        logCanceled('idempotent');
+        logCanceled('idempotent', scheduleAbortIfNeeded());
         return;
       }
       if (outcome.current.status === UploadSessionStatus.MERGING) {
@@ -2125,12 +2195,168 @@ export class UploadsService implements OnApplicationBootstrap {
         throw new AppException(ErrorCode.CONFLICT, '上传已完成，如需删除请使用文件删除功能', 409);
       }
       await cleanupDisk();
-      logCanceled('idempotent');
+      logCanceled('idempotent', scheduleAbortIfNeeded());
       return;
     }
 
     await cleanupDisk();
-    logCanceled('canceled');
+    logCanceled('canceled', scheduleAbortIfNeeded());
+  }
+
+  /**
+   * 后台非阻塞触发已结束 OSS 会话的中止重试：
+   * - 不等待 OSS 网络，立即返回给取消接口；慢网络/超时/失败不阻塞 204；
+   * - 所有异常捕获并记录脱敏日志，不产生未处理 Promise rejection；
+   * - 同一会话并发触发去重；失败时保留 uploadId/对象键，由重复取消或 3.13 清理任务重试。
+   */
+  private scheduleAbortEndedOssSession(sessionId: string): void {
+    if (this.abortRetriesInFlight.has(sessionId)) {
+      return;
+    }
+    this.abortRetriesInFlight.add(sessionId);
+    void (async () => {
+      try {
+        await this.retryAbortEndedOssSession(sessionId);
+      } catch (error) {
+        this.logger.warn(
+          {
+            storageType: StorageType.OSS,
+            sessionId,
+            operation: 'abortEndedOssUpload',
+            outcome: 'failure',
+            err: sanitizeLogErrorReason(error),
+          },
+          '取消上传后异步中止 OSS 分片任务异常，会话保留待清理信息',
+        );
+      } finally {
+        this.abortRetriesInFlight.delete(sessionId);
+      }
+    })().catch(() => undefined);
+  }
+
+  /**
+   * 重试中止已结束 OSS 会话（CANCELED / EXPIRED / FAILED）尚未完成的 OSS 分片上传任务。
+   * - 非 OSS、非结束状态、0 字节/已清空（uploadId 与对象键均为空）的会话返回 skipped；
+   * - 非 0 字节会话缺少 uploadId 返回 missing_upload_id（保留对象键），缺少对象键返回
+   *   missing_object_key，均记录脱敏日志便于清理任务统计，且不调用 OSS；
+   * - AbortMultipartUpload 成功（NoSuchUpload 视为成功）后同时清空 oss_upload_id 与
+   *   oss_object_key 作为“无需再 abort”的完成标记；之后重复调用直接 skipped；
+   * - Abort 失败（网络/临时错误等）保留 uploadId 与对象键并记录脱敏日志，返回 failed，
+   *   由调用方（取消接口不阻塞返回；清理任务按重试策略兜底）继续处理；
+   * - 供取消接口后台触发与 3.13 清理任务共用。
+   */
+  async retryAbortEndedOssSession(sessionId: string): Promise<OssAbortRetryResult> {
+    const session = await this.prisma.uploadSession.findUnique({ where: { id: sessionId } });
+    if (
+      !session ||
+      session.storageType !== StorageType.OSS ||
+      !ENDED_OSS_ABORT_STATUSES.has(session.status)
+    ) {
+      return 'skipped';
+    }
+    const uploadId = session.ossUploadId;
+    const objectKey = session.ossObjectKey;
+    if (!uploadId && !objectKey) {
+      // 0 字节会话或已成功中止并清空标记，无需再调用 OSS。
+      return 'skipped';
+    }
+    if (!uploadId) {
+      if (session.totalChunks === 0) {
+        // 0 字节会话不创建 uploadId，保留对象键属正常情况。
+        return 'skipped';
+      }
+      this.logger.warn(
+        {
+          ...(objectKey ? { objectKey } : {}),
+          storageType: StorageType.OSS,
+          sessionId,
+          status: session.status,
+          operation: 'abortEndedOssUpload',
+          outcome: 'failure',
+          reason: 'missing_upload_id',
+        },
+        'OSS 上传会话缺少 uploadId，无法调用 AbortMultipartUpload',
+      );
+      return 'missing_upload_id';
+    }
+    if (!objectKey) {
+      this.logger.warn(
+        {
+          storageType: StorageType.OSS,
+          sessionId,
+          status: session.status,
+          operation: 'abortEndedOssUpload',
+          outcome: 'failure',
+          reason: 'missing_object_key',
+        },
+        'OSS 上传会话缺少对象键，无法调用 AbortMultipartUpload',
+      );
+      return 'missing_object_key';
+    }
+
+    try {
+      await this.ossClient.abortMultipartUpload({ objectKey, uploadId });
+    } catch (error) {
+      if (!isOssNoSuchUploadError(error)) {
+        const info = getOssClientErrorInfo(error);
+        this.logger.warn(
+          {
+            storageType: StorageType.OSS,
+            sessionId,
+            objectKey,
+            status: session.status,
+            operation: 'abortEndedOssUpload',
+            outcome: 'failure',
+            ...(info?.ossCode ? { ossCode: info.ossCode } : {}),
+            ...(info?.requestId ? { requestId: info.requestId } : {}),
+            ...(info !== undefined ? { retryable: info.retryable } : {}),
+            err: sanitizeLogErrorReason(error),
+          },
+          'OSS 分片上传任务中止失败，会话保留待清理信息',
+        );
+        return 'failed';
+      }
+    }
+
+    try {
+      await this.prisma.uploadSession.updateMany({
+        where: {
+          id: sessionId,
+          storageType: StorageType.OSS,
+          status: { in: [...ENDED_OSS_ABORT_STATUSES] },
+          ossUploadId: uploadId,
+          ossObjectKey: objectKey,
+        },
+        data: { ossUploadId: null, ossObjectKey: null },
+      });
+    } catch (error) {
+      this.logger.error(
+        {
+          storageType: StorageType.OSS,
+          sessionId,
+          objectKey,
+          status: session.status,
+          operation: 'abortEndedOssUpload',
+          outcome: 'failure',
+          err: sanitizeLogErrorReason(error),
+        },
+        'OSS 分片上传任务已中止，但清空会话 uploadId/对象键失败',
+      );
+      return 'failed';
+    }
+
+    this.logger.info(
+      {
+        storageType: StorageType.OSS,
+        sessionId,
+        objectKey,
+        status: session.status,
+        operation: 'abortEndedOssUpload',
+        outcome: 'success',
+      },
+      '已中止 OSS 上传会话的分片上传任务',
+    );
+    return 'aborted';
   }
 
   /** 获取当前正在合并中的会话 ID 集合（供清理任务跳过活跃合并）。 */
