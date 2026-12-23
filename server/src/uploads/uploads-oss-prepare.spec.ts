@@ -218,6 +218,7 @@ describe('OSS 新会话准备：对象键、分片约束与 InitiateMultipartUpl
       'chunkSize',
       'expiresAt',
       'missingChunks',
+      'oss',
       'sessionId',
       'status',
       'storageType',

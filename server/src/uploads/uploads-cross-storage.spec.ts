@@ -295,6 +295,7 @@ describe('上传会话续传匹配跨存储类型语义', () => {
       'chunkSize',
       'expiresAt',
       'missingChunks',
+      'oss',
       'sessionId',
       'status',
       'storageType',

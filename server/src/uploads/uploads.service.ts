@@ -14,6 +14,7 @@ import { ErrorCode } from '../common/errors/error-codes';
 import {
   createStorageError,
   ossPartLimitExceeded,
+  ossStsFailed,
   ossUploadFailed,
   storageNotConfigured,
 } from '../common/errors/storage-errors';
@@ -31,6 +32,7 @@ import {
 } from '../files/file-utils';
 import { FileItem, toFileItem } from '../files/file.types';
 import { PrismaService } from '../prisma/prisma.service';
+import { OssStsCredentialsService } from '../settings/oss-sts-credentials.service';
 import { SystemSettingsService } from '../settings/system-settings.service';
 import { InjectOssClient, type OssClient } from '../storage/oss/oss-client.types';
 import {
@@ -38,11 +40,33 @@ import {
   OSS_OBJECT_KEY_STORAGE_MAX_LENGTH,
 } from '../storage/oss/oss-object-key';
 import { isValidOssObjectKey, isValidOssUploadId } from '../storage/oss/oss-protocol';
+import { getStsClientErrorInfo } from '../storage/oss/sts-client.errors';
 import { StorageService } from '../storage/storage.types';
 import { checkOssPartConstraints, ossPartConstraintLimits } from './oss-part-limits';
 import { OssPartsReconcileService } from './oss-parts-reconcile.service';
 import { InitUploadDto } from './uploads.dto';
 import { FILE_CRC64_REQUIRED_MESSAGE, resolveFileCrc64ForStorageType } from './uploads-crc64';
+
+/** init 响应中的 OSS 直传所需信息（仅 OSS 会话返回）。 */
+export interface UploadInitOssInfo {
+  /** 0 字节 OSS 会话不创建分片上传任务，uploadId 为 null。 */
+  uploadId: string | null;
+  objectKey: string;
+  /** 浏览器直传使用的 HTTPS 自定义域名（来自 OSS_CUSTOM_DOMAIN）。 */
+  customDomain: string;
+  chunkSize: number;
+  totalChunks: number;
+  /** STS 短期临时凭证；不落库、不写日志，也不包含永久 AccessKey/Secret。 */
+  credentials: UploadInitOssCredentials;
+}
+
+export interface UploadInitOssCredentials {
+  accessKeyId: string;
+  accessKeySecret: string;
+  securityToken: string;
+  /** ISO 8601 UTC 过期时间。 */
+  expiration: string;
+}
 
 export interface UploadInitResult {
   sessionId: string;
@@ -53,6 +77,8 @@ export interface UploadInitResult {
   missingChunks: number[];
   status: 'created' | 'resumed';
   expiresAt: string;
+  /** 仅 storageType=OSS 时返回；LOCAL 响应保持原有结构不变。 */
+  oss?: UploadInitOssInfo;
 }
 
 export interface UploadSessionChunkState {
@@ -86,6 +112,14 @@ const MAX_MERGE_NAME_CONFLICTS = 10;
 const MAX_NAME_ATTEMPTS = 1000;
 /** 与 upload_sessions.oss_upload_id VARCHAR(255) 对齐。 */
 const OSS_UPLOAD_ID_MAX_LENGTH = 255;
+
+/**
+ * STS 签发失败后对 OSS 会话的处置策略：
+ * - delete：本次 init 新建的会话直接删除（不留 ACTIVE/无凭证坏会话），并尽力 abort 刚创建的 OSS 上传任务；
+ * - mark_failed：本次 init 补齐准备的遗留会话标记 FAILED 并尽力 abort；
+ * - retain：既有已准备会话续传时保留 ACTIVE 原会话，重试 init 可续传并重新签发凭证。
+ */
+type OssInitStsFailureCleanup = 'delete' | 'mark_failed' | 'retain';
 
 interface OssCreatePlan {
   userId: bigint;
@@ -145,6 +179,7 @@ export class UploadsService implements OnApplicationBootstrap {
     private readonly config: AppConfigService,
     private readonly settings: SystemSettingsService,
     private readonly ossPartReconciler: OssPartsReconcileService,
+    private readonly ossStsCredentials: OssStsCredentialsService,
     @InjectOssClient() private readonly ossClient: OssClient,
     private readonly logger: PinoLogger,
   ) {
@@ -355,7 +390,14 @@ export class UploadsService implements OnApplicationBootstrap {
       }
       if (first.kind === 'oss_prepared') {
         const chunkState = await this.getOssChunkState(first.session);
-        return this.buildInitResult(first.session, first.resumed, chunkState, startedAt);
+        return this.buildOssInitResult(
+          first.session,
+          first.resumed,
+          chunkState,
+          startedAt,
+          // 新建 OSS 会话（当前仅 0 字节）在 STS 失败时回滚删除；既有会话续传保留 ACTIVE 以便重试。
+          first.resumed ? 'retain' : 'delete',
+        );
       }
       if (first.kind === 'oss_legacy_prepare') {
         return this.prepareLegacyOssSession(first.active, first.fileCrc64, startedAt);
@@ -536,11 +578,11 @@ export class UploadsService implements OnApplicationBootstrap {
     if (outcome.kind === 'resumed_oss_prepared') {
       await this.abortInitiatedOssUpload(objectKey, uploadId, active.id);
       const chunkState = await this.getOssChunkState(outcome.session);
-      return this.buildInitResult(outcome.session, true, chunkState, startedAt);
+      return this.buildOssInitResult(outcome.session, true, chunkState, startedAt, 'retain');
     }
     // outcome.kind === 'created'：原会话已成功补齐 uploadId/对象键，按续传返回（无已上传分片）。
     const chunkState = this.buildChunkState(new Set<number>(), outcome.session.totalChunks);
-    return this.buildInitResult(outcome.session, true, chunkState, startedAt);
+    return this.buildOssInitResult(outcome.session, true, chunkState, startedAt, 'mark_failed');
   }
 
   /**
@@ -674,7 +716,7 @@ export class UploadsService implements OnApplicationBootstrap {
 
     if (outcome.kind === 'created') {
       const chunkState = this.buildChunkState(new Set<number>(), outcome.session.totalChunks);
-      return this.buildInitResult(outcome.session, false, chunkState, startedAt);
+      return this.buildOssInitResult(outcome.session, false, chunkState, startedAt, 'delete');
     }
 
     await this.abortInitiatedOssUpload(plan.objectKey, uploadId, plan.sessionId);
@@ -684,7 +726,7 @@ export class UploadsService implements OnApplicationBootstrap {
     }
     if (outcome.kind === 'resumed_oss_prepared') {
       const chunkState = await this.getOssChunkState(outcome.session);
-      return this.buildInitResult(outcome.session, true, chunkState, startedAt);
+      return this.buildOssInitResult(outcome.session, true, chunkState, startedAt, 'retain');
     }
     if (outcome.kind === 'resumed_oss_unprepared') {
       throw new AppException(ErrorCode.CONFLICT, '检测到其他上传会话正在初始化，请稍后重试', 409);
@@ -700,6 +742,7 @@ export class UploadsService implements OnApplicationBootstrap {
     resumed: boolean,
     chunkState: UploadSessionChunkState,
     startedAt: number,
+    oss?: UploadInitOssInfo,
   ): UploadInitResult {
     this.logger.info(
       {
@@ -722,7 +765,174 @@ export class UploadsService implements OnApplicationBootstrap {
       missingChunks: chunkState.missingChunks,
       status: resumed ? 'resumed' : 'created',
       expiresAt: session.expiresAt.toISOString(),
+      ...(oss ? { oss } : {}),
     };
+  }
+
+  /**
+   * 组装 OSS 会话 init 响应：调用 1.3 为当前 objectKey 签发仅含 `oss:PutObject` 的短期 STS 凭证，
+   * 并把 uploadId/objectKey/customDomain/chunkSize/totalChunks 与临时凭证放入响应。
+   * - 凭证只在返回值中短暂存在，不落库、不写日志；
+   * - STS 失败时按 cleanupOnStsFailure 回滚/保留会话后抛出脱敏 OSS_STS_FAILED，不返回半残响应，
+   *   也不降级为本地会话。
+   */
+  private async buildOssInitResult(
+    session: UploadSession,
+    resumed: boolean,
+    chunkState: UploadSessionChunkState,
+    startedAt: number,
+    cleanupOnStsFailure: OssInitStsFailureCleanup,
+  ): Promise<UploadInitResult> {
+    const objectKey = session.ossObjectKey;
+    if (!objectKey) {
+      throw ossUploadFailed(undefined, { message: 'OSS 上传会话缺少对象键，请重新上传' });
+    }
+    if (session.totalChunks > 0 && !session.ossUploadId) {
+      throw ossUploadFailed(undefined, { message: 'OSS 上传会话缺少 uploadId，请重新上传' });
+    }
+    const customDomain = this.requireOssCustomDomain();
+
+    let credentials: UploadInitOssCredentials;
+    try {
+      credentials = await this.ossStsCredentials.createUploadCredentials({
+        sessionId: session.id,
+        objectKey,
+      });
+    } catch (error) {
+      const failure = this.toSanitizedStsInitError(error);
+      await this.handleOssInitStsFailure(session, cleanupOnStsFailure);
+      this.logOssStsFailure(session, objectKey, failure, cleanupOnStsFailure, startedAt);
+      throw failure;
+    }
+
+    return this.buildInitResult(session, resumed, chunkState, startedAt, {
+      uploadId: session.ossUploadId,
+      objectKey,
+      customDomain,
+      chunkSize: session.chunkSize,
+      totalChunks: session.totalChunks,
+      credentials,
+    });
+  }
+
+  private requireOssCustomDomain(): string {
+    const customDomain = this.config.ossCustomDomain;
+    if (!customDomain || !customDomain.startsWith('https://')) {
+      throw storageNotConfigured();
+    }
+    return customDomain;
+  }
+
+  private toSanitizedStsInitError(error: unknown): AppException {
+    if (
+      error instanceof AppException &&
+      (error.code === ErrorCode.OSS_STS_FAILED || error.code === ErrorCode.STORAGE_NOT_CONFIGURED)
+    ) {
+      return error;
+    }
+    return ossStsFailed(error);
+  }
+
+  private logOssStsFailure(
+    session: UploadSession,
+    objectKey: string,
+    error: AppException,
+    cleanup: OssInitStsFailureCleanup,
+    startedAt: number,
+  ): void {
+    const info = getStsClientErrorInfo(error);
+    this.logger.error(
+      {
+        storageType: StorageType.OSS,
+        sessionId: session.id,
+        objectKey,
+        operation: 'issueUploadCredentials',
+        cleanup,
+        outcome: 'failure',
+        errorCode: error.code,
+        ...(info?.ossCode ? { ossCode: info.ossCode } : {}),
+        ...(info?.requestId ? { requestId: info.requestId } : {}),
+        ...(info ? { retryable: info.retryable } : {}),
+        durationMs: Date.now() - startedAt,
+        err: sanitizeLogErrorReason(error),
+      },
+      'OSS 上传会话签发临时凭证失败',
+    );
+  }
+
+  /**
+   * STS 签发失败后的会话处置：
+   * - delete/mark_failed：仅当会话仍是本次 init 写入的状态（含 expiresAt 未被其他请求刷新）时
+   *   删除或标记 FAILED、清理分片记录，并尽力 abort 刚创建的 OSS 上传任务；
+   * - 若会话已被并发续传刷新则跳过回滚，避免破坏其他请求正在使用的会话。
+   */
+  private async handleOssInitStsFailure(
+    session: UploadSession,
+    cleanup: OssInitStsFailureCleanup,
+  ): Promise<void> {
+    if (cleanup === 'retain') {
+      return;
+    }
+    const logFields = {
+      storageType: StorageType.OSS,
+      sessionId: session.id,
+      ...(session.ossObjectKey ? { objectKey: session.ossObjectKey } : {}),
+      operation: 'rollbackOssInitOnStsFailure',
+      cleanup,
+    };
+    try {
+      const affected = await this.prisma.$transaction(
+        async (tx) => {
+          const where = {
+            id: session.id,
+            status: UploadSessionStatus.ACTIVE,
+            storageType: StorageType.OSS,
+            expiresAt: session.expiresAt,
+            ossUploadId: session.ossUploadId,
+            ossObjectKey: session.ossObjectKey,
+          };
+          const count =
+            cleanup === 'delete'
+              ? (await tx.uploadSession.deleteMany({ where })).count
+              : (
+                  await tx.uploadSession.updateMany({
+                    where,
+                    data: { status: UploadSessionStatus.FAILED },
+                  })
+                ).count;
+          if (count > 0) {
+            await tx.uploadChunk.deleteMany({ where: { sessionId: session.id } });
+          }
+          return count;
+        },
+        { timeout: 10_000, maxWait: 5_000 },
+      );
+      if (affected === 0) {
+        this.logger.warn(
+          { ...logFields, outcome: 'skipped' },
+          '临时凭证签发失败后会话状态已变化，跳过回滚',
+        );
+        return;
+      }
+      if (session.ossUploadId && session.ossObjectKey) {
+        await this.abortInitiatedOssUpload(session.ossObjectKey, session.ossUploadId, session.id);
+      }
+      this.logger.info(
+        { ...logFields, outcome: 'rolled_back' },
+        cleanup === 'delete'
+          ? '临时凭证签发失败，已回滚新建 OSS 上传会话'
+          : '临时凭证签发失败，已标记 OSS 上传会话失败',
+      );
+    } catch (error) {
+      this.logger.warn(
+        {
+          ...logFields,
+          outcome: 'failure',
+          err: sanitizeLogErrorReason(error),
+        },
+        '临时凭证签发失败后回滚 OSS 上传会话失败',
+      );
+    }
   }
 
   /** 校验 OSS 配置是否就绪（仅变量名/规则，不输出配置值）；未就绪时抛出 503。 */

@@ -348,14 +348,15 @@
 - **依赖**：1.3、3.5、0.5
 - **功能目标**：为 OSS 会话签发受限短期 STS 凭证，并在 init 响应中返回直传所需完整参数。
 - **实现清单**：
-  - [ ] 调用 1.3 生成仅限当前 `objectKey` 的 `oss:PutObject` Session Policy；会话名按 `sessionId` 唯一；有效期取配置
-  - [ ] `init` 响应 OSS 字段：`storageType: 'OSS'`、`oss: { uploadId, objectKey, customDomain, chunkSize, totalChunks, credentials: { accessKeyId, accessKeySecret, securityToken, expiration } }`、`uploadedChunks`/`missingChunks`（新建为空）、`status`、`expiresAt`
-  - [ ] 响应头 `Cache-Control: no-store`；临时凭证不落库、不写日志；永久 AccessKey 不出现在响应中
-  - [ ] STS 失败时返回 `OSS_STS_FAILED`（可重试语义），不返回不含凭证的半残响应；不自动降级本地
+  - [x] 调用 1.3 生成仅限当前 `objectKey` 的 `oss:PutObject` Session Policy；会话名按 `sessionId` 唯一；有效期取配置
+  - [x] `init` 响应 OSS 字段：`storageType: 'OSS'`、`oss: { uploadId, objectKey, customDomain, chunkSize, totalChunks, credentials: { accessKeyId, accessKeySecret, securityToken, expiration } }`、`uploadedChunks`/`missingChunks`（新建为空）、`status`、`expiresAt`
+  - [x] 响应头 `Cache-Control: no-store`；临时凭证不落库、不写日志；永久 AccessKey 不出现在响应中
+  - [x] STS 失败时返回 `OSS_STS_FAILED`（可重试语义），不返回不含凭证的半残响应；不自动降级本地
 - **独立交付测试 / 完成标准**：
-  - [ ] 集成测试：响应含全部 OSS 直传字段，`customDomain` 为配置值 HTTPS；`credentials` 为 mock STS 短期凭证且非永久密钥
-  - [ ] 断言数据库仅保存 uploadId/objectKey/bucket 等元数据不含凭证；日志不含凭证值；响应头 `no-store`
-  - [ ] STS 失败映射 `OSS_STS_FAILED` 且错误体脱敏
+  - [x] 集成测试：响应含全部 OSS 直传字段，`customDomain` 为配置值 HTTPS；`credentials` 为 mock STS 短期凭证且非永久密钥
+  - [x] 断言数据库仅保存 uploadId/objectKey/bucket 等元数据不含凭证；日志不含凭证值；响应头 `no-store`
+  - [x] STS 失败映射 `OSS_STS_FAILED` 且错误体脱敏
+- **交付记录（2026-12-24）**：扩展 `uploads.service.ts`/controller，接入 1.3 STS 服务与 OSS init 响应；新增 `uploads-oss-sts-init.spec.ts` 并更新准备/跨存储测试；会话名唯一、策略精确 objectKey、有效期取配置；`Cache-Control: no-store` 覆盖成功与错误；STS 失败 502 脱敏，新建删除+abort、遗留 FAILED+abort、续传保留 ACTIVE 可重试；0 字节 uploadId=null 仍签发凭证；凭证不落库不写日志，本地响应无 `oss`。专项 3 套件 27 用例、server 70 套件 524 用例、lint、typecheck、format:check 通过。低风险备注：0 字节签发凭证非必需（5.1 需兼容 uploadId=null）；abort/清理失败路径可补测试。交接见 `docs/handoffs/3.6-oss-init-credentials.md`。
 
 ### 3.7 `init` OSS 续传对账与 `NoSuchUpload` 自动重建
 - **依赖**：3.4、3.6

@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   HttpCode,
   HttpStatus,
   Param,
@@ -47,8 +48,12 @@ function parseChunkIndex(raw: string): number {
 export class UploadsController {
   constructor(private readonly uploadsService: UploadsService) {}
 
+  /**
+   * 创建或续传上传会话；OSS 会话响应包含短期 STS 临时凭证，禁止任何缓存。
+   */
   @Post('init')
   @HttpCode(HttpStatus.OK)
+  @Header('Cache-Control', 'no-store')
   async init(
     @CurrentUser() user: AuthenticatedUser,
     @Body() dto: InitUploadDto,
