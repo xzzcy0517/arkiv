@@ -77,6 +77,24 @@ describe('文件哈希 Worker', () => {
     expect(messages.some((m) => m.type === 'progress' && m.id === 102)).toBe(false);
   });
 
+  it('任务完成后才到达的 cancel 不会残留并影响后续同 id 任务', async () => {
+    const file = new File(['late cancel'], 'late.txt', { lastModified: 1700000000000 });
+    send({ type: 'hash-file', id: 104, file });
+    await vi.waitFor(() => {
+      expect(postedMessages().some((m) => m.type === 'file-hash' && m.id === 104)).toBe(true);
+    });
+
+    // 迟到的 cancel 不应写入取消集合；即使后续复用同一 id 也应正常完成
+    send({ type: 'cancel', id: 104 });
+    send({ type: 'hash-file', id: 104, file });
+    await vi.waitFor(() => {
+      expect(postedMessages().filter((m) => m.type === 'file-hash' && m.id === 104)).toHaveLength(
+        2,
+      );
+    });
+    expect(postedMessages().some((m) => m.type === 'cancelled' && m.id === 104)).toBe(false);
+  });
+
   it('hash-md5 仍返回分片 MD5', async () => {
     const blob = new Blob(['hello arkiv']);
     send({ type: 'hash-md5', id: 103, blob });

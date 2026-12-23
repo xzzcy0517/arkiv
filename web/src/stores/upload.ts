@@ -21,6 +21,8 @@ export interface UploadTask {
   status: UploadTaskStatus;
   fingerprint: string;
   fileHash: string;
+  /** 整文件 CRC64-ECMA 无符号 64 位十进制字符串，随 init 提交并保存在任务状态。 */
+  fileCrc64: string;
   hashProgress: number;
   sessionId: string | null;
   chunkSize: number;
@@ -285,7 +287,7 @@ export const useUploadStore = defineStore('upload', () => {
     }
     task.errorMessage = '';
 
-    if (!task.fileHash || !task.fingerprint) {
+    if (!task.fileHash || !task.fingerprint || !task.fileCrc64) {
       task.status = 'hashing';
       task.hashProgress = 0;
       const hashResult = await computeFileFingerprint(task.file, {
@@ -299,8 +301,12 @@ export const useUploadStore = defineStore('upload', () => {
       if (!hasTask(task.id) || signal.aborted) {
         throw createAbortError();
       }
+      if (typeof hashResult.fileCrc64 !== 'string' || hashResult.fileCrc64.length === 0) {
+        throw new Error('文件哈希结果缺少 CRC64 校验值，请重试');
+      }
       task.fileHash = hashResult.fileHash;
       task.fingerprint = hashResult.fingerprint;
+      task.fileCrc64 = hashResult.fileCrc64;
       task.hashProgress = 100;
     }
 
@@ -314,6 +320,7 @@ export const useUploadStore = defineStore('upload', () => {
         totalSize: task.size,
         fingerprint: task.fingerprint,
         fileHash: task.fileHash,
+        fileCrc64: task.fileCrc64,
       },
       { signal },
     );
@@ -455,6 +462,7 @@ export const useUploadStore = defineStore('upload', () => {
         status: 'waiting',
         fingerprint: '',
         fileHash: '',
+        fileCrc64: '',
         hashProgress: 0,
         sessionId: null,
         chunkSize: 0,

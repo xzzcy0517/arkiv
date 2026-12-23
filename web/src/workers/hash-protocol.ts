@@ -29,6 +29,7 @@ export interface HashFileResponse {
   id: number;
   fileHash: string;
   fingerprint: string;
+  /** 整文件 CRC64-ECMA 无符号 64 位十进制字符串，不得为空或带前导零。 */
   fileCrc64: string;
 }
 

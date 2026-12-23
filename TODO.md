@@ -594,12 +594,13 @@
 - **依赖**：5.2
 - **功能目标**：主线程哈希封装返回 `fileCrc64`，上传任务保存并随 `init` 提交。
 - **实现清单**：
-  - [ ] 扩展 `utils/file-hash.ts` 返回类型与 worker 协议，任务状态增加 `fileCrc64`
-  - [ ] UploadStore 计算哈希完成后调用 `initUpload` 携带 `fileCrc64`；本地与 OSS 模式均传递（本地可选但记录备用）
-  - [ ] Worker 异常重建/取消逻辑保持，不泄漏内存
+  - [x] 扩展 `utils/file-hash.ts` 返回类型与 worker 协议，任务状态增加 `fileCrc64`
+  - [x] UploadStore 计算哈希完成后调用 `initUpload` 携带 `fileCrc64`；本地与 OSS 模式均传递（本地可选但记录备用）
+  - [x] Worker 异常重建/取消逻辑保持，不泄漏内存
 - **独立交付测试 / 完成标准**：
-  - [ ] Vitest：mock Worker/API 断言任务 `fileCrc64` 正确传入 init；取消/异常路径处理正常
-  - [ ] 现有哈希 Worker 与上传 store 测试回归通过
+  - [x] Vitest：mock Worker/API 断言任务 `fileCrc64` 正确传入 init；取消/异常路径处理正常
+  - [x] 现有哈希 Worker 与上传 store 测试回归通过
+- **交付记录（2026-12-24）**：更新 `utils/file-hash.ts`、worker 协议/实现、`stores/upload.ts` 与测试，新增 `utils/file-hash.spec.ts`；file-hash 封装校验并透传无符号 64 位十进制 `fileCrc64`，任务字段在新建/重选时重置、重试/续传复用、哈希失败重算；本地与 OSS 模式 init 均携带，缺失失败；Worker 异常/取消/迟到消息清理与监听释放、`activeIds` 修复残留；临时凭证不持久化。web 20 套件 163 用例（专项连续 3 次）、typecheck、lint、format:check、build 通过。低风险备注：暂停/重选后 fileCrc64 重置无单独断言；store 未再次校验格式。交接见 `docs/handoffs/5.3-upload-store-crc64.md`。
 
 ### 5.4 浏览器 OSS 分片直传请求模块
 - **依赖**：5.1

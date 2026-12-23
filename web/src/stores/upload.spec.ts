@@ -49,6 +49,10 @@ import { ApiError } from '../api/http';
 import { useConfigStore } from './config';
 import { useUploadStore } from './upload';
 
+const FILE_HASH = 'a'.repeat(64);
+const FINGERPRINT = 'b'.repeat(64);
+const FILE_CRC64 = '11051210869376104954';
+
 const config: PublicConfig = {
   maxFileSize: 1024,
   chunkSize: 10,
@@ -136,8 +140,9 @@ describe('上传队列状态机', () => {
     const configStore = useConfigStore();
     configStore.config = { ...config };
     mocks.computeFileFingerprint.mockResolvedValue({
-      fileHash: 'a'.repeat(64),
-      fingerprint: 'b'.repeat(64),
+      fileHash: FILE_HASH,
+      fingerprint: FINGERPRINT,
+      fileCrc64: FILE_CRC64,
     });
     mocks.computeChunkMd5.mockResolvedValue('c'.repeat(32));
     mocks.initUpload.mockImplementation(async (payload: { totalSize: number }) =>
@@ -161,7 +166,7 @@ describe('上传队列状态机', () => {
         options?.onProgress?.(10, 25);
         expect(store.tasks[0]?.status).toBe('hashing');
         expect(store.tasks[0]?.hashProgress).toBe(40);
-        return { fileHash: 'a'.repeat(64), fingerprint: 'b'.repeat(64) };
+        return { fileHash: FILE_HASH, fingerprint: FINGERPRINT, fileCrc64: FILE_CRC64 };
       },
     );
     mocks.completeUpload.mockImplementation(async () => {
@@ -183,8 +188,9 @@ describe('上传队列状态机', () => {
     expect(task).toMatchObject({
       fileName: 'sample.bin',
       size: 25,
-      fingerprint: 'b'.repeat(64),
-      fileHash: 'a'.repeat(64),
+      fingerprint: FINGERPRINT,
+      fileHash: FILE_HASH,
+      fileCrc64: FILE_CRC64,
       sessionId: 'session-1',
       chunkSize: 10,
       totalChunks: 3,
@@ -199,12 +205,26 @@ describe('上传队列状态机', () => {
     expect(mocks.computeChunkMd5).toHaveBeenCalledTimes(3);
     expect(mocks.putUploadChunk).toHaveBeenCalledTimes(3);
     expect(mocks.completeUpload).toHaveBeenCalledTimes(1);
+    expect(mocks.initUpload).toHaveBeenCalledTimes(1);
+    expect(mocks.initUpload).toHaveBeenCalledWith(
+      {
+        fileName: 'sample.bin',
+        totalSize: 25,
+        fingerprint: FINGERPRINT,
+        fileHash: FILE_HASH,
+        fileCrc64: FILE_CRC64,
+      },
+      expect.objectContaining({ signal: expect.anything() }),
+    );
   });
 
   it('并发队列限制 uploadMaxFiles：等待任务在前一任务结束后启动', async () => {
     const configStore = useConfigStore();
     configStore.config = { ...config, uploadMaxFiles: 1 };
-    const resolvers = new Map<string, (value: { fileHash: string; fingerprint: string }) => void>();
+    const resolvers = new Map<
+      string,
+      (value: { fileHash: string; fingerprint: string; fileCrc64: string }) => void
+    >();
     mocks.computeFileFingerprint.mockImplementation((file: File) => {
       return new Promise((resolve) => {
         resolvers.set(file.name, resolve);
@@ -220,15 +240,31 @@ describe('上传队列状态机', () => {
     expect(store.tasks[1]?.status).toBe('waiting');
     expect(resolvers.size).toBe(1);
 
-    resolvers.get('第一位.bin')?.({ fileHash: '1'.repeat(64), fingerprint: '2'.repeat(64) });
+    resolvers.get('第一位.bin')?.({
+      fileHash: '1'.repeat(64),
+      fingerprint: '2'.repeat(64),
+      fileCrc64: '111',
+    });
     await vi.waitFor(() => {
       expect(store.tasks[0]?.status).toBe('success');
       expect(resolvers.size).toBe(2);
     });
     expect(store.tasks[1]?.status).toBe('hashing');
-    resolvers.get('第二位.bin')?.({ fileHash: '3'.repeat(64), fingerprint: '4'.repeat(64) });
+    expect(mocks.initUpload.mock.calls[0]?.[0]).toMatchObject({
+      fileName: '第一位.bin',
+      fileCrc64: '111',
+    });
+    resolvers.get('第二位.bin')?.({
+      fileHash: '3'.repeat(64),
+      fingerprint: '4'.repeat(64),
+      fileCrc64: '222',
+    });
     await vi.waitFor(() => {
       expect(store.tasks[1]?.status).toBe('success');
+    });
+    expect(mocks.initUpload.mock.calls[1]?.[0]).toMatchObject({
+      fileName: '第二位.bin',
+      fileCrc64: '222',
     });
   });
 
@@ -344,6 +380,12 @@ describe('上传队列状态机', () => {
     expect(store.tasks[0]?.resumedSkipped).toBe(1);
     // 第一次上传过 index 0（被暂停），继续后因服务端已有 index 0 只上传 index 1
     expect(uploadCalls).toEqual([0, 1]);
+    // 继续时复用已计算的 fileCrc64，不重复哈希，两次 init 均携带
+    expect(mocks.computeFileFingerprint).toHaveBeenCalledTimes(1);
+    expect(mocks.initUpload).toHaveBeenCalledTimes(2);
+    for (const call of mocks.initUpload.mock.calls) {
+      expect(call[0]).toMatchObject({ fileCrc64: FILE_CRC64 });
+    }
   });
 
   it('取消：中止请求、调用 DELETE 会话并移除本地任务', async () => {
@@ -371,6 +413,8 @@ describe('上传队列状态机', () => {
       expect(store.tasks[0]?.status).toBe('uploading');
       expect(seenSignal).toBeDefined();
     });
+    expect(store.tasks[0]?.fileCrc64).toBe(FILE_CRC64);
+    expect(mocks.initUpload.mock.calls[0]?.[0]).toMatchObject({ fileCrc64: FILE_CRC64 });
     await store.cancelTask(store.tasks[0]!.id);
     expect(seenSignal?.aborted).toBe(true);
     expect(mocks.cancelUpload).toHaveBeenCalledWith('session-1');
@@ -465,5 +509,219 @@ describe('上传队列状态机', () => {
     store.clearCompleted();
     expect(store.tasks).toHaveLength(1);
     expect(store.tasks[0]?.fileName).toBe('fail.bin');
+  });
+
+  it('OSS init 响应场景：携带 fileCrc64 调用 init，任务成功且不保存临时凭证', async () => {
+    mocks.computeFileFingerprint.mockResolvedValue({
+      fileHash: FILE_HASH,
+      fingerprint: FINGERPRINT,
+      fileCrc64: '0',
+    });
+    const tempCredentials = {
+      accessKeyId: 'STS.temp-upload-access-key-id-marker',
+      accessKeySecret: 'temp-upload-secret-marker',
+      securityToken: 'temp-upload-security-token-marker',
+      expiration: '2026-12-24T15:00:00.000Z',
+    };
+    const ossInit: UploadInitResponse = {
+      sessionId: 'session-oss-empty',
+      storageType: 'OSS',
+      chunkSize: 5,
+      totalChunks: 0,
+      uploadedChunks: [],
+      missingChunks: [],
+      status: 'created',
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      oss: {
+        uploadId: null,
+        objectKey: 'dev/files/session-oss-empty/uuid-empty.txt',
+        customDomain: 'https://oss.iwujiang.cc',
+        chunkSize: 5,
+        totalChunks: 0,
+        credentials: tempCredentials,
+      },
+    };
+    mocks.initUpload.mockResolvedValue(ossInit);
+    mocks.completeUpload.mockResolvedValue({
+      ...makeFileItem('empty.txt', 0),
+      storageType: 'OSS',
+    });
+
+    const store = useUploadStore();
+    store.addFiles([makeFile('empty.txt', 0)]);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('success');
+    });
+
+    expect(mocks.initUpload).toHaveBeenCalledWith(
+      {
+        fileName: 'empty.txt',
+        totalSize: 0,
+        fingerprint: FINGERPRINT,
+        fileHash: FILE_HASH,
+        fileCrc64: '0',
+      },
+      expect.objectContaining({ signal: expect.anything() }),
+    );
+    expect(mocks.putUploadChunk).not.toHaveBeenCalled();
+    expect(mocks.computeChunkMd5).not.toHaveBeenCalled();
+    expect(mocks.completeUpload).toHaveBeenCalledWith(
+      'session-oss-empty',
+      expect.objectContaining({ signal: expect.anything() }),
+    );
+
+    const task = store.tasks[0]!;
+    expect(task.fileCrc64).toBe('0');
+    expect(task.finalName).toBe('empty.txt');
+    for (const forbidden of [
+      'oss',
+      'credentials',
+      'accessKeyId',
+      'accessKeySecret',
+      'securityToken',
+      'tempCredentials',
+    ]) {
+      expect(task).not.toHaveProperty(forbidden);
+    }
+    const serialized = JSON.stringify(store.$state);
+    expect(serialized).not.toContain(tempCredentials.accessKeyId);
+    expect(serialized).not.toContain(tempCredentials.accessKeySecret);
+    expect(serialized).not.toContain(tempCredentials.securityToken);
+  });
+
+  it('init 失败进入 error；重试复用 fileCrc64 且不重复计算哈希', async () => {
+    mocks.initUpload
+      .mockRejectedValueOnce(
+        new ApiError('OSS_STS_FAILED', '获取 OSS 临时凭证失败，请稍后重试', 502),
+      )
+      .mockImplementation(async (payload: { totalSize: number }) => initResponse(payload));
+
+    const store = useUploadStore();
+    store.addFiles([makeFile('retry-init.bin', 10)]);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('error');
+    });
+    expect(store.tasks[0]?.errorMessage).toBe('获取 OSS 临时凭证失败，请稍后重试');
+    expect(store.tasks[0]?.fileCrc64).toBe(FILE_CRC64);
+    expect(mocks.computeFileFingerprint).toHaveBeenCalledTimes(1);
+    expect(mocks.initUpload).toHaveBeenCalledTimes(1);
+    expect(mocks.initUpload.mock.calls[0]?.[0]).toMatchObject({ fileCrc64: FILE_CRC64 });
+
+    store.retryTask(store.tasks[0]!.id);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('success');
+    });
+    expect(mocks.computeFileFingerprint).toHaveBeenCalledTimes(1);
+    expect(mocks.initUpload).toHaveBeenCalledTimes(2);
+    expect(mocks.initUpload.mock.calls[1]?.[0]).toMatchObject({ fileCrc64: FILE_CRC64 });
+    expect(store.tasks[0]?.fileCrc64).toBe(FILE_CRC64);
+  });
+
+  it('哈希失败进入 error 且不调用 init；重试重新计算并成功', async () => {
+    mocks.computeFileFingerprint
+      .mockRejectedValueOnce(new Error('读取文件失败'))
+      .mockResolvedValueOnce({
+        fileHash: FILE_HASH,
+        fingerprint: FINGERPRINT,
+        fileCrc64: FILE_CRC64,
+      });
+
+    const store = useUploadStore();
+    store.addFiles([makeFile('hash-retry.bin', 10)]);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('error');
+    });
+    expect(store.tasks[0]?.errorMessage).toBe('读取文件失败');
+    expect(store.tasks[0]?.fileCrc64).toBe('');
+    expect(mocks.initUpload).not.toHaveBeenCalled();
+
+    store.retryTask(store.tasks[0]!.id);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('success');
+    });
+    expect(mocks.computeFileFingerprint).toHaveBeenCalledTimes(2);
+    expect(mocks.initUpload).toHaveBeenCalledWith(
+      expect.objectContaining({ fileCrc64: FILE_CRC64 }),
+      expect.anything(),
+    );
+  });
+
+  it('哈希结果缺少 fileCrc64 时任务失败且不调用 init', async () => {
+    mocks.computeFileFingerprint.mockResolvedValueOnce({
+      fileHash: FILE_HASH,
+      fingerprint: FINGERPRINT,
+      fileCrc64: '',
+    });
+
+    const store = useUploadStore();
+    store.addFiles([makeFile('missing-crc.bin', 10)]);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('error');
+    });
+    expect(store.tasks[0]?.errorMessage).toContain('CRC64');
+    expect(store.tasks[0]?.fileCrc64).toBe('');
+    expect(mocks.initUpload).not.toHaveBeenCalled();
+
+    // 重试后使用正常的哈希结果（含 fileCrc64）
+    store.retryTask(store.tasks[0]!.id);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('success');
+    });
+    expect(mocks.computeFileFingerprint).toHaveBeenCalledTimes(2);
+    expect(mocks.initUpload.mock.calls[0]?.[0]).toMatchObject({ fileCrc64: FILE_CRC64 });
+  });
+
+  it('哈希阶段取消：中止哈希、不调用 init/取消接口并移除任务', async () => {
+    let hashSignal: AbortSignal | undefined;
+    mocks.computeFileFingerprint.mockImplementation(
+      (_file: File, options?: { signal?: AbortSignal }) => {
+        hashSignal = options?.signal;
+        return abortable(
+          options?.signal,
+          new Promise<never>(() => {
+            // 永不 resolve，等待取消
+          }),
+        );
+      },
+    );
+
+    const store = useUploadStore();
+    store.addFiles([makeFile('hash-cancel.bin', 10)]);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('hashing');
+      expect(hashSignal).toBeDefined();
+    });
+    await store.cancelTask(store.tasks[0]!.id);
+
+    expect(hashSignal?.aborted).toBe(true);
+    expect(store.tasks).toHaveLength(0);
+    expect(mocks.initUpload).not.toHaveBeenCalled();
+    expect(mocks.cancelUpload).not.toHaveBeenCalled();
+  });
+
+  it('init 阶段取消：中止 init、不调用取消接口并移除任务', async () => {
+    let initSignal: AbortSignal | undefined;
+    mocks.initUpload.mockImplementation((_payload: unknown, options?: { signal?: AbortSignal }) => {
+      initSignal = options?.signal;
+      return abortable(
+        options?.signal,
+        new Promise<never>(() => {
+          // 永不 resolve，等待取消
+        }),
+      );
+    });
+
+    const store = useUploadStore();
+    store.addFiles([makeFile('init-cancel.bin', 10)]);
+    await vi.waitFor(() => {
+      expect(initSignal).toBeDefined();
+    });
+    expect(mocks.initUpload.mock.calls[0]?.[0]).toMatchObject({ fileCrc64: FILE_CRC64 });
+    await store.cancelTask(store.tasks[0]!.id);
+
+    expect(initSignal?.aborted).toBe(true);
+    expect(store.tasks).toHaveLength(0);
+    expect(mocks.cancelUpload).not.toHaveBeenCalled();
+    expect(mocks.putUploadChunk).not.toHaveBeenCalled();
   });
 });
