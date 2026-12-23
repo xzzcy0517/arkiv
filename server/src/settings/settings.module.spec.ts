@@ -1,13 +1,18 @@
 import { Global, Injectable, Module } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { PinoLogger } from 'nestjs-pino';
+import { AppConfigService } from '../config/app-config.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { OssConfigStatusService } from './oss-config-status.service';
 import { SettingsModule } from './settings.module';
 import { SystemSettingsService } from './system-settings.service';
 
 @Injectable()
 class SettingsConsumer {
-  constructor(readonly settings: SystemSettingsService) {}
+  constructor(
+    readonly settings: SystemSettingsService,
+    readonly ossConfigStatus: OssConfigStatusService,
+  ) {}
 }
 
 @Global()
@@ -29,6 +34,13 @@ class MockPrismaModule {}
 })
 class MockLoggerModule {}
 
+@Global()
+@Module({
+  providers: [{ provide: AppConfigService, useValue: {} }],
+  exports: [AppConfigService],
+})
+class MockConfigModule {}
+
 @Module({
   imports: [SettingsModule],
   providers: [SettingsConsumer],
@@ -37,15 +49,19 @@ class MockLoggerModule {}
 class SettingsConsumerModule {}
 
 describe('SettingsModule', () => {
-  it('导出 SystemSettingsService，供其他模块导入并注入同一实例', async () => {
+  it('导出 SystemSettingsService 与 OssConfigStatusService，供其他模块导入并注入同一实例', async () => {
     const moduleRef = await Test.createTestingModule({
-      imports: [MockPrismaModule, MockLoggerModule, SettingsConsumerModule],
+      imports: [MockPrismaModule, MockLoggerModule, MockConfigModule, SettingsConsumerModule],
     }).compile();
 
     try {
       const consumer = moduleRef.get(SettingsConsumer);
       expect(consumer.settings).toBeInstanceOf(SystemSettingsService);
       expect(consumer.settings).toBe(moduleRef.select(SettingsModule).get(SystemSettingsService));
+      expect(consumer.ossConfigStatus).toBeInstanceOf(OssConfigStatusService);
+      expect(consumer.ossConfigStatus).toBe(
+        moduleRef.select(SettingsModule).get(OssConfigStatusService),
+      );
     } finally {
       await moduleRef.close();
     }

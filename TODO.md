@@ -130,12 +130,13 @@
 - **依赖**：0.1、1.1
 - **功能目标**：提供可复用的配置检查能力，返回设置页需要的非敏感信息与缺失变量名，判断当前 OSS 模式是否就绪。
 - **实现清单**：
-  - [ ] 检查函数返回：是否完整/合法、缺失或非法变量名列表（只列变量名与规则，不含值）、当前模式就绪状态
-  - [ ] 非敏感快照字段：Region、Bucket、服务端 Endpoint 使用情况（外网/内网）、自定义访问域名、上传前缀、AccessKey 是否已配置（仅 bool）、Role ARN（可展示，非密钥）、标记是否配置
-  - [ ] 明确禁止返回 `OSS_ACCESS_KEY_ID`/`OSS_ACCESS_KEY_SECRET` 值、临时凭证或签名 URL
+  - [x] 检查函数返回：是否完整/合法、缺失或非法变量名列表（只列变量名与规则，不含值）、当前模式就绪状态
+  - [x] 非敏感快照字段：Region、Bucket、服务端 Endpoint 使用情况（外网/内网）、自定义访问域名、上传前缀、AccessKey 是否已配置（仅 bool）、Role ARN（可展示，非密钥）、标记是否配置
+  - [x] 明确禁止返回 `OSS_ACCESS_KEY_ID`/`OSS_ACCESS_KEY_SECRET` 值、临时凭证或签名 URL
 - **独立交付测试 / 完成标准**：
-  - [ ] 单测覆盖：配置完整/缺项/格式非法/内网开关开启但缺内网 Endpoint 等场景，快照字段正确且不含密钥值
-  - [ ] 序列化结果字符串断言不包含测试用 AccessKey/Secret
+  - [x] 单测覆盖：配置完整/缺项/格式非法/内网开关开启但缺内网 Endpoint 等场景，快照字段正确且不含密钥值
+  - [x] 序列化结果字符串断言不包含测试用 AccessKey/Secret
+- **交付记录（2026-12-24）**：新增 `settings/oss-config-status.service.ts` 与测试，提供 `getStatus/getStatusForMode/checkOssConfig/getSnapshot`；LOCAL 始终就绪，OSS 要求配置完整合法；快照仅含非敏感字段与 AccessKey bool。`AppConfigModule` 设 `skipProcessEnv: true` 防止未校验环境回退；专项 3 套件 12 用例、server 57 套件 369 用例、lint、typecheck、format:check 通过。交接见 `docs/handoffs/1.2-oss-config-status.md`。
 
 ### 1.3 STS AssumeRole 与 Session Policy 生成服务
 - **依赖**：0.5、1.2

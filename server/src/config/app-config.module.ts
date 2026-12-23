@@ -13,6 +13,9 @@ import { validateEnvironment } from './env.validation';
       expandVariables: false,
       envFilePath: ENV_FILE_PATHS,
       validate: validateEnvironment,
+      // 校验后的 ValidatedEnv 是唯一配置来源：避免缺失/非法变量回退读取 process.env 原始值
+      // （例如无效 OSS_ENDPOINT 或 AccessKey 被再次用于展示或客户端配置）。
+      skipProcessEnv: true,
     }),
   ],
   providers: [AppConfigService],
