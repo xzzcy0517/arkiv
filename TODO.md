@@ -64,12 +64,13 @@
 - **依赖**：0.1
 - **功能目标**：按需求 6.4 增加错误码与统一错误响应映射，OSS/STS 底层错误转换后返回中文可定位信息且不泄露凭证、签名、请求头等敏感内容。
 - **实现清单**：
-  - [ ] 新增错误码：`STORAGE_NOT_CONFIGURED`、`STORAGE_TYPE_MISMATCH`、`OSS_STS_FAILED`、`OSS_UPLOAD_FAILED`、`OSS_COMPLETE_FAILED`、`OSS_OBJECT_NOT_FOUND`、`OSS_SIGN_FAILED`、`OSS_PART_LIMIT_EXCEEDED`、`OSS_PART_INVALID`；内部记录 `OSS_DELETE_FAILED`（用于删除待办 `last_error`/日志，不直接暴露给删除接口调用方）
-  - [ ] 实现 OSS/STS 错误归一化工具：提取安全的 OSS 错误码/RequestId 供提示与日志，移除 AccessKey、SecurityToken、签名查询参数、Authorization 等敏感信息
-  - [ ] 按需求 6.4 固定各错误码 HTTP 状态映射（在允许范围内统一选型并写入测试），错误体保持 `{ code, message, details? }`
+  - [x] 新增错误码：`STORAGE_NOT_CONFIGURED`、`STORAGE_TYPE_MISMATCH`、`OSS_STS_FAILED`、`OSS_UPLOAD_FAILED`、`OSS_COMPLETE_FAILED`、`OSS_OBJECT_NOT_FOUND`、`OSS_SIGN_FAILED`、`OSS_PART_LIMIT_EXCEEDED`、`OSS_PART_INVALID`；内部记录 `OSS_DELETE_FAILED`（用于删除待办 `last_error`/日志，不直接暴露给删除接口调用方）
+  - [x] 实现 OSS/STS 错误归一化工具：提取安全的 OSS 错误码/RequestId 供提示与日志，移除 AccessKey、SecurityToken、签名查询参数、Authorization 等敏感信息
+  - [x] 按需求 6.4 固定各错误码 HTTP 状态映射（在允许范围内统一选型并写入测试），错误体保持 `{ code, message, details? }`
 - **独立交付测试 / 完成标准**：
-  - [ ] 单测覆盖各新错误码的 HTTP 状态与中文错误体；模拟含密钥/签名/Authorization 的底层错误，断言响应与日志脱敏
-  - [ ] 现有错误处理与全局异常过滤器测试保持通过
+  - [x] 单测覆盖各新错误码的 HTTP 状态与中文错误体；模拟含密钥/签名/Authorization 的底层错误，断言响应与日志脱敏
+  - [x] 现有错误处理与全局异常过滤器测试保持通过
+- **交付记录（2026-12-24）**：新增 `oss-error-normalizer.ts`、`storage-errors.ts` 及测试，扩展错误码与全局脱敏规则；状态映射：`STORAGE_NOT_CONFIGURED=503`、`OSS_STS/UPLOAD/COMPLETE_FAILED=502`、`OSS_OBJECT_NOT_FOUND=404`、`OSS_SIGN_FAILED=500`、`STORAGE_TYPE_MISMATCH=409`、`OSS_PART_LIMIT_EXCEEDED/OSS_PART_INVALID=400`。验收中补齐 XML 标签、set-cookie 引号/方括号/数组内 `]` 与深层/循环结构脱敏；server 42 套件 249 用例、typecheck、lint、format:check 通过。交接见 `docs/handoffs/0.3-oss-error-mapping.md`。
 
 ### 0.4 OSS 服务端客户端封装与测试替身
 - **依赖**：0.1、0.3

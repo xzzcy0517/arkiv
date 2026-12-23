@@ -20,6 +20,26 @@ export const ErrorCode = {
   UPLOAD_IN_PROGRESS: 'UPLOAD_IN_PROGRESS',
   SERVICE_UNAVAILABLE: 'SERVICE_UNAVAILABLE',
   INTERNAL_ERROR: 'INTERNAL_ERROR',
+  STORAGE_NOT_CONFIGURED: 'STORAGE_NOT_CONFIGURED',
+  STORAGE_TYPE_MISMATCH: 'STORAGE_TYPE_MISMATCH',
+  OSS_STS_FAILED: 'OSS_STS_FAILED',
+  OSS_UPLOAD_FAILED: 'OSS_UPLOAD_FAILED',
+  OSS_COMPLETE_FAILED: 'OSS_COMPLETE_FAILED',
+  OSS_OBJECT_NOT_FOUND: 'OSS_OBJECT_NOT_FOUND',
+  OSS_SIGN_FAILED: 'OSS_SIGN_FAILED',
+  OSS_PART_LIMIT_EXCEEDED: 'OSS_PART_LIMIT_EXCEEDED',
+  OSS_PART_INVALID: 'OSS_PART_INVALID',
+  /** 仅用于删除待办 last_error/日志，不直接暴露给 HTTP 调用方。 */
+  OSS_DELETE_FAILED: 'OSS_DELETE_FAILED',
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];
+
+/** 仅限服务端内部记录/日志使用的错误码，异常过滤器不会将其原样输出到 HTTP 响应。 */
+export const INTERNAL_ONLY_ERROR_CODES = [ErrorCode.OSS_DELETE_FAILED] as const;
+
+export type InternalOnlyErrorCode = (typeof INTERNAL_ONLY_ERROR_CODES)[number];
+
+export function isInternalOnlyErrorCode(code: ErrorCode): code is InternalOnlyErrorCode {
+  return (INTERNAL_ONLY_ERROR_CODES as readonly ErrorCode[]).includes(code);
+}

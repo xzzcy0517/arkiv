@@ -2,8 +2,8 @@ import { ArgumentsHost, Catch, ExceptionFilter, HttpException, HttpStatus } from
 import { Response } from 'express';
 import { PinoLogger } from 'nestjs-pino';
 import { AppException } from '../errors/app.exception';
-import { ErrorCode } from '../errors/error-codes';
-import { redactSensitiveText, redactStack } from '../logging/redact';
+import { ErrorCode, isInternalOnlyErrorCode } from '../errors/error-codes';
+import { redactSensitiveText, redactSensitiveValue, redactStack } from '../logging/redact';
 import { RequestWithId } from '../middleware/request-id.middleware';
 
 interface ErrorBody {
@@ -70,12 +70,20 @@ export class AllExceptionsFilter implements ExceptionFilter {
     let body: ErrorBody;
 
     if (exception instanceof AppException) {
-      status = exception.getStatus();
-      body = {
-        code: exception.code,
-        message: exception.message,
-        ...(exception.details !== undefined ? { details: exception.details } : {}),
-      };
+      if (isInternalOnlyErrorCode(exception.code)) {
+        // 内部错误码（如 OSS_DELETE_FAILED）仅用于服务端记录/日志，不向调用方暴露
+        status = HttpStatus.INTERNAL_SERVER_ERROR;
+        body = { code: ErrorCode.INTERNAL_ERROR, message: '服务器内部错误，请稍后重试' };
+      } else {
+        status = exception.getStatus();
+        body = {
+          code: exception.code,
+          message: redactSensitiveText(exception.message),
+          ...(exception.details !== undefined
+            ? { details: redactSensitiveValue(exception.details) }
+            : {}),
+        };
+      }
     } else if (exception instanceof HttpException) {
       ({ status, body } = mapHttpException(exception));
     } else {
@@ -87,9 +95,10 @@ export class AllExceptionsFilter implements ExceptionFilter {
       const logContext = {
         requestId,
         method: req.method,
-        path: req.originalUrl,
+        path: redactSensitiveText(req.originalUrl),
         userId: req.user?.id,
         statusCode: status,
+        ...(exception instanceof AppException ? { errorCode: exception.code } : {}),
       };
       if (exception instanceof Error) {
         this.logger.error(
