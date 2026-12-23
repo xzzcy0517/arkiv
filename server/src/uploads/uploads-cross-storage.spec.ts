@@ -438,7 +438,24 @@ describe('上传会话续传匹配跨存储类型语义', () => {
     expect(ossSession.storageType).toBe('OSS');
     expect(ossSession.fileCrc64).toBe('987654321');
     expect(ossSession.status).toBe('ACTIVE');
-    expect(ossFake.calls).toHaveLength(0);
+    expect(ossFake.calls).toHaveLength(1);
+    const initiateCall = ossFake.calls[0];
+    expect(initiateCall.operation).toBe('initiateMultipartUpload');
+    expect(initiateCall.input).toEqual({
+      objectKey: expect.stringMatching(
+        new RegExp(`^dev/files/${ossSession.id}/[0-9a-f-]{36}\\.pdf$`),
+      ) as string,
+      contentType: 'application/pdf',
+    });
+    expect(ossSession.ossObjectKey).toBe((initiateCall.input as { objectKey: string }).objectKey);
+    expect(ossSession.ossBucket).toBe(BUCKET);
+    expect(ossSession.ossUploadId).toMatch(/^fake-upload-/);
+    expect(ossFake.getMultipartUploads()).toEqual([
+      expect.objectContaining({
+        key: ossSession.ossObjectKey,
+        uploadId: ossSession.ossUploadId,
+      }),
+    ]);
   });
 
   it('指纹/大小/文件名变化不复用：参数不一致 409，指纹变化按当前模式新建', async () => {

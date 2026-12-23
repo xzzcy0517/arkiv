@@ -334,14 +334,15 @@
 - **依赖**：3.1、3.2、3.3、3.4、0.4、1.1、1.2
 - **功能目标**：当新会话存储类型为 OSS 时完成 OSS 分片上传准备并持久化元数据，含 0 字节特殊处理与分片参数限制。
 - **实现清单**：
-  - [ ] 当前系统模式为 OSS 时校验配置就绪；配置缺失/非法返回 503 `STORAGE_NOT_CONFIGURED`（不降级本地）
-  - [ ] 分片约束校验：`totalChunks` 1–10000、单个 Part 100KB–5GB、非末尾分片不小于 100KB；若配置导致超限在创建会话时返回 `OSS_PART_LIMIT_EXCEEDED` 并拒绝（不自动调整分片大小；默认 5MB/10GB 不受影响）
-  - [ ] 生成 `oss_object_key`（3.1）与 `oss_bucket` 快照；调用 `InitiateMultipartUpload` 设置正确 `Content-Type`（按现有扩展名 MIME 映射，服务端决定，不信任客户端），不设置 `Content-Disposition: attachment`
-  - [ ] 短事务创建/更新会话并保存 `storage_type=OSS`、`oss_upload_id`、`oss_object_key`、`oss_bucket`、`file_crc64`、分片参数；OSS 准备失败时回滚/不留下有效 ACTIVE 会话并返回脱敏错误
-  - [ ] 0 字节 OSS 文件：`totalChunks=0`，不调用分片上传/不生成 `uploadId`，仍固化对象键与存储类型，供完成阶段 `PutObject` 空对象
+  - [x] 当前系统模式为 OSS 时校验配置就绪；配置缺失/非法返回 503 `STORAGE_NOT_CONFIGURED`（不降级本地）
+  - [x] 分片约束校验：`totalChunks` 1–10000、单个 Part 100KB–5GB、非末尾分片不小于 100KB；若配置导致超限在创建会话时返回 `OSS_PART_LIMIT_EXCEEDED` 并拒绝（不自动调整分片大小；默认 5MB/10GB 不受影响）
+  - [x] 生成 `oss_object_key`（3.1）与 `oss_bucket` 快照；调用 `InitiateMultipartUpload` 设置正确 `Content-Type`（按现有扩展名 MIME 映射，服务端决定，不信任客户端），不设置 `Content-Disposition: attachment`
+  - [x] 短事务创建/更新会话并保存 `storage_type=OSS`、`oss_upload_id`、`oss_object_key`、`oss_bucket`、`file_crc64`、分片参数；OSS 准备失败时回滚/不留下有效 ACTIVE 会话并返回脱敏错误
+  - [x] 0 字节 OSS 文件：`totalChunks=0`，不调用分片上传/不生成 `uploadId`，仍固化对象键与存储类型，供完成阶段 `PutObject` 空对象
 - **独立交付测试 / 完成标准**：
-  - [ ] 集成测试（mock OSS）：普通多分片会话生成正确对象键/uploadId/Content-Type，无 attachment；0 字节会话不调用 multipart；分片参数超限被拒且错误码正确
-  - [ ] OSS Initiate 失败时无有效 ACTIVE 会话残留；配置缺失返回 `STORAGE_NOT_CONFIGURED`；日志不含密钥/请求头
+  - [x] 集成测试（mock OSS）：普通多分片会话生成正确对象键/uploadId/Content-Type，无 attachment；0 字节会话不调用 multipart；分片参数超限被拒且错误码正确
+  - [x] OSS Initiate 失败时无有效 ACTIVE 会话残留；配置缺失返回 `STORAGE_NOT_CONFIGURED`；日志不含密钥/请求头
+- **交付记录（2026-12-24）**：新增 `uploads/oss-part-limits.ts` 与测试，扩展 `uploads.service.ts` 与跨存储/准备测试；实现配置就绪、分片约束（1–10000、100KB–5GB、非末片≥100KB、0 字节特例）、对象键/bucket、事务外 Initiate（服务端 MIME、无 attachment）、失败 best-effort abort 与无 ACTIVE 残留、短事务落库、遗留无 uploadId 会话补齐/FAILED。专项 3 套件 24 用例、server 69 套件 516 用例、lint、typecheck、format:check 通过。低风险备注：遗留会话补齐未复核分片约束；0 字节遗留会话新 key 落库边界；保存失败后 abort 清理测试可补。交接见 `docs/handoffs/3.5-oss-session-prepare.md`。
 
 ### 3.6 OSS 上传 STS 凭证签发与 init 响应字段
 - **依赖**：1.3、3.5、0.5

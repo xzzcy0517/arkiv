@@ -11,7 +11,12 @@ import {
   validationError,
 } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
-import { createStorageError, storageNotConfigured } from '../common/errors/storage-errors';
+import {
+  createStorageError,
+  ossPartLimitExceeded,
+  ossUploadFailed,
+  storageNotConfigured,
+} from '../common/errors/storage-errors';
 import { KeyedMutex } from '../common/keyed-mutex';
 import { sanitizeLogErrorReason } from '../common/logging/log-redaction';
 import { AppConfigService } from '../config/app-config.service';
@@ -27,10 +32,17 @@ import {
 import { FileItem, toFileItem } from '../files/file.types';
 import { PrismaService } from '../prisma/prisma.service';
 import { SystemSettingsService } from '../settings/system-settings.service';
+import { InjectOssClient, type OssClient } from '../storage/oss/oss-client.types';
+import {
+  generateOssObjectKey,
+  OSS_OBJECT_KEY_STORAGE_MAX_LENGTH,
+} from '../storage/oss/oss-object-key';
+import { isValidOssObjectKey, isValidOssUploadId } from '../storage/oss/oss-protocol';
 import { StorageService } from '../storage/storage.types';
+import { checkOssPartConstraints, ossPartConstraintLimits } from './oss-part-limits';
 import { OssPartsReconcileService } from './oss-parts-reconcile.service';
 import { InitUploadDto } from './uploads.dto';
-import { resolveFileCrc64ForStorageType } from './uploads-crc64';
+import { FILE_CRC64_REQUIRED_MESSAGE, resolveFileCrc64ForStorageType } from './uploads-crc64';
 
 export interface UploadInitResult {
   sessionId: string;
@@ -72,6 +84,36 @@ const CHECKSUM_PATTERN = /^[0-9a-f]{32}$/;
 const STAT_CONCURRENCY = 32;
 const MAX_MERGE_NAME_CONFLICTS = 10;
 const MAX_NAME_ATTEMPTS = 1000;
+/** 与 upload_sessions.oss_upload_id VARCHAR(255) 对齐。 */
+const OSS_UPLOAD_ID_MAX_LENGTH = 255;
+
+interface OssCreatePlan {
+  userId: bigint;
+  sessionId: string;
+  fingerprint: string;
+  fileName: string;
+  totalSize: number;
+  chunkSize: number;
+  totalChunks: number;
+  fileHash: string;
+  fileCrc64: string;
+  objectKey: string;
+  bucket: string;
+  contentType: string;
+}
+
+type InitPhaseOneResult =
+  | { kind: 'local'; session: UploadSession; resumed: boolean }
+  | { kind: 'oss_prepared'; session: UploadSession; resumed: boolean }
+  | { kind: 'oss_legacy_prepare'; active: UploadSession; fileCrc64: string | null }
+  | { kind: 'oss_create_plan'; plan: OssCreatePlan };
+
+type SecondPhaseOutcome =
+  | { kind: 'created'; session: UploadSession }
+  | { kind: 'resumed_local'; session: UploadSession }
+  | { kind: 'resumed_oss_prepared'; session: UploadSession }
+  | { kind: 'resumed_oss_unprepared'; session: UploadSession }
+  | { kind: 'session_state'; session: UploadSession | null };
 
 class ChunkCorruptedError extends Error {
   constructor(public readonly chunkIndex: number) {
@@ -94,6 +136,7 @@ function isUniqueConstraintError(error: unknown): boolean {
 @Injectable()
 export class UploadsService implements OnApplicationBootstrap {
   private readonly chunkLocks = new KeyedMutex();
+  private readonly initLocks = new KeyedMutex();
   private readonly activeMerges = new Set<string>();
 
   constructor(
@@ -102,6 +145,7 @@ export class UploadsService implements OnApplicationBootstrap {
     private readonly config: AppConfigService,
     private readonly settings: SystemSettingsService,
     private readonly ossPartReconciler: OssPartsReconcileService,
+    @InjectOssClient() private readonly ossClient: OssClient,
     private readonly logger: PinoLogger,
   ) {
     this.logger.setContext(UploadsService.name);
@@ -165,92 +209,498 @@ export class UploadsService implements OnApplicationBootstrap {
     const totalChunks = calculateTotalChunks(dto.totalSize, chunkSize);
     const ttlMs = this.sessionTtlMs;
 
-    const { session, resumed } = await this.prisma.$transaction(
-      async (tx) => {
-        // 串行化同一用户的 init（行锁仅在短事务内持有）
-        await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`;
-        const now = new Date();
+    // 同一用户串行化 init：避免并发请求重复执行 OSS InitiateMultipartUpload；
+    // 跨实例并发仍由事务内用户行锁 + 二次检查保证只保留一个有效 ACTIVE 会话。
+    return this.initLocks.runExclusive(`user:${userId.toString()}`, async () => {
+      const first = await this.prisma.$transaction<InitPhaseOneResult>(
+        async (tx) => {
+          // 串行化同一用户的 init（行锁仅在短事务内持有，绝不在事务内等待 OSS 网络）
+          await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`;
+          const now = new Date();
 
-        // 过期但仍标记 ACTIVE 的旧会话不复用，顺手标记为 EXPIRED
-        await tx.uploadSession.updateMany({
-          where: {
-            userId,
-            fingerprint,
-            status: UploadSessionStatus.ACTIVE,
-            expiresAt: { lte: now },
-          },
-          data: { status: UploadSessionStatus.EXPIRED },
-        });
+          // 过期但仍标记 ACTIVE 的旧会话不复用，顺手标记为 EXPIRED
+          await tx.uploadSession.updateMany({
+            where: {
+              userId,
+              fingerprint,
+              status: UploadSessionStatus.ACTIVE,
+              expiresAt: { lte: now },
+            },
+            data: { status: UploadSessionStatus.EXPIRED },
+          });
 
-        // 续传匹配不限定存储类型：优先命中该用户该指纹的未过期 ACTIVE 会话，
-        // 并保持其原始 storageType（系统模式切换不改变已有会话的存储类型）。
-        const active = await tx.uploadSession.findFirst({
-          where: {
-            userId,
-            fingerprint,
-            status: UploadSessionStatus.ACTIVE,
-            expiresAt: { gt: now },
-          },
-          orderBy: { createdAt: 'desc' },
-        });
+          // 续传匹配不限定存储类型：优先命中该用户该指纹的未过期 ACTIVE 会话，
+          // 并保持其原始 storageType（系统模式切换不改变已有会话的存储类型）。
+          const active = await tx.uploadSession.findFirst({
+            where: {
+              userId,
+              fingerprint,
+              status: UploadSessionStatus.ACTIVE,
+              expiresAt: { gt: now },
+            },
+            orderBy: { createdAt: 'desc' },
+          });
 
-        const expiresAt = new Date(Date.now() + ttlMs);
-
-        if (active) {
-          if (active.totalSize !== BigInt(dto.totalSize) || active.originalName !== fileName) {
-            throw new AppException(
-              ErrorCode.CONFLICT,
-              '相同指纹的上传会话参数不一致，请重新选择文件上传',
-              409,
-            );
+          if (active) {
+            const resolved = await this.resolveActiveSessionTx(tx, active, dto, fileName, ttlMs);
+            if (resolved.kind === 'local') {
+              return { kind: 'local', session: resolved.session, resumed: true };
+            }
+            if (resolved.kind === 'oss_prepared') {
+              return { kind: 'oss_prepared', session: resolved.session, resumed: true };
+            }
+            // 3.3 之前遗留的未准备 OSS 会话：需要离开事务后生成对象键并 Initiate
+            return resolved;
           }
-          // 续传 OSS 会话必须依赖可用 OSS 配置，缺失/非法时明确报配置错误，绝不降级为本地会话。
-          if (active.storageType === StorageType.OSS) {
-            this.assertOssConfigured();
+
+          // 未命中活跃会话：按当前系统模式创建新会话并固化 storageType。
+          const storageType = await this.settings.getStorageMode();
+          if (storageType === StorageType.LOCAL) {
+            const fileCrc64 = resolveFileCrc64ForStorageType(StorageType.LOCAL, dto.fileCrc64);
+            const created = await tx.uploadSession.create({
+              data: {
+                id: randomUUID(),
+                userId,
+                fingerprint,
+                originalName: fileName,
+                totalSize: BigInt(dto.totalSize),
+                chunkSize,
+                totalChunks,
+                fileHash,
+                storageType: StorageType.LOCAL,
+                fileCrc64,
+                status: UploadSessionStatus.ACTIVE,
+                expiresAt: new Date(Date.now() + ttlMs),
+              },
+            });
+            return { kind: 'local', session: created, resumed: false };
           }
-          const fileCrc64 = resolveFileCrc64ForStorageType(active.storageType, dto.fileCrc64);
+
+          // OSS 新会话：先校验配置与分片限制，再离开事务执行 Initiate。
+          this.assertOssConfigured();
+          if (dto.totalSize > 0) {
+            const violation = checkOssPartConstraints({
+              totalSize: dto.totalSize,
+              chunkSize,
+              totalChunks,
+            });
+            if (violation) {
+              throw ossPartLimitExceeded({
+                details: {
+                  reason: violation.reason,
+                  totalChunks: violation.totalChunks,
+                  chunkSize: violation.chunkSize,
+                  totalSize: violation.totalSize,
+                  ...ossPartConstraintLimits(),
+                },
+              });
+            }
+          }
+          const fileCrc64 = this.requireOssFileCrc64(dto.fileCrc64);
+          const bucket = this.requireOssBucket();
+
+          if (dto.totalSize === 0) {
+            // 0 字节 OSS 文件：不调用分片上传、不生成 uploadId，仅固化对象键与存储类型。
+            const sessionId = randomUUID();
+            const objectKey = this.buildOssObjectKey(sessionId, fileName);
+            const created = await tx.uploadSession.create({
+              data: {
+                id: sessionId,
+                userId,
+                fingerprint,
+                originalName: fileName,
+                totalSize: BigInt(0),
+                chunkSize,
+                totalChunks: 0,
+                fileHash,
+                storageType: StorageType.OSS,
+                ossUploadId: null,
+                ossObjectKey: objectKey,
+                ossBucket: bucket,
+                fileCrc64,
+                status: UploadSessionStatus.ACTIVE,
+                expiresAt: new Date(Date.now() + ttlMs),
+              },
+            });
+            return { kind: 'oss_prepared', session: created, resumed: false };
+          }
+
+          const sessionId = randomUUID();
+          const objectKey = this.buildOssObjectKey(sessionId, fileName);
+          const contentType = mimeTypeForExtension(extractExtension(fileName));
+          return {
+            kind: 'oss_create_plan',
+            plan: {
+              userId,
+              sessionId,
+              fingerprint,
+              fileName,
+              totalSize: dto.totalSize,
+              chunkSize,
+              totalChunks,
+              fileHash,
+              fileCrc64,
+              objectKey,
+              bucket,
+              contentType,
+            },
+          };
+        },
+        { timeout: 10_000, maxWait: 5_000 },
+      );
+
+      if (first.kind === 'local') {
+        const chunkState = await this.getActualChunkState(first.session);
+        return this.buildInitResult(first.session, first.resumed, chunkState, startedAt);
+      }
+      if (first.kind === 'oss_prepared') {
+        const chunkState = await this.getOssChunkState(first.session);
+        return this.buildInitResult(first.session, first.resumed, chunkState, startedAt);
+      }
+      if (first.kind === 'oss_legacy_prepare') {
+        return this.prepareLegacyOssSession(first.active, first.fileCrc64, startedAt);
+      }
+      return this.createOssSessionFromPlan(first.plan, startedAt);
+    });
+  }
+
+  /**
+   * 校验并续传/补齐已命中的 ACTIVE 会话：
+   * - LOCAL：原流程完全不变；
+   * - OSS 且已准备（有 uploadId/objectKey，或 0 字节只有对象键）：刷新过期时间并补齐缺失快照；
+   * - OSS 但缺少 uploadId 或对象键（3.3 遗留会话）：返回待准备信息，由调用方在事务外 Initiate。
+   */
+  private async resolveActiveSessionTx(
+    tx: Prisma.TransactionClient,
+    active: UploadSession,
+    dto: InitUploadDto,
+    fileName: string,
+    ttlMs: number,
+  ): Promise<
+    | { kind: 'local'; session: UploadSession }
+    | { kind: 'oss_prepared'; session: UploadSession }
+    | { kind: 'oss_legacy_prepare'; active: UploadSession; fileCrc64: string | null }
+  > {
+    if (active.totalSize !== BigInt(dto.totalSize) || active.originalName !== fileName) {
+      throw new AppException(
+        ErrorCode.CONFLICT,
+        '相同指纹的上传会话参数不一致，请重新选择文件上传',
+        409,
+      );
+    }
+
+    const expiresAt = new Date(Date.now() + ttlMs);
+    if (active.storageType === StorageType.LOCAL) {
+      const fileCrc64 = resolveFileCrc64ForStorageType(StorageType.LOCAL, dto.fileCrc64);
+      const updated = await tx.uploadSession.update({
+        where: { id: active.id },
+        data: {
+          expiresAt,
+          // 旧会话未记录 CRC64 时用本次请求补齐；已有值保持不变。
+          ...(active.fileCrc64 === null && fileCrc64 !== null ? { fileCrc64 } : {}),
+        },
+      });
+      return { kind: 'local', session: updated };
+    }
+
+    // 续传 OSS 会话必须依赖可用 OSS 配置，缺失/非法时明确报配置错误，绝不降级为本地会话。
+    this.assertOssConfigured();
+    const fileCrc64 = resolveFileCrc64ForStorageType(StorageType.OSS, dto.fileCrc64);
+    const bucket = this.requireOssBucket();
+
+    if (active.totalChunks === 0) {
+      // 0 字节会话无需 uploadId；若历史数据缺少对象键/桶快照则补齐，不调用任何 OSS 接口。
+      const objectKey =
+        active.ossObjectKey &&
+        active.ossObjectKey.length <= OSS_OBJECT_KEY_STORAGE_MAX_LENGTH &&
+        isValidOssObjectKey(active.ossObjectKey)
+          ? active.ossObjectKey
+          : this.buildOssObjectKey(active.id, active.originalName);
+      const updated = await tx.uploadSession.update({
+        where: { id: active.id },
+        data: {
+          expiresAt,
+          ...(active.fileCrc64 === null && fileCrc64 !== null ? { fileCrc64 } : {}),
+          ...(active.ossObjectKey ? {} : { ossObjectKey: objectKey }),
+          ...(active.ossBucket ? {} : { ossBucket: bucket }),
+        },
+      });
+      return { kind: 'oss_prepared', session: updated };
+    }
+
+    if (active.ossUploadId && active.ossObjectKey) {
+      const updated = await tx.uploadSession.update({
+        where: { id: active.id },
+        data: {
+          expiresAt,
+          ...(active.fileCrc64 === null && fileCrc64 !== null ? { fileCrc64 } : {}),
+          ...(active.ossBucket ? {} : { ossBucket: bucket }),
+        },
+      });
+      return { kind: 'oss_prepared', session: updated };
+    }
+
+    return { kind: 'oss_legacy_prepare', active, fileCrc64 };
+  }
+
+  /**
+   * 准备 3.3 遗留的未准备 OSS 会话：在事务外生成对象键并 InitiateMultipartUpload，
+   * 成功后用短事务写回 uploadId/objectKey/bucket/过期时间。失败时将原会话标记 FAILED，
+   * 保证不留下无 uploadId 的 ACTIVE 坏会话；Initiate 失败返回脱敏的 OSS_UPLOAD_FAILED。
+   */
+  private async prepareLegacyOssSession(
+    active: UploadSession,
+    fileCrc64: string | null,
+    startedAt: number,
+  ): Promise<UploadInitResult> {
+    const contentType = mimeTypeForExtension(extractExtension(active.originalName));
+    let objectKey: string | undefined;
+    let uploadId: string;
+    try {
+      objectKey =
+        active.ossObjectKey &&
+        active.ossObjectKey.length <= OSS_OBJECT_KEY_STORAGE_MAX_LENGTH &&
+        isValidOssObjectKey(active.ossObjectKey)
+          ? active.ossObjectKey
+          : this.buildOssObjectKey(active.id, active.originalName);
+      const initiated = await this.ossClient.initiateMultipartUpload({ objectKey, contentType });
+      uploadId = this.requireInitiatedUploadId(initiated.uploadId);
+    } catch (error) {
+      const sanitized = this.toSanitizedOssInitError(error);
+      await this.markOssResumePreparationFailed(active);
+      this.logOssPrepareFailure(active.id, objectKey, sanitized, startedAt);
+      throw sanitized;
+    }
+
+    const bucket = this.requireOssBucket();
+    const ttlMs = this.sessionTtlMs;
+    let outcome: SecondPhaseOutcome;
+    try {
+      outcome = await this.prisma.$transaction<SecondPhaseOutcome>(
+        async (tx) => {
+          await tx.$queryRaw`SELECT id FROM users WHERE id = ${active.userId} FOR UPDATE`;
+          const now = new Date();
+          const current = await tx.uploadSession.findUnique({ where: { id: active.id } });
+          if (!current) {
+            return { kind: 'session_state', session: null };
+          }
+          if (current.storageType !== StorageType.OSS) {
+            return { kind: 'session_state', session: current };
+          }
+          if (current.status !== UploadSessionStatus.ACTIVE || current.expiresAt <= now) {
+            return { kind: 'session_state', session: current };
+          }
+          if (current.ossUploadId && current.ossObjectKey) {
+            // 并发请求已先完成准备：保留已有的 uploadId/对象键，清理本次多余的上传任务。
+            const updated = await tx.uploadSession.update({
+              where: { id: current.id },
+              data: {
+                expiresAt: new Date(Date.now() + ttlMs),
+                ...(current.fileCrc64 === null && fileCrc64 !== null ? { fileCrc64 } : {}),
+                ...(current.ossBucket ? {} : { ossBucket: bucket }),
+              },
+            });
+            return { kind: 'resumed_oss_prepared', session: updated };
+          }
           const updated = await tx.uploadSession.update({
-            where: { id: active.id },
+            where: { id: current.id },
             data: {
-              expiresAt,
-              // 旧会话未记录 CRC64 时用本次请求补齐；已有值保持不变。
-              ...(active.fileCrc64 === null && fileCrc64 !== null ? { fileCrc64 } : {}),
+              expiresAt: new Date(Date.now() + ttlMs),
+              ossUploadId: uploadId,
+              ossObjectKey: objectKey,
+              ossBucket: bucket,
+              ...(current.fileCrc64 === null && fileCrc64 !== null ? { fileCrc64 } : {}),
             },
           });
-          return { session: updated, resumed: true };
-        }
+          // 旧占位会话不应存在有效分片记录；新 uploadId 从空分片开始。
+          await tx.uploadChunk.deleteMany({ where: { sessionId: current.id } });
+          return { kind: 'created', session: updated };
+        },
+        { timeout: 10_000, maxWait: 5_000 },
+      );
+    } catch (error) {
+      await this.abortInitiatedOssUpload(objectKey, uploadId, active.id);
+      throw error;
+    }
 
-        // 未命中活跃会话：按当前系统模式创建新会话并固化 storageType。
-        const storageType = await this.settings.getStorageMode();
-        if (storageType === StorageType.OSS) {
-          this.assertOssConfigured();
-        }
-        const fileCrc64 = resolveFileCrc64ForStorageType(storageType, dto.fileCrc64);
-        const created = await tx.uploadSession.create({
-          data: {
-            id: randomUUID(),
-            userId,
-            fingerprint,
-            originalName: fileName,
-            totalSize: BigInt(dto.totalSize),
-            chunkSize,
-            totalChunks,
-            fileHash,
-            storageType,
-            fileCrc64,
-            status: UploadSessionStatus.ACTIVE,
-            expiresAt,
-          },
-        });
-        return { session: created, resumed: false };
-      },
-      { timeout: 10_000, maxWait: 5_000 },
-    );
+    if (outcome.kind === 'session_state') {
+      await this.abortInitiatedOssUpload(objectKey, uploadId, active.id);
+      if (!outcome.session) {
+        throw notFound('上传会话不存在');
+      }
+      if (outcome.session.storageType === StorageType.OSS) {
+        throw this.stateException(outcome.session);
+      }
+      throw new AppException(ErrorCode.CONFLICT, '上传会话状态已变化，请重试', 409);
+    }
+    if (outcome.kind === 'resumed_oss_prepared') {
+      await this.abortInitiatedOssUpload(objectKey, uploadId, active.id);
+      const chunkState = await this.getOssChunkState(outcome.session);
+      return this.buildInitResult(outcome.session, true, chunkState, startedAt);
+    }
+    // outcome.kind === 'created'：原会话已成功补齐 uploadId/对象键，按续传返回（无已上传分片）。
+    const chunkState = this.buildChunkState(new Set<number>(), outcome.session.totalChunks);
+    return this.buildInitResult(outcome.session, true, chunkState, startedAt);
+  }
 
-    const chunkState =
-      session.storageType === StorageType.OSS
-        ? await this.getOssChunkState(session)
-        : await this.getActualChunkState(session);
+  /**
+   * 按第一阶段计划创建 OSS 会话：先调用 InitiateMultipartUpload（0 字节已在事务内处理），
+   * 再用短事务写入会话；任一步失败都中止已创建的 OSS 上传任务（尽力）且不留下 ACTIVE 会话。
+   */
+  private async createOssSessionFromPlan(
+    plan: OssCreatePlan,
+    startedAt: number,
+  ): Promise<UploadInitResult> {
+    let uploadId: string;
+    try {
+      const initiated = await this.ossClient.initiateMultipartUpload({
+        objectKey: plan.objectKey,
+        contentType: plan.contentType,
+      });
+      uploadId = this.requireInitiatedUploadId(initiated.uploadId);
+    } catch (error) {
+      const sanitized = this.toSanitizedOssInitError(error);
+      this.logOssPrepareFailure(plan.sessionId, plan.objectKey, sanitized, startedAt);
+      throw sanitized;
+    }
+
+    const ttlMs = this.sessionTtlMs;
+    let outcome: SecondPhaseOutcome;
+    try {
+      outcome = await this.prisma.$transaction<SecondPhaseOutcome>(
+        async (tx) => {
+          await tx.$queryRaw`SELECT id FROM users WHERE id = ${plan.userId} FOR UPDATE`;
+          const now = new Date();
+          await tx.uploadSession.updateMany({
+            where: {
+              userId: plan.userId,
+              fingerprint: plan.fingerprint,
+              status: UploadSessionStatus.ACTIVE,
+              expiresAt: { lte: now },
+            },
+            data: { status: UploadSessionStatus.EXPIRED },
+          });
+          const active = await tx.uploadSession.findFirst({
+            where: {
+              userId: plan.userId,
+              fingerprint: plan.fingerprint,
+              status: UploadSessionStatus.ACTIVE,
+              expiresAt: { gt: now },
+            },
+            orderBy: { createdAt: 'desc' },
+          });
+          if (active) {
+            if (
+              active.totalSize !== BigInt(plan.totalSize) ||
+              active.originalName !== plan.fileName
+            ) {
+              throw new AppException(
+                ErrorCode.CONFLICT,
+                '相同指纹的上传会话参数不一致，请重新选择文件上传',
+                409,
+              );
+            }
+            if (active.storageType === StorageType.LOCAL) {
+              const fileCrc64 = resolveFileCrc64ForStorageType(StorageType.LOCAL, plan.fileCrc64);
+              const updated = await tx.uploadSession.update({
+                where: { id: active.id },
+                data: {
+                  expiresAt: new Date(Date.now() + ttlMs),
+                  ...(active.fileCrc64 === null && fileCrc64 !== null ? { fileCrc64 } : {}),
+                },
+              });
+              return { kind: 'resumed_local', session: updated };
+            }
+            this.assertOssConfigured();
+            const fileCrc64 = this.requireOssFileCrc64(plan.fileCrc64);
+            const bucket = this.requireOssBucket();
+            if (active.totalChunks === 0) {
+              const objectKey =
+                active.ossObjectKey && isValidOssObjectKey(active.ossObjectKey)
+                  ? active.ossObjectKey
+                  : this.buildOssObjectKey(active.id, active.originalName);
+              const updated = await tx.uploadSession.update({
+                where: { id: active.id },
+                data: {
+                  expiresAt: new Date(Date.now() + ttlMs),
+                  ...(active.fileCrc64 === null ? { fileCrc64 } : {}),
+                  ...(active.ossObjectKey ? {} : { ossObjectKey: objectKey }),
+                  ...(active.ossBucket ? {} : { ossBucket: bucket }),
+                },
+              });
+              return { kind: 'resumed_oss_prepared', session: updated };
+            }
+            if (active.ossUploadId && active.ossObjectKey) {
+              const updated = await tx.uploadSession.update({
+                where: { id: active.id },
+                data: {
+                  expiresAt: new Date(Date.now() + ttlMs),
+                  ...(active.fileCrc64 === null ? { fileCrc64 } : {}),
+                  ...(active.ossBucket ? {} : { ossBucket: bucket }),
+                },
+              });
+              return { kind: 'resumed_oss_prepared', session: updated };
+            }
+            return { kind: 'resumed_oss_unprepared', session: active };
+          }
+
+          const created = await tx.uploadSession.create({
+            data: {
+              id: plan.sessionId,
+              userId: plan.userId,
+              fingerprint: plan.fingerprint,
+              originalName: plan.fileName,
+              totalSize: BigInt(plan.totalSize),
+              chunkSize: plan.chunkSize,
+              totalChunks: plan.totalChunks,
+              fileHash: plan.fileHash,
+              storageType: StorageType.OSS,
+              ossUploadId: uploadId,
+              ossObjectKey: plan.objectKey,
+              ossBucket: plan.bucket,
+              fileCrc64: plan.fileCrc64,
+              status: UploadSessionStatus.ACTIVE,
+              expiresAt: new Date(Date.now() + ttlMs),
+            },
+          });
+          return { kind: 'created', session: created };
+        },
+        { timeout: 10_000, maxWait: 5_000 },
+      );
+    } catch (error) {
+      await this.abortInitiatedOssUpload(plan.objectKey, uploadId, plan.sessionId);
+      throw error;
+    }
+
+    if (outcome.kind === 'created') {
+      const chunkState = this.buildChunkState(new Set<number>(), outcome.session.totalChunks);
+      return this.buildInitResult(outcome.session, false, chunkState, startedAt);
+    }
+
+    await this.abortInitiatedOssUpload(plan.objectKey, uploadId, plan.sessionId);
+    if (outcome.kind === 'resumed_local') {
+      const chunkState = await this.getActualChunkState(outcome.session);
+      return this.buildInitResult(outcome.session, true, chunkState, startedAt);
+    }
+    if (outcome.kind === 'resumed_oss_prepared') {
+      const chunkState = await this.getOssChunkState(outcome.session);
+      return this.buildInitResult(outcome.session, true, chunkState, startedAt);
+    }
+    if (outcome.kind === 'resumed_oss_unprepared') {
+      throw new AppException(ErrorCode.CONFLICT, '检测到其他上传会话正在初始化，请稍后重试', 409);
+    }
+    if (!outcome.session) {
+      throw notFound('上传会话不存在');
+    }
+    throw this.stateException(outcome.session);
+  }
+
+  private buildInitResult(
+    session: UploadSession,
+    resumed: boolean,
+    chunkState: UploadSessionChunkState,
+    startedAt: number,
+  ): UploadInitResult {
     this.logger.info(
       {
         storageType: session.storageType,
@@ -279,6 +729,142 @@ export class UploadsService implements OnApplicationBootstrap {
   private assertOssConfigured(): void {
     if (!this.config.isOssConfigReady('OSS')) {
       throw storageNotConfigured();
+    }
+  }
+
+  private requireOssBucket(): string {
+    const bucket = this.config.ossBucket;
+    if (!bucket) {
+      throw storageNotConfigured();
+    }
+    return bucket;
+  }
+
+  private requireOssFileCrc64(fileCrc64: unknown): string {
+    const resolved = resolveFileCrc64ForStorageType(StorageType.OSS, fileCrc64);
+    if (resolved === null) {
+      throw validationError('请求参数校验失败', [
+        { field: 'fileCrc64', message: FILE_CRC64_REQUIRED_MESSAGE },
+      ]);
+    }
+    return resolved;
+  }
+
+  private buildOssObjectKey(sessionId: string, fileName: string): string {
+    return generateOssObjectKey({
+      uploadPrefix: this.config.ossUploadPrefix,
+      sessionId,
+      fileName,
+    });
+  }
+
+  private requireInitiatedUploadId(uploadId: unknown): string {
+    if (
+      typeof uploadId !== 'string' ||
+      uploadId.length > OSS_UPLOAD_ID_MAX_LENGTH ||
+      !isValidOssUploadId(uploadId)
+    ) {
+      throw createStorageError('OSS_UPLOAD_FAILED', {
+        message: 'OSS 初始化分片上传返回异常，请稍后重试',
+      });
+    }
+    return uploadId;
+  }
+
+  private toSanitizedOssInitError(error: unknown): AppException {
+    if (
+      error instanceof AppException &&
+      (error.code === ErrorCode.STORAGE_NOT_CONFIGURED ||
+        error.code === ErrorCode.OSS_UPLOAD_FAILED)
+    ) {
+      return error;
+    }
+    return ossUploadFailed(error);
+  }
+
+  private logOssPrepareFailure(
+    sessionId: string,
+    objectKey: string | undefined,
+    error: AppException,
+    startedAt: number,
+  ): void {
+    this.logger.error(
+      {
+        storageType: StorageType.OSS,
+        sessionId,
+        ...(objectKey ? { objectKey } : {}),
+        operation: 'initiateMultipartUpload',
+        outcome: 'failure',
+        durationMs: Date.now() - startedAt,
+        errorCode: error.code,
+        err: sanitizeLogErrorReason(error),
+      },
+      'OSS 上传会话准备失败',
+    );
+  }
+
+  private async markOssResumePreparationFailed(active: UploadSession): Promise<void> {
+    try {
+      await this.prisma.$transaction(
+        async (tx) => {
+          const updated = await tx.uploadSession.updateMany({
+            where: {
+              id: active.id,
+              status: UploadSessionStatus.ACTIVE,
+              storageType: StorageType.OSS,
+              ossUploadId: active.ossUploadId,
+              ossObjectKey: active.ossObjectKey,
+            },
+            data: { status: UploadSessionStatus.FAILED },
+          });
+          if (updated.count > 0) {
+            await tx.uploadChunk.deleteMany({ where: { sessionId: active.id } });
+          }
+        },
+        { timeout: 10_000, maxWait: 5_000 },
+      );
+    } catch (error) {
+      this.logger.warn(
+        {
+          storageType: StorageType.OSS,
+          sessionId: active.id,
+          outcome: 'failure',
+          err: sanitizeLogErrorReason(error),
+        },
+        '标记 OSS 上传会话准备失败状态失败',
+      );
+    }
+  }
+
+  private async abortInitiatedOssUpload(
+    objectKey: string,
+    uploadId: string,
+    sessionId: string,
+  ): Promise<void> {
+    try {
+      await this.ossClient.abortMultipartUpload({ objectKey, uploadId });
+      this.logger.info(
+        {
+          storageType: StorageType.OSS,
+          sessionId,
+          objectKey,
+          operation: 'abortMultipartUpload',
+          outcome: 'success',
+        },
+        '已清理未使用的 OSS 分片上传任务',
+      );
+    } catch (error) {
+      this.logger.warn(
+        {
+          storageType: StorageType.OSS,
+          sessionId,
+          objectKey,
+          operation: 'abortMultipartUpload',
+          outcome: 'failure',
+          err: sanitizeLogErrorReason(error),
+        },
+        '清理未使用的 OSS 分片上传任务失败，将由清理任务兜底',
+      );
     }
   }
 
