@@ -21,6 +21,7 @@ import { InitUploadDto } from './uploads.dto';
 import {
   OssPartReportResult,
   UploadChunkResult,
+  UploadCredentialsResult,
   UploadInitResult,
   UploadSessionQueryResult,
   UploadsService,
@@ -49,6 +50,21 @@ export class UploadsController {
     @Body() dto: InitUploadDto,
   ): Promise<UploadInitResult> {
     return this.uploadsService.init(requireUserId(user), dto);
+  }
+
+  /**
+   * 为 OSS 上传会话重新签发同一对象键的短期 STS 凭证（临时凭证续期）。
+   * 仅 OSS ACTIVE 未过期会话可用；不返回新 uploadId、不改变对象键、不延长会话过期时间。
+   * 响应禁止缓存，临时凭证不落库、不写日志。
+   */
+  @Post(':sessionId/credentials')
+  @HttpCode(HttpStatus.OK)
+  @Header('Cache-Control', 'no-store')
+  async renewCredentials(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('sessionId') sessionId: string,
+  ): Promise<UploadCredentialsResult> {
+    return this.uploadsService.renewCredentials(requireUserId(user), sessionId);
   }
 
   @Get(':sessionId')

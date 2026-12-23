@@ -411,12 +411,13 @@
 - **依赖**：3.6、0.5
 - **功能目标**：新增 `POST /api/uploads/:sessionId/credentials`，为长耗时上传重新签发同一对象键的短期 STS 凭证。
 - **实现清单**：
-  - [ ] 仅 OSS 会话可用（本地返回 `STORAGE_TYPE_MISMATCH`）；校验登录、会话归属（非本人 404）、状态 `ACTIVE` 且未过期；过期会话返回 `SESSION_EXPIRED`
-  - [ ] 重新调用 AssumeRole，Session Policy 仍精确限制同一 `objectKey` 与 `oss:PutObject`；不返回新 `uploadId`、不改变对象键、不延长会话 `expiresAt`
-  - [ ] 响应结构与 init 的凭证字段一致，`Cache-Control: no-store`；凭证不落库、不写日志；失败 `OSS_STS_FAILED` 脱敏
+  - [x] 仅 OSS 会话可用（本地返回 `STORAGE_TYPE_MISMATCH`）；校验登录、会话归属（非本人 404）、状态 `ACTIVE` 且未过期；过期会话返回 `SESSION_EXPIRED`
+  - [x] 重新调用 AssumeRole，Session Policy 仍精确限制同一 `objectKey` 与 `oss:PutObject`；不返回新 `uploadId`、不改变对象键、不延长会话 `expiresAt`
+  - [x] 响应结构与 init 的凭证字段一致，`Cache-Control: no-store`；凭证不落库、不写日志；失败 `OSS_STS_FAILED` 脱敏
 - **独立交付测试 / 完成标准**：
-  - [ ] 集成测试：续期成功返回新 mock 凭证且对象键/uploadId 不变、会话 `expiresAt` 不变；过期返回 `SESSION_EXPIRED`；本地/取消/合并状态拒绝
-  - [ ] 非本人 404、匿名 401；Session Policy 断言仅限同一对象键；响应无缓存头与日志脱敏测试通过
+  - [x] 集成测试：续期成功返回新 mock 凭证且对象键/uploadId 不变、会话 `expiresAt` 不变；过期返回 `SESSION_EXPIRED`；本地/取消/合并状态拒绝
+  - [x] 非本人 404、匿名 401；Session Policy 断言仅限同一对象键；响应无缓存头与日志脱敏测试通过
+- **交付记录（2026-12-24）**：扩展 `uploads.controller.ts`/service，新增 `uploads-oss-credentials-renewal.spec.ts`；`POST /api/uploads/:sessionId/credentials` 仅 OSS，401/404/410/409 语义齐全，同一会话名与对象键精确 `oss:PutObject` Session Policy，不写库不改 uploadId/对象键/会话过期时间；响应 `{ storageType, uploadId, objectKey, customDomain, credentials, expiresAt }`，成功/错误均 `no-store`；STS 失败 502 脱敏且会话保持 ACTIVE。专项 10 用例、server 76 套件 616 用例、lint、typecheck、format:check 通过。低风险备注：续期响应为顶层结构，与 init 的 `oss` 对象不完全同构，前端 5.1/5.7 按契约对接；续期与取消/过期并发未加行锁。交接见 `docs/handoffs/3.11-credentials-renewal.md`。
 
 ### 3.12 取消 OSS 上传会话
 - **依赖**：3.5、3.4、0.4

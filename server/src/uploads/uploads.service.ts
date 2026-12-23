@@ -92,6 +92,23 @@ export interface UploadInitResult {
   oss?: UploadInitOssInfo;
 }
 
+/**
+ * 临时凭证续期响应（POST /api/uploads/:sessionId/credentials）。
+ * 结构对应 init 响应中的 OSS 凭证字段，不返回会话分片状态，也不改变会话本身：
+ * - uploadId/objectKey 为会话创建时固化的值（0 字节 OSS 会话 uploadId 为 null）；
+ * - credentials 为本次重新 AssumeRole 得到的新短期凭证，不落库、不写日志；
+ * - expiresAt 为上传会话过期时间，与续期前一致（不延长会话）。
+ */
+export interface UploadCredentialsResult {
+  storageType: StorageType;
+  uploadId: string | null;
+  objectKey: string;
+  customDomain: string;
+  credentials: UploadInitOssCredentials;
+  /** 上传会话过期时间（ISO 8601 UTC），续期前后保持不变。 */
+  expiresAt: string;
+}
+
 export interface UploadSessionChunkState {
   uploadedChunks: number[];
   missingChunks: number[];
@@ -1131,7 +1148,7 @@ export class UploadsService implements OnApplicationBootstrap {
         objectKey,
       });
     } catch (error) {
-      const failure = this.toSanitizedStsInitError(error);
+      const failure = this.toSanitizedStsError(error);
       await this.handleOssInitStsFailure(session, cleanupOnStsFailure);
       this.logOssStsFailure(session, objectKey, failure, cleanupOnStsFailure, startedAt);
       throw failure;
@@ -1155,7 +1172,7 @@ export class UploadsService implements OnApplicationBootstrap {
     return customDomain;
   }
 
-  private toSanitizedStsInitError(error: unknown): AppException {
+  private toSanitizedStsError(error: unknown): AppException {
     if (
       error instanceof AppException &&
       (error.code === ErrorCode.OSS_STS_FAILED || error.code === ErrorCode.STORAGE_NOT_CONFIGURED)
@@ -1163,6 +1180,31 @@ export class UploadsService implements OnApplicationBootstrap {
       return error;
     }
     return ossStsFailed(error);
+  }
+
+  private logOssStsRenewalFailure(
+    session: UploadSession,
+    objectKey: string,
+    error: AppException,
+    startedAt: number,
+  ): void {
+    const info = getStsClientErrorInfo(error);
+    this.logger.error(
+      {
+        storageType: StorageType.OSS,
+        sessionId: session.id,
+        objectKey,
+        operation: 'renewUploadCredentials',
+        outcome: 'failure',
+        errorCode: error.code,
+        ...(info?.ossCode ? { ossCode: info.ossCode } : {}),
+        ...(info?.requestId ? { requestId: info.requestId } : {}),
+        ...(info ? { retryable: info.retryable } : {}),
+        durationMs: Date.now() - startedAt,
+        err: sanitizeLogErrorReason(error),
+      },
+      'OSS 上传会话临时凭证续期失败',
+    );
   }
 
   private logOssStsFailure(
@@ -1922,6 +1964,67 @@ export class UploadsService implements OnApplicationBootstrap {
       fileHash: session.fileHash,
       uploadedChunks: chunkState.uploadedChunks,
       missingChunks: chunkState.missingChunks,
+      expiresAt: session.expiresAt.toISOString(),
+    };
+  }
+
+  /**
+   * 临时凭证续期（POST /api/uploads/:sessionId/credentials）：
+   * - 仅 OSS 会话可用：本地会话返回 409 STORAGE_TYPE_MISMATCH；
+   * - 校验登录用户归属（非本人/不存在统一 404）与 ACTIVE 且未过期状态，
+   *   过期返回 410 SESSION_EXPIRED，MERGING/已结束状态沿用现有状态语义；
+   * - 重新调用 1.3 AssumeRole，Session Policy 仍精确限制同一 objectKey 且仅 oss:PutObject；
+   *   不返回新 uploadId、不改变对象键、不延长会话 expiresAt（全程不写数据库）；
+   * - 0 字节 OSS 会话（无 uploadId）同样按配置签发凭证并返回 uploadId=null；
+   * - 临时凭证不落库、不写日志；STS 失败返回脱敏 OSS_STS_FAILED，会话保持 ACTIVE 可重试。
+   */
+  async renewCredentials(userId: bigint, sessionId: string): Promise<UploadCredentialsResult> {
+    const startedAt = Date.now();
+    const session = await this.requireSessionForUser(sessionId, userId);
+    if (session.storageType !== StorageType.OSS) {
+      throw storageTypeMismatch();
+    }
+    this.assertSessionActive(session);
+
+    const objectKey = session.ossObjectKey;
+    if (!objectKey) {
+      throw ossUploadFailed(undefined, { message: 'OSS 上传会话缺少对象键，请重新上传' });
+    }
+    if (session.totalChunks > 0 && !session.ossUploadId) {
+      throw ossUploadFailed(undefined, { message: 'OSS 上传会话缺少 uploadId，请重新上传' });
+    }
+    const customDomain = this.requireOssCustomDomain();
+
+    let credentials: UploadInitOssCredentials;
+    try {
+      credentials = await this.ossStsCredentials.createUploadCredentials({
+        sessionId: session.id,
+        objectKey,
+      });
+    } catch (error) {
+      const failure = this.toSanitizedStsError(error);
+      this.logOssStsRenewalFailure(session, objectKey, failure, startedAt);
+      throw failure;
+    }
+
+    this.logger.info(
+      {
+        storageType: StorageType.OSS,
+        sessionId: session.id,
+        objectKey,
+        operation: 'renewUploadCredentials',
+        outcome: 'success',
+        durationMs: Date.now() - startedAt,
+      },
+      'OSS 上传会话临时凭证续期成功',
+    );
+
+    return {
+      storageType: StorageType.OSS,
+      uploadId: session.ossUploadId,
+      objectKey,
+      customDomain,
+      credentials,
       expiresAt: session.expiresAt.toISOString(),
     };
   }
