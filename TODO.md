@@ -401,10 +401,11 @@
 - **依赖**：3.5
 - **功能目标**：确保本地二进制分片接口只服务本地会话，OSS 会话调用返回明确类型不匹配，防止前端路由错配。
 - **实现清单**：
-  - [ ] `PUT /api/uploads/:sessionId/chunks/:index` 在处理前检查会话 `storageType`：OSS 会话返回 `STORAGE_TYPE_MISMATCH`，不写入记录/不触碰磁盘
-  - [ ] 本地会话行为、流式读取、校验、幂等与现有测试保持完全一致
+  - [x] `PUT /api/uploads/:sessionId/chunks/:index` 在处理前检查会话 `storageType`：OSS 会话返回 `STORAGE_TYPE_MISMATCH`，不写入记录/不触碰磁盘
+  - [x] 本地会话行为、流式读取、校验、幂等与现有测试保持完全一致
 - **独立交付测试 / 完成标准**：
-  - [ ] 集成测试：OSS 会话调用本地分片接口返回 `STORAGE_TYPE_MISMATCH` 且无副作用；本地会话所有既有分片测试通过
+  - [x] 集成测试：OSS 会话调用本地分片接口返回 `STORAGE_TYPE_MISMATCH` 且无副作用；本地会话所有既有分片测试通过
+- **交付记录（2026-12-24）**：扩展 `uploads.controller.ts`/service，新增 `uploads-chunks-storage-guard.spec.ts`；本地分片接口顺序为归属 404 → storageType 守卫（OSS 409 `STORAGE_TYPE_MISMATCH`，不读 body/不写库/不触盘）→ 状态/索引/范围/流式落盘；事务内二次防御校验；非本人非法索引统一 404，本地行为无回归。专项 4 套件 28 用例、server 75 套件 606 用例、lint、typecheck、format:check 通过。交接见 `docs/handoffs/3.10-local-chunk-guard.md`。
 
 ### 3.11 临时凭证续期接口
 - **依赖**：3.6、0.5

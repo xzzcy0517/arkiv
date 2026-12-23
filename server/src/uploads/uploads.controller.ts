@@ -13,7 +13,7 @@ import {
 } from '@nestjs/common';
 import { Request } from 'express';
 import { parseBigIntId } from '../common/bigint';
-import { badRequest, unauthenticated } from '../common/errors/app.exception';
+import { unauthenticated } from '../common/errors/app.exception';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { FileItem } from '../files/file.types';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
@@ -32,17 +32,6 @@ function requireUserId(user: AuthenticatedUser): bigint {
     throw unauthenticated('请先登录或登录已过期');
   }
   return userId;
-}
-
-function parseChunkIndex(raw: string): number {
-  if (!/^\d{1,15}$/.test(raw)) {
-    throw badRequest('分片序号不合法');
-  }
-  const index = Number(raw);
-  if (!Number.isSafeInteger(index)) {
-    throw badRequest('分片序号不合法');
-  }
-  return index;
 }
 
 @Controller('uploads')
@@ -88,6 +77,11 @@ export class UploadsController {
     return this.uploadsService.complete(requireUserId(user), sessionId);
   }
 
+  /**
+   * 接收本地二进制分片（仅本地会话）。
+   * 会话归属、存储类型与状态检查在 service 内按顺序执行；OSS 会话返回
+   * `STORAGE_TYPE_MISMATCH`，不写记录也不触碰磁盘。
+   */
   @Put(':sessionId/chunks/:index')
   async uploadChunk(
     @CurrentUser() user: AuthenticatedUser,
@@ -95,8 +89,7 @@ export class UploadsController {
     @Param('index') indexRaw: string,
     @Req() req: Request,
   ): Promise<UploadChunkResult> {
-    const chunkIndex = parseChunkIndex(indexRaw);
-    return this.uploadsService.uploadChunk(requireUserId(user), sessionId, chunkIndex, req);
+    return this.uploadsService.uploadChunk(requireUserId(user), sessionId, indexRaw, req);
   }
 
   /**

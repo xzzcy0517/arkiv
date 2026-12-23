@@ -131,6 +131,19 @@ const MAX_MERGE_NAME_CONFLICTS = 10;
 const MAX_NAME_ATTEMPTS = 1000;
 /** 与 upload_sessions.oss_upload_id VARCHAR(255) 对齐。 */
 const OSS_UPLOAD_ID_MAX_LENGTH = 255;
+const CHUNK_INDEX_PATTERN = /^\d{1,15}$/;
+
+/**
+ * 解析本地分片路径中的序号格式；非法格式返回 null。
+ * 调用方需先完成会话归属与存储类型校验，再抛出 400 或 409 STORAGE_TYPE_MISMATCH。
+ */
+function tryParseChunkIndex(raw: string): number | null {
+  if (!CHUNK_INDEX_PATTERN.test(raw)) {
+    return null;
+  }
+  const index = Number(raw);
+  return Number.isSafeInteger(index) ? index : null;
+}
 
 /**
  * STS 签发失败后对 OSS 会话的处置策略：
@@ -1407,6 +1420,21 @@ export class UploadsService implements OnApplicationBootstrap {
     return session;
   }
 
+  /**
+   * 本地分片接口专用：先校验会话归属（非本人/不存在统一 404），再校验会话存储类型
+   * （OSS 会话返回 409 STORAGE_TYPE_MISMATCH），避免向非本人泄露会话存在性或存储类型。
+   */
+  private async requireLocalSessionForUpload(
+    sessionId: string,
+    userId: bigint,
+  ): Promise<UploadSession> {
+    const session = await this.requireSessionForUser(sessionId, userId);
+    if (session.storageType !== StorageType.LOCAL) {
+      throw storageTypeMismatch();
+    }
+    return session;
+  }
+
   private stateException(session: Pick<UploadSession, 'status' | 'expiresAt'>): AppException {
     if (
       session.status === UploadSessionStatus.EXPIRED ||
@@ -1483,20 +1511,30 @@ export class UploadsService implements OnApplicationBootstrap {
   }
 
   /**
-   * 接收原始分片流并落盘、幂等写入分片记录。
-   * 同一 (sessionId, chunkIndex) 在进程内串行处理，配合数据库唯一约束保证无脏数据。
+   * 接收本地分片原始流并落盘、幂等写入分片记录（仅 LOCAL 会话）：
+   * - 先按会话归属（非本人 404）→ 存储类型（OSS 会话 409 STORAGE_TYPE_MISMATCH）→
+   *   序号格式/状态/范围/请求头顺序校验；OSS 会话不读取请求体、不写记录、不触碰磁盘；
+   * - 同一 (sessionId, chunkIndex) 在进程内串行处理，配合数据库唯一约束保证无脏数据。
    */
   async uploadChunk(
     userId: bigint,
     sessionId: string,
-    chunkIndex: number,
+    indexRaw: string,
     req: Request,
   ): Promise<UploadChunkResult> {
-    return this.chunkLocks.runExclusive(`${sessionId}:${chunkIndex}`, async () => {
+    const parsedIndex = tryParseChunkIndex(indexRaw);
+    if (parsedIndex === null) {
+      // 保持归属/类型优先级：非本人仍 404，OSS 会话即使索引格式非法也返回类型不匹配
+      await this.requireLocalSessionForUpload(sessionId, userId);
+      throw badRequest('分片序号不合法');
+    }
+
+    return this.chunkLocks.runExclusive(`${sessionId}:${parsedIndex}`, async () => {
       const startedAt = Date.now();
-      const session = await this.requireSessionForUser(sessionId, userId);
+      const session = await this.requireLocalSessionForUpload(sessionId, userId);
       this.assertSessionActive(session);
 
+      const chunkIndex = parsedIndex;
       if (
         !Number.isSafeInteger(chunkIndex) ||
         chunkIndex < 0 ||
@@ -1603,6 +1641,9 @@ export class UploadsService implements OnApplicationBootstrap {
                 error: notFound('上传会话不存在'),
                 deleteFile: true,
               };
+            }
+            if (current.storageType !== StorageType.LOCAL) {
+              return { kind: 'state', error: storageTypeMismatch(), deleteFile: true };
             }
             if (
               current.status !== UploadSessionStatus.ACTIVE ||
