@@ -31,7 +31,11 @@ function handleMessage(event: MessageEvent<HashWorkerResponse>): void {
   pendingJobs.delete(message.id);
   job.cleanup();
   if (message.type === 'file-hash') {
-    job.resolve({ fileHash: message.fileHash, fingerprint: message.fingerprint });
+    job.resolve({
+      fileHash: message.fileHash,
+      fingerprint: message.fingerprint,
+      fileCrc64: message.fileCrc64,
+    });
     return;
   }
   if (message.type === 'md5') {
@@ -115,7 +119,7 @@ function submitJob<T extends FileHashResult | string>(
   });
 }
 
-/** 在 Web Worker 中增量计算整文件 SHA-256 与指纹。 */
+/** 在 Web Worker 中增量计算整文件 SHA-256、指纹与 CRC64-ECMA。 */
 export function computeFileFingerprint(file: File, options?: HashOptions): Promise<FileHashResult> {
   return submitJob<FileHashResult>(
     (id) => ({ type: 'hash-file', id, file }),

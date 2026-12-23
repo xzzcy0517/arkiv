@@ -35,6 +35,7 @@ ctx.onmessage = (event: MessageEvent<HashWorkerRequest>): void => {
           id,
           fileHash: result.fileHash,
           fingerprint: result.fingerprint,
+          fileCrc64: result.fileCrc64,
         });
       })
       .catch((error: unknown) => {

@@ -29,6 +29,7 @@ export interface HashFileResponse {
   id: number;
   fileHash: string;
   fingerprint: string;
+  fileCrc64: string;
 }
 
 export interface HashMd5Response {

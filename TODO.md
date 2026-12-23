@@ -582,12 +582,13 @@
 - **依赖**：5.1 或与 5.1 并行
 - **功能目标**：在文件哈希 Worker 中与 SHA-256 一同使用 `hash-wasm` `createCRC64`（ECMA 多项式）计算整文件 CRC64，并输出无符号十进制字符串。
 - **实现清单**：
-  - [ ] 扩展 `hash-core.ts` / `file-hash.worker.ts`：按块增量计算 SHA-256 与 CRC64，上报统一进度，支持取消；返回 `fileHash`、`fingerprint`、`fileCrc64`
-  - [ ] CRC64 结果转换：正确将 hash-wasm 输出转换为无符号 64 位十进制字符串（使用 `BigInt`，不使用 Number 防止精度丢失），空文件按算法返回对应十进制值
-  - [ ] 保持现有指纹公式 `sha256(fileName + '\n' + size + '\n' + lastModified + '\n' + fileHash)` 不变（不把 CRC64 加入指纹，保证续传兼容）
+  - [x] 扩展 `hash-core.ts` / `file-hash.worker.ts`：按块增量计算 SHA-256 与 CRC64，上报统一进度，支持取消；返回 `fileHash`、`fingerprint`、`fileCrc64`
+  - [x] CRC64 结果转换：正确将 hash-wasm 输出转换为无符号 64 位十进制字符串（使用 `BigInt`，不使用 Number 防止精度丢失），空文件按算法返回对应十进制值
+  - [x] 保持现有指纹公式 `sha256(fileName + '\n' + size + '\n' + lastModified + '\n' + fileHash)` 不变（不把 CRC64 加入指纹，保证续传兼容）
 - **独立交付测试 / 完成标准**：
-  - [ ] 单测：标准向量（如空内容、`123456789`）与独立参考值一致；大文件分块计算与一次性计算一致；进度与取消正常
-  - [ ] 验证输出为十进制字符串且无精度丢失；现有 SHA-256/指纹/MD5 测试全部通过
+  - [x] 单测：标准向量（如空内容、`123456789`）与独立参考值一致；大文件分块计算与一次性计算一致；进度与取消正常
+  - [x] 验证输出为十进制字符串且无精度丢失；现有 SHA-256/指纹/MD5 测试全部通过
+- **交付记录（2026-12-24）**：扩展 `workers/hash-core.ts`、`file-hash.worker.ts`、`hash-protocol.ts`、`utils/file-hash.ts` 及测试；使用 `hash-wasm.createCRC64('c96c5795d7870f42')`（CRC-64/XZ，与 OSS `x-oss-hash-crc64ecma` 一致；独立参考实现与阿里云 SDK 向量验证：空串 0、`123456789`→`0x995DC9BBDF1939FA`/`11051210869376104954`），BigInt 转无符号十进制，指纹公式未变；增量进度/取消/1MB 分块一致。web 19 套件 141 用例（新增 6 个）、typecheck、lint、format:check、build 通过。低风险备注：完成后才到达的 cancel 消息会让 id 残留在 cancelledIds（既有竞态）。交接见 `docs/handoffs/5.2-crc64-worker.md`。
 
 ### 5.3 哈希客户端封装与 UploadStore 传递 `fileCrc64`
 - **依赖**：5.2
