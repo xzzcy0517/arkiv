@@ -645,13 +645,14 @@
 - **依赖**：5.5、5.6、3.11
 - **功能目标**：长耗时 OSS 上传在凭证接近过期或 OSS 鉴权过期时自动续期并继续同一 `uploadId` 的剩余分片。
 - **实现清单**：
-  - [ ] 分片上传前检查凭证剩余有效期（剩余不足约 5 分钟）触发续期；收到 OSS 鉴权过期/403 错误时刷新凭证后重试当前分片
-  - [ ] 并发分片同时触发续期时单飞（共享同一次刷新 Promise），刷新成功统一更新任务凭证；同一 `uploadId`/对象键不变
-  - [ ] 续期失败不影响已上传分片，任务可暂停/重试；会话已过期/不存在时按 `SESSION_EXPIRED` 提示并允许重新 `init`
-  - [ ] 续期接口返回 `Cache-Control: no-store` 的临时凭证，不持久化到 localStorage 等长期存储
+  - [x] 分片上传前检查凭证剩余有效期（剩余不足约 5 分钟）触发续期；收到 OSS 鉴权过期/403 错误时刷新凭证后重试当前分片
+  - [x] 并发分片同时触发续期时单飞（共享同一次刷新 Promise），刷新成功统一更新任务凭证；同一 `uploadId`/对象键不变
+  - [x] 续期失败不影响已上传分片，任务可暂停/重试；会话已过期/不存在时按 `SESSION_EXPIRED` 提示并允许重新 `init`
+  - [x] 续期接口返回 `Cache-Control: no-store` 的临时凭证，不持久化到 localStorage 等长期存储
 - **独立交付测试 / 完成标准**：
-  - [ ] Vitest：短有效期触发一次续期且并发分片共享同一 Promise；403 触发刷新后重试成功；续期失败保留已完成分片并可重试
-  - [ ] 断言刷新使用同一 sessionId/uploadId，凭证仅保存在内存任务状态
+  - [x] Vitest：短有效期触发一次续期且并发分片共享同一 Promise；403 触发刷新后重试成功；续期失败保留已完成分片并可重试
+  - [x] 断言刷新使用同一 sessionId/uploadId，凭证仅保存在内存任务状态
+- **交付记录（2026-12-24）**：新增 `web/src/utils/oss-credential-refresh.ts` 及测试，扩展 `stores/upload.ts` 与测试；实现内置单飞续期（分片前剩余≤5 分钟、403 刷新后重试当前分片一次），并发共享 Promise、校验 uploadId/objectKey 不变、仅更新 credentials 并保留 sessionExpiresAt；AbortSignal+代次/任务守卫防竞态；续期失败保留已完成分片可重试，SESSION_EXPIRED/404/503/STORAGE_NOT_CONFIGURED 中文提示；凭证仅内存；保留自定义钩子与 null 禁用。web 22 套件 234 用例（专项连续 4 次 59 用例）、typecheck、lint、format:check 通过。低风险备注：403 刷新后重试会再次触发 before-upload 可能冗余刷新（有上限）；续期失败直接 error 只能重试；缺响应字段缺失/等待续期时暂停专项测试。交接见 `docs/handoffs/5.7-credential-refresh.md`。
 
 ### 5.8 OSS 断点续传：刷新/重开浏览器/服务重启/NoSuchUpload
 - **依赖**：5.5–5.7、3.7、3.8

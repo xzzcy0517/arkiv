@@ -1,6 +1,12 @@
 import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { FileItem, PublicConfig, UploadInitResponse, UploadOssCredentials } from '../types';
+import type {
+  FileItem,
+  PublicConfig,
+  UploadCredentialsResponse,
+  UploadInitResponse,
+  UploadOssCredentials,
+} from '../types';
 import { createAbortError } from '../utils/abort';
 
 const mocks = vi.hoisted(() => ({
@@ -9,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   initUpload: vi.fn(),
   putUploadChunk: vi.fn(),
   reportUploadPart: vi.fn(),
+  refreshUploadCredentials: vi.fn(),
   completeUpload: vi.fn(),
   cancelUpload: vi.fn(),
   uploadOssPart: vi.fn(),
@@ -23,6 +30,7 @@ vi.mock('../api/uploads', () => ({
   initUpload: (...args: unknown[]) => mocks.initUpload(...args),
   putUploadChunk: (...args: unknown[]) => mocks.putUploadChunk(...args),
   reportUploadPart: (...args: unknown[]) => mocks.reportUploadPart(...args),
+  refreshUploadCredentials: (...args: unknown[]) => mocks.refreshUploadCredentials(...args),
   completeUpload: (...args: unknown[]) => mocks.completeUpload(...args),
   cancelUpload: (...args: unknown[]) => mocks.cancelUpload(...args),
 }));
@@ -81,7 +89,8 @@ const TEMP_CREDENTIALS: UploadOssCredentials = {
   accessKeyId: 'STS.temp-upload-store-access-key-id',
   accessKeySecret: 'temp-upload-store-access-key-secret',
   securityToken: 'temp-upload-store-security-token',
-  expiration: '2026-12-24T15:00:00.000Z',
+  // 远离当前时间，避免默认 5 分钟有效期检查在常规用例中触发续期。
+  expiration: '2099-01-01T00:00:00.000Z',
 };
 
 function chunkMd5ForSize(size: number): string {
@@ -164,6 +173,7 @@ function ossInitResponse(
     bucket?: string;
     customDomain?: string;
     credentials?: UploadOssCredentials;
+    expiresAt?: string;
     includeOss?: boolean;
   },
 ): UploadInitResponse {
@@ -185,7 +195,7 @@ function ossInitResponse(
     uploadedChunks: uploaded,
     missingChunks: missing,
     status: resumed,
-    expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    expiresAt: options?.expiresAt ?? new Date(Date.now() + 3600_000).toISOString(),
   };
   if (options?.includeOss !== false) {
     const uploadId =
@@ -205,6 +215,70 @@ function ossInitResponse(
     };
   }
   return response;
+}
+
+function deferred<T>(): {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (error: unknown) => void;
+} {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+/** 仅用于 5.7 用例的续期后临时凭证占位值（非真实密钥）。 */
+function refreshedOssCredentials(overrides?: Partial<UploadOssCredentials>): UploadOssCredentials {
+  return {
+    accessKeyId: 'STS.refreshed-upload-store-access-key-id',
+    accessKeySecret: 'refreshed-upload-store-access-key-secret',
+    securityToken: 'refreshed-upload-store-security-token',
+    expiration: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+    ...overrides,
+  };
+}
+
+function shortLivedOssCredentials(remainingMs = 60_000): UploadOssCredentials {
+  return {
+    ...TEMP_CREDENTIALS,
+    expiration: new Date(Date.now() + remainingMs).toISOString(),
+  };
+}
+
+function ossCredentialsResponse(
+  options: {
+    uploadId?: string | null;
+    objectKey?: string;
+    bucket?: string;
+    customDomain?: string;
+    credentials?: UploadOssCredentials;
+    expiresAt?: string;
+  } = {},
+): UploadCredentialsResponse {
+  return {
+    storageType: 'OSS',
+    uploadId: options.uploadId !== undefined ? options.uploadId : OSS_UPLOAD_ID,
+    objectKey: options.objectKey ?? OSS_OBJECT_KEY,
+    bucket: options.bucket ?? OSS_BUCKET,
+    customDomain: options.customDomain ?? OSS_CUSTOM_DOMAIN,
+    credentials: { ...(options.credentials ?? refreshedOssCredentials()) },
+    expiresAt: options.expiresAt ?? new Date(Date.now() + 3600_000).toISOString(),
+  };
+}
+
+const AUTH_ERROR_MESSAGE = 'OSS 鉴权失败或临时凭证已过期（HTTP 403，SecurityTokenExpired）';
+
+function ossAuthError(): OssUploadError {
+  return new OssUploadError('auth', AUTH_ERROR_MESSAGE, {
+    httpStatus: 403,
+    ossCode: 'SecurityTokenExpired',
+    retryable: false,
+    requiresCredentialRefresh: true,
+  });
 }
 
 function abortable<T>(signal: AbortSignal | undefined, promise: Promise<T>): Promise<T> {
@@ -239,6 +313,7 @@ describe('上传队列状态机', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
     vi.clearAllMocks();
+    mocks.refreshUploadCredentials.mockReset();
     const configStore = useConfigStore();
     configStore.config = { ...config };
     mocks.computeFileFingerprint.mockResolvedValue({
@@ -1114,11 +1189,14 @@ describe('上传队列状态机', () => {
     );
 
     const store = useUploadStore();
+    // 禁用内置续期钩子：验证无可用续期能力时鉴权错误直接上报且不重试。
+    store.setOssCredentialRefreshHandler(null);
     store.addFiles([makeFile('auth-fail.bin', 10)]);
     await vi.waitFor(() => {
       expect(store.tasks[0]?.status).toBe('error');
     });
 
+    expect(mocks.refreshUploadCredentials).not.toHaveBeenCalled();
     expect(mocks.uploadOssPart).toHaveBeenCalledTimes(1);
     expect(mocks.reportUploadPart).not.toHaveBeenCalled();
     expect(mocks.putUploadChunk).not.toHaveBeenCalled();
@@ -2076,5 +2154,695 @@ describe('上传队列状态机', () => {
     expect(store.tasks[0]?.errorMessage).toBe(authMessage);
     expect(mocks.reportUploadPart).not.toHaveBeenCalled();
     expect(mocks.completeUpload).not.toHaveBeenCalled();
+  });
+
+  it('分片上传前检查有效期：短有效期并发分片共享一次续期，仅更新凭证且不改会话关键信息', async () => {
+    const configStore = useConfigStore();
+    configStore.config = { ...config, uploadChunkConcurrency: 3, uploadChunkRetry: 0 };
+    const shortCredentials = shortLivedOssCredentials(60_000);
+    const refreshed = refreshedOssCredentials();
+    const sessionExpiresAt = '2026-12-24T12:00:00.000Z';
+    const responseExpiresAt = '2027-01-01T00:00:00.000Z';
+    mocks.initUpload.mockImplementation(async (payload: { totalSize: number }) =>
+      ossInitResponse(payload, {
+        chunkSize: 10,
+        credentials: shortCredentials,
+        expiresAt: sessionExpiresAt,
+      }),
+    );
+    mocks.computeChunkMd5.mockImplementation(async (blob: Blob) => chunkMd5ForSize(blob.size));
+    const refreshDeferred = deferred<UploadCredentialsResponse>();
+    mocks.refreshUploadCredentials.mockReturnValue(refreshDeferred.promise);
+    const seenCredentials: UploadOssCredentials[] = [];
+    mocks.uploadOssPart.mockImplementation(
+      async (input: { partNumber: number; credentials: UploadOssCredentials }) => {
+        seenCredentials.push(input.credentials);
+        return { etag: etagForPart(input.partNumber), httpStatus: 200 };
+      },
+    );
+    mocks.completeUpload.mockResolvedValue({
+      ...makeFileItem('long-refresh.bin', 30),
+      storageType: 'OSS',
+    });
+
+    const store = useUploadStore();
+    store.addFiles([makeFile('long-refresh.bin', 30)]);
+    await vi.waitFor(() => {
+      expect(mocks.refreshUploadCredentials).toHaveBeenCalledTimes(1);
+    });
+    // 等待并发分片都进入续期等待；续期完成前不应发起直传或计算分片 MD5。
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(mocks.uploadOssPart).not.toHaveBeenCalled();
+    expect(mocks.computeChunkMd5).not.toHaveBeenCalled();
+
+    refreshDeferred.resolve(
+      ossCredentialsResponse({ credentials: refreshed, expiresAt: responseExpiresAt }),
+    );
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('success');
+    });
+
+    expect(mocks.refreshUploadCredentials).toHaveBeenCalledTimes(1);
+    expect(mocks.refreshUploadCredentials).toHaveBeenCalledWith(
+      'session-oss-1',
+      expect.objectContaining({ signal: expect.anything() }),
+    );
+    expect(mocks.uploadOssPart).toHaveBeenCalledTimes(3);
+    expect(seenCredentials).toEqual([refreshed, refreshed, refreshed]);
+    const task = store.tasks[0];
+    expect(task?.sessionId).toBe('session-oss-1');
+    expect(task?.sessionExpiresAt).toBe(sessionExpiresAt);
+    expect(task?.ossSession).toEqual({
+      bucket: OSS_BUCKET,
+      uploadId: OSS_UPLOAD_ID,
+      objectKey: OSS_OBJECT_KEY,
+      customDomain: OSS_CUSTOM_DOMAIN,
+      credentials: refreshed,
+    });
+    expect(task?.uploadedChunks).toEqual([0, 1, 2]);
+    expect(task?.progress).toBe(100);
+    expect(mocks.reportUploadPart).toHaveBeenCalledTimes(3);
+    expect(mocks.completeUpload).toHaveBeenCalledTimes(1);
+  });
+
+  it('OSS 鉴权 403：默认续期后重试当前分片成功，不重复刷新', async () => {
+    const configStore = useConfigStore();
+    configStore.config = { ...config, uploadChunkRetry: 0 };
+    const refreshed = refreshedOssCredentials();
+    const sessionExpiresAt = '2026-12-24T12:00:00.000Z';
+    mocks.initUpload.mockImplementation(async (payload: { totalSize: number }) =>
+      ossInitResponse(payload, { chunkSize: 10, expiresAt: sessionExpiresAt }),
+    );
+    mocks.refreshUploadCredentials.mockResolvedValue(
+      ossCredentialsResponse({ credentials: refreshed, expiresAt: sessionExpiresAt }),
+    );
+    let uploadAttempts = 0;
+    mocks.uploadOssPart.mockImplementation(
+      async (input: { partNumber: number; credentials: UploadOssCredentials }) => {
+        uploadAttempts += 1;
+        if (uploadAttempts === 1) {
+          expect(input.credentials).toEqual(TEMP_CREDENTIALS);
+          throw ossAuthError();
+        }
+        expect(input.credentials).toEqual(refreshed);
+        return { etag: etagForPart(input.partNumber), httpStatus: 200 };
+      },
+    );
+    mocks.completeUpload.mockResolvedValue({
+      ...makeFileItem('refresh-default.bin', 10),
+      storageType: 'OSS',
+    });
+
+    const store = useUploadStore();
+    store.addFiles([makeFile('refresh-default.bin', 10)]);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('success');
+    });
+
+    expect(mocks.refreshUploadCredentials).toHaveBeenCalledTimes(1);
+    expect(mocks.refreshUploadCredentials).toHaveBeenCalledWith(
+      'session-oss-1',
+      expect.objectContaining({ signal: expect.anything() }),
+    );
+    expect(mocks.uploadOssPart).toHaveBeenCalledTimes(2);
+    expect(store.tasks[0]?.ossSession).toEqual({
+      bucket: OSS_BUCKET,
+      uploadId: OSS_UPLOAD_ID,
+      objectKey: OSS_OBJECT_KEY,
+      customDomain: OSS_CUSTOM_DOMAIN,
+      credentials: refreshed,
+    });
+    expect(store.tasks[0]?.sessionId).toBe('session-oss-1');
+    expect(store.tasks[0]?.sessionExpiresAt).toBe(sessionExpiresAt);
+    expect(mocks.reportUploadPart).toHaveBeenCalledTimes(1);
+    expect(store.tasks[0]?.progress).toBe(100);
+  });
+
+  it('并发分片同时收到 403：共享同一次续期后重试当前分片成功，不重复刷新', async () => {
+    const configStore = useConfigStore();
+    configStore.config = { ...config, uploadChunkConcurrency: 2, uploadChunkRetry: 0 };
+    const refreshed = refreshedOssCredentials();
+    mocks.initUpload.mockImplementation(async (payload: { totalSize: number }) =>
+      ossInitResponse(payload, { chunkSize: 10 }),
+    );
+    const refreshDeferred = deferred<UploadCredentialsResponse>();
+    mocks.refreshUploadCredentials.mockReturnValue(refreshDeferred.promise);
+    const seenCredentials: UploadOssCredentials[] = [];
+    mocks.uploadOssPart.mockImplementation(
+      async (input: { partNumber: number; credentials: UploadOssCredentials }) => {
+        seenCredentials.push(input.credentials);
+        if (input.credentials.securityToken === TEMP_CREDENTIALS.securityToken) {
+          throw ossAuthError();
+        }
+        return { etag: etagForPart(input.partNumber), httpStatus: 200 };
+      },
+    );
+    mocks.completeUpload.mockResolvedValue({
+      ...makeFileItem('concurrent-403.bin', 20),
+      storageType: 'OSS',
+    });
+
+    const store = useUploadStore();
+    store.addFiles([makeFile('concurrent-403.bin', 20)]);
+    await vi.waitFor(() => {
+      expect(mocks.uploadOssPart).toHaveBeenCalledTimes(2);
+      expect(mocks.refreshUploadCredentials).toHaveBeenCalledTimes(1);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(mocks.uploadOssPart).toHaveBeenCalledTimes(2);
+    expect(mocks.refreshUploadCredentials).toHaveBeenCalledTimes(1);
+
+    refreshDeferred.resolve(ossCredentialsResponse({ credentials: refreshed }));
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('success');
+    });
+
+    expect(mocks.refreshUploadCredentials).toHaveBeenCalledTimes(1);
+    expect(mocks.uploadOssPart).toHaveBeenCalledTimes(4);
+    expect(seenCredentials).toHaveLength(4);
+    expect(seenCredentials.slice(0, 2)).toEqual([TEMP_CREDENTIALS, TEMP_CREDENTIALS]);
+    expect(seenCredentials.slice(2)).toEqual([refreshed, refreshed]);
+    expect(store.tasks[0]?.ossSession?.credentials).toEqual(refreshed);
+    expect(store.tasks[0]?.uploadedChunks).toEqual([0, 1]);
+    expect(mocks.reportUploadPart).toHaveBeenCalledTimes(2);
+    expect(mocks.completeUpload).toHaveBeenCalledTimes(1);
+  });
+
+  it('续期失败保留已完成分片并保持任务可重试，重试仅补传缺失分片', async () => {
+    const configStore = useConfigStore();
+    configStore.config = { ...config, uploadChunkConcurrency: 1, uploadChunkRetry: 0 };
+    mocks.computeChunkMd5.mockImplementation(async (blob: Blob) => chunkMd5ForSize(blob.size));
+    const refreshed = refreshedOssCredentials();
+    let initCalls = 0;
+    mocks.initUpload.mockImplementation(async (payload: { totalSize: number }) => {
+      initCalls += 1;
+      if (initCalls === 1) {
+        return ossInitResponse(payload, { chunkSize: 10 });
+      }
+      return ossInitResponse(payload, {
+        chunkSize: 10,
+        uploadedChunks: [0],
+        missingChunks: [1],
+        status: 'resumed',
+        credentials: refreshed,
+      });
+    });
+    mocks.refreshUploadCredentials.mockRejectedValue(
+      new ApiError('OSS_STS_FAILED', '获取 OSS 临时凭证失败，请稍后重试', 502),
+    );
+    let uploadAttempts = 0;
+    mocks.uploadOssPart.mockImplementation(
+      async (input: { partNumber: number; credentials: UploadOssCredentials }) => {
+        uploadAttempts += 1;
+        if (uploadAttempts === 2) {
+          expect(input.credentials).toEqual(TEMP_CREDENTIALS);
+          throw ossAuthError();
+        }
+        return { etag: etagForPart(input.partNumber), httpStatus: 200 };
+      },
+    );
+    mocks.completeUpload.mockResolvedValue({
+      ...makeFileItem('refresh-fail-retry.bin', 20),
+      storageType: 'OSS',
+    });
+
+    const store = useUploadStore();
+    store.addFiles([makeFile('refresh-fail-retry.bin', 20)]);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('error');
+    });
+    expect(mocks.refreshUploadCredentials).toHaveBeenCalledTimes(1);
+    expect(mocks.uploadOssPart).toHaveBeenCalledTimes(2);
+    expect(store.tasks[0]?.uploadedChunks).toEqual([0]);
+    expect(store.tasks[0]?.progress).toBe(50);
+    expect(store.tasks[0]?.errorMessage).toBe('获取 OSS 临时凭证失败，请稍后重试');
+    expect(store.tasks[0]?.ossSession?.credentials).toEqual(TEMP_CREDENTIALS);
+    expect(mocks.reportUploadPart).toHaveBeenCalledTimes(1);
+    expect(mocks.completeUpload).not.toHaveBeenCalled();
+
+    const taskId = store.tasks[0]!.id;
+    store.retryTask(taskId);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('success');
+    });
+
+    expect(mocks.initUpload).toHaveBeenCalledTimes(2);
+    expect(mocks.refreshUploadCredentials).toHaveBeenCalledTimes(1);
+    expect(mocks.uploadOssPart.mock.calls.map((call) => call[0]?.partNumber)).toEqual([1, 2, 2]);
+    expect(mocks.reportUploadPart).toHaveBeenCalledTimes(2);
+    expect(store.tasks[0]?.uploadedChunks).toEqual([0, 1]);
+    expect(store.tasks[0]?.progress).toBe(100);
+  });
+
+  it('分片前续期失败：不发起直传，任务提示续期错误且重试可恢复', async () => {
+    const configStore = useConfigStore();
+    configStore.config = { ...config, uploadChunkConcurrency: 1, uploadChunkRetry: 0 };
+    const shortCredentials = shortLivedOssCredentials(60_000);
+    const freshCredentials = refreshedOssCredentials();
+    let initCalls = 0;
+    mocks.initUpload.mockImplementation(async (payload: { totalSize: number }) => {
+      initCalls += 1;
+      return ossInitResponse(payload, {
+        chunkSize: 10,
+        credentials: initCalls === 1 ? shortCredentials : freshCredentials,
+      });
+    });
+    mocks.refreshUploadCredentials.mockRejectedValueOnce(
+      new ApiError('OSS_STS_FAILED', '获取 OSS 临时凭证失败，请稍后重试', 502),
+    );
+    mocks.uploadOssPart.mockImplementation(async (input: { partNumber: number }) => ({
+      etag: etagForPart(input.partNumber),
+      httpStatus: 200,
+    }));
+    mocks.completeUpload.mockResolvedValue({
+      ...makeFileItem('pre-upload-refresh-fail.bin', 10),
+      storageType: 'OSS',
+    });
+
+    const store = useUploadStore();
+    store.addFiles([makeFile('pre-upload-refresh-fail.bin', 10)]);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('error');
+    });
+    expect(mocks.refreshUploadCredentials).toHaveBeenCalledTimes(1);
+    expect(mocks.uploadOssPart).not.toHaveBeenCalled();
+    expect(mocks.computeChunkMd5).not.toHaveBeenCalled();
+    expect(mocks.reportUploadPart).not.toHaveBeenCalled();
+    expect(mocks.completeUpload).not.toHaveBeenCalled();
+    expect(store.tasks[0]?.errorMessage).toBe('获取 OSS 临时凭证失败，请稍后重试');
+    expect(store.tasks[0]?.uploadedChunks).toEqual([]);
+    expect(store.tasks[0]?.progress).toBe(0);
+    expect(store.tasks[0]?.ossSession?.credentials).toEqual(shortCredentials);
+
+    store.retryTask(store.tasks[0]!.id);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('success');
+    });
+    expect(mocks.initUpload).toHaveBeenCalledTimes(2);
+    expect(mocks.refreshUploadCredentials).toHaveBeenCalledTimes(1);
+    expect(mocks.uploadOssPart).toHaveBeenCalledTimes(1);
+    expect(mocks.uploadOssPart.mock.calls[0]?.[0]?.credentials).toEqual(freshCredentials);
+    expect(store.tasks[0]?.ossSession?.credentials).toEqual(freshCredentials);
+    expect(store.tasks[0]?.progress).toBe(100);
+  });
+
+  it('续期返回 SESSION_EXPIRED：任务提示会话过期并可重试重新 init 恢复', async () => {
+    const configStore = useConfigStore();
+    configStore.config = { ...config, uploadChunkRetry: 0 };
+    const refreshed = refreshedOssCredentials();
+    let initCalls = 0;
+    mocks.initUpload.mockImplementation(async (payload: { totalSize: number }) => {
+      initCalls += 1;
+      if (initCalls === 1) {
+        return ossInitResponse(payload, { chunkSize: 10, expiresAt: '2026-12-24T12:00:00.000Z' });
+      }
+      return ossInitResponse(payload, {
+        chunkSize: 10,
+        sessionId: 'session-oss-new',
+        uploadId: 'upload-id-oss-new',
+        objectKey: 'dev/files/session-oss-new/object-new.bin',
+        credentials: refreshed,
+        expiresAt: '2026-12-25T12:00:00.000Z',
+      });
+    });
+    mocks.refreshUploadCredentials.mockRejectedValue(
+      new ApiError('SESSION_EXPIRED', '上传会话已过期，请重新上传', 410),
+    );
+    let uploadAttempts = 0;
+    mocks.uploadOssPart.mockImplementation(
+      async (input: { partNumber: number; credentials: UploadOssCredentials }) => {
+        uploadAttempts += 1;
+        if (uploadAttempts === 1) {
+          throw ossAuthError();
+        }
+        expect(input.credentials).toEqual(refreshed);
+        return { etag: etagForPart(input.partNumber), httpStatus: 200 };
+      },
+    );
+    mocks.completeUpload.mockResolvedValue({
+      ...makeFileItem('refresh-expired.bin', 10),
+      storageType: 'OSS',
+    });
+
+    const store = useUploadStore();
+    store.addFiles([makeFile('refresh-expired.bin', 10)]);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('error');
+    });
+    expect(store.tasks[0]?.errorMessage).toBe('上传会话已过期，请点击重试');
+    expect(mocks.refreshUploadCredentials).toHaveBeenCalledTimes(1);
+    expect(mocks.uploadOssPart).toHaveBeenCalledTimes(1);
+    expect(mocks.reportUploadPart).not.toHaveBeenCalled();
+    expect(mocks.completeUpload).not.toHaveBeenCalled();
+
+    store.retryTask(store.tasks[0]!.id);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('success');
+    });
+    expect(mocks.initUpload).toHaveBeenCalledTimes(2);
+    expect(mocks.uploadOssPart).toHaveBeenCalledTimes(2);
+    expect(store.tasks[0]?.sessionId).toBe('session-oss-new');
+    expect(store.tasks[0]?.ossSession).toEqual({
+      bucket: OSS_BUCKET,
+      uploadId: 'upload-id-oss-new',
+      objectKey: 'dev/files/session-oss-new/object-new.bin',
+      customDomain: OSS_CUSTOM_DOMAIN,
+      credentials: refreshed,
+    });
+    expect(store.tasks[0]?.sessionExpiresAt).toBe('2026-12-25T12:00:00.000Z');
+  });
+
+  it('续期接口返回 404 NOT_FOUND 时按 SESSION_EXPIRED 提示并保留已上传分片状态', async () => {
+    const configStore = useConfigStore();
+    configStore.config = { ...config, uploadChunkConcurrency: 1, uploadChunkRetry: 0 };
+    mocks.computeChunkMd5.mockImplementation(async (blob: Blob) => chunkMd5ForSize(blob.size));
+    mocks.initUpload.mockImplementation(async (payload: { totalSize: number }) =>
+      ossInitResponse(payload, { chunkSize: 10 }),
+    );
+    mocks.refreshUploadCredentials.mockRejectedValue(
+      new ApiError('NOT_FOUND', '上传会话不存在', 404),
+    );
+    let uploadAttempts = 0;
+    mocks.uploadOssPart.mockImplementation(async (input: { partNumber: number }) => {
+      uploadAttempts += 1;
+      if (uploadAttempts === 2) {
+        throw ossAuthError();
+      }
+      return { etag: etagForPart(input.partNumber), httpStatus: 200 };
+    });
+
+    const store = useUploadStore();
+    store.addFiles([makeFile('refresh-not-found.bin', 20)]);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('error');
+    });
+    expect(store.tasks[0]?.errorMessage).toBe('上传会话已过期，请点击重试');
+    expect(store.tasks[0]?.uploadedChunks).toEqual([0]);
+    expect(store.tasks[0]?.progress).toBe(50);
+    expect(mocks.refreshUploadCredentials).toHaveBeenCalledTimes(1);
+    expect(mocks.reportUploadPart).toHaveBeenCalledTimes(1);
+    expect(mocks.completeUpload).not.toHaveBeenCalled();
+  });
+
+  it('续期错误映射：STORAGE_NOT_CONFIGURED 与 STORAGE_TYPE_MISMATCH 展示明确中文提示', async () => {
+    const configStore = useConfigStore();
+    configStore.config = { ...config, uploadChunkRetry: 0 };
+    mocks.initUpload.mockImplementation(async (payload: { totalSize: number }) =>
+      ossInitResponse(payload, { chunkSize: 10 }),
+    );
+    mocks.uploadOssPart.mockRejectedValue(ossAuthError());
+    mocks.refreshUploadCredentials
+      .mockRejectedValueOnce(new ApiError('STORAGE_NOT_CONFIGURED', '服务端原始错误', 503))
+      .mockRejectedValueOnce(new ApiError('STORAGE_TYPE_MISMATCH', '服务端原始错误', 409));
+
+    const store = useUploadStore();
+    store.addFiles([makeFile('refresh-not-configured.bin', 10)]);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('error');
+    });
+    expect(store.tasks[0]?.errorMessage).toBe(
+      'OSS 存储暂不可用，请联系超级管理员切换存储方式或补全配置',
+    );
+
+    store.addFiles([makeFile('refresh-mismatch.bin', 10)]);
+    await vi.waitFor(() => {
+      expect(store.tasks[1]?.status).toBe('error');
+    });
+    expect(store.tasks[1]?.errorMessage).toBe(
+      '存储类型不匹配，当前上传会话与操作不一致，请取消后重新上传',
+    );
+
+    expect(mocks.refreshUploadCredentials).toHaveBeenCalledTimes(2);
+    expect(mocks.uploadOssPart).toHaveBeenCalledTimes(2);
+    expect(mocks.reportUploadPart).not.toHaveBeenCalled();
+    expect(mocks.completeUpload).not.toHaveBeenCalled();
+  });
+
+  it('续期响应与会话不一致（uploadId/objectKey 变化）时失败且不覆盖会话信息', async () => {
+    const configStore = useConfigStore();
+    configStore.config = { ...config, uploadChunkRetry: 0 };
+    const sessionExpiresAt = '2026-12-24T12:00:00.000Z';
+    mocks.initUpload.mockImplementation(async (payload: { totalSize: number }) =>
+      ossInitResponse(payload, { chunkSize: 10, expiresAt: sessionExpiresAt }),
+    );
+    mocks.uploadOssPart.mockRejectedValue(ossAuthError());
+    mocks.refreshUploadCredentials.mockResolvedValue(
+      ossCredentialsResponse({
+        uploadId: 'upload-id-changed',
+        objectKey: 'dev/files/other/object.bin',
+        expiresAt: '2027-01-01T00:00:00.000Z',
+      }),
+    );
+
+    const store = useUploadStore();
+    store.addFiles([makeFile('refresh-mismatch-response.bin', 10)]);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('error');
+    });
+    expect(store.tasks[0]?.errorMessage).toBe('OSS 临时凭证续期响应与会话不一致，请重试');
+    expect(mocks.uploadOssPart).toHaveBeenCalledTimes(1);
+    expect(mocks.reportUploadPart).not.toHaveBeenCalled();
+    expect(mocks.completeUpload).not.toHaveBeenCalled();
+    expect(store.tasks[0]?.sessionId).toBe('session-oss-1');
+    expect(store.tasks[0]?.sessionExpiresAt).toBe(sessionExpiresAt);
+    expect(store.tasks[0]?.ossSession).toEqual({
+      bucket: OSS_BUCKET,
+      uploadId: OSS_UPLOAD_ID,
+      objectKey: OSS_OBJECT_KEY,
+      customDomain: OSS_CUSTOM_DOMAIN,
+      credentials: TEMP_CREDENTIALS,
+    });
+  });
+
+  it('OSS 鉴权 403 默认续期后仍失败时最多重试一次，不无限刷新', async () => {
+    const configStore = useConfigStore();
+    configStore.config = { ...config, uploadChunkRetry: 3 };
+    const refreshed = refreshedOssCredentials();
+    mocks.initUpload.mockImplementation(async (payload: { totalSize: number }) =>
+      ossInitResponse(payload, { chunkSize: 10 }),
+    );
+    mocks.refreshUploadCredentials.mockResolvedValue(
+      ossCredentialsResponse({ credentials: refreshed }),
+    );
+    mocks.uploadOssPart.mockRejectedValue(ossAuthError());
+
+    const store = useUploadStore();
+    store.addFiles([makeFile('auth-still-fail-default.bin', 10)]);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('error');
+    });
+
+    expect(mocks.refreshUploadCredentials).toHaveBeenCalledTimes(1);
+    expect(mocks.uploadOssPart).toHaveBeenCalledTimes(2);
+    expect(store.tasks[0]?.errorMessage).toBe(AUTH_ERROR_MESSAGE);
+    expect(store.tasks[0]?.ossSession?.credentials).toEqual(refreshed);
+    expect(store.tasks[0]?.uploadedChunks).toEqual([]);
+    expect(store.tasks[0]?.progress).toBe(0);
+    expect(mocks.reportUploadPart).not.toHaveBeenCalled();
+    expect(mocks.completeUpload).not.toHaveBeenCalled();
+  });
+
+  it('续期期间快速暂停后继续：晚到旧凭证不覆盖新会话，继续后按新凭证完成', async () => {
+    const configStore = useConfigStore();
+    configStore.config = { ...config, uploadChunkConcurrency: 1, uploadChunkRetry: 0 };
+    const shortCredentials = shortLivedOssCredentials(60_000);
+    const lateCredentials = refreshedOssCredentials({ securityToken: 'late-old-run-token' });
+    const newSessionCredentials = refreshedOssCredentials({
+      accessKeyId: 'STS.resumed-session-access-key-id',
+      securityToken: 'resumed-session-security-token',
+    });
+    let initCalls = 0;
+    mocks.initUpload.mockImplementation(async (payload: { totalSize: number }) => {
+      initCalls += 1;
+      return ossInitResponse(payload, {
+        chunkSize: 10,
+        credentials: initCalls === 1 ? shortCredentials : newSessionCredentials,
+        status: initCalls === 1 ? 'created' : 'resumed',
+      });
+    });
+    const refreshDeferred = deferred<UploadCredentialsResponse>();
+    mocks.refreshUploadCredentials.mockReturnValue(refreshDeferred.promise);
+    mocks.uploadOssPart.mockImplementation(async (input: { partNumber: number }) => ({
+      etag: etagForPart(input.partNumber),
+      httpStatus: 200,
+    }));
+    mocks.completeUpload.mockResolvedValue({
+      ...makeFileItem('resume-race-refresh.bin', 10),
+      storageType: 'OSS',
+    });
+
+    const store = useUploadStore();
+    store.addFiles([makeFile('resume-race-refresh.bin', 10)]);
+    await vi.waitFor(() => {
+      expect(mocks.refreshUploadCredentials).toHaveBeenCalledTimes(1);
+    });
+    const taskId = store.tasks[0]!.id;
+    store.pauseTask(taskId);
+    expect(store.tasks[0]?.status).toBe('paused');
+    store.resumeTask(taskId);
+    expect(store.tasks[0]?.status).toBe('waiting');
+
+    // 旧运行在暂停时已中止；晚到响应不得覆盖新状态或新会话凭证。
+    refreshDeferred.resolve(ossCredentialsResponse({ credentials: lateCredentials }));
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('success');
+    });
+
+    expect(mocks.initUpload).toHaveBeenCalledTimes(2);
+    expect(mocks.refreshUploadCredentials).toHaveBeenCalledTimes(1);
+    expect(mocks.uploadOssPart).toHaveBeenCalledTimes(1);
+    expect(mocks.uploadOssPart.mock.calls[0]?.[0]?.credentials).toEqual(newSessionCredentials);
+    expect(store.tasks[0]?.ossSession?.credentials).toEqual(newSessionCredentials);
+    expect(store.tasks[0]?.errorMessage).toBe('');
+    expect(store.tasks[0]?.progress).toBe(100);
+  });
+
+  it('续期期间暂停：晚到凭证不覆盖暂停状态，恢复后使用新会话凭证继续', async () => {
+    const configStore = useConfigStore();
+    configStore.config = { ...config, uploadChunkConcurrency: 1, uploadChunkRetry: 0 };
+    const shortCredentials = shortLivedOssCredentials(60_000);
+    const lateCredentials = refreshedOssCredentials({ securityToken: 'late-refresh-token' });
+    const newSessionCredentials = refreshedOssCredentials({
+      accessKeyId: 'STS.new-session-access-key-id',
+      securityToken: 'new-session-security-token',
+    });
+    let initCalls = 0;
+    mocks.initUpload.mockImplementation(async (payload: { totalSize: number }) => {
+      initCalls += 1;
+      return ossInitResponse(payload, {
+        chunkSize: 10,
+        credentials: initCalls === 1 ? shortCredentials : newSessionCredentials,
+        status: initCalls === 1 ? 'created' : 'resumed',
+      });
+    });
+    const refreshDeferred = deferred<UploadCredentialsResponse>();
+    mocks.refreshUploadCredentials.mockReturnValue(refreshDeferred.promise);
+    mocks.uploadOssPart.mockImplementation(async (input: { partNumber: number }) => ({
+      etag: etagForPart(input.partNumber),
+      httpStatus: 200,
+    }));
+    mocks.completeUpload.mockResolvedValue({
+      ...makeFileItem('pause-refresh.bin', 10),
+      storageType: 'OSS',
+    });
+
+    const store = useUploadStore();
+    store.addFiles([makeFile('pause-refresh.bin', 10)]);
+    await vi.waitFor(() => {
+      expect(mocks.refreshUploadCredentials).toHaveBeenCalledTimes(1);
+    });
+    const taskId = store.tasks[0]!.id;
+    store.pauseTask(taskId);
+    expect(store.tasks[0]?.status).toBe('paused');
+    expect(store.tasks[0]?.ossSession?.credentials).toEqual(shortCredentials);
+
+    refreshDeferred.resolve(ossCredentialsResponse({ credentials: lateCredentials }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(store.tasks[0]?.status).toBe('paused');
+    expect(store.tasks[0]?.errorMessage).toBe('');
+    expect(store.tasks[0]?.ossSession?.credentials).toEqual(shortCredentials);
+    expect(mocks.uploadOssPart).not.toHaveBeenCalled();
+    expect(mocks.reportUploadPart).not.toHaveBeenCalled();
+    expect(mocks.completeUpload).not.toHaveBeenCalled();
+
+    store.resumeTask(taskId);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('success');
+    });
+    expect(mocks.initUpload).toHaveBeenCalledTimes(2);
+    expect(mocks.refreshUploadCredentials).toHaveBeenCalledTimes(1);
+    expect(mocks.uploadOssPart).toHaveBeenCalledTimes(1);
+    expect(mocks.uploadOssPart.mock.calls[0]?.[0]?.credentials).toEqual(newSessionCredentials);
+    expect(store.tasks[0]?.ossSession?.credentials).toEqual(newSessionCredentials);
+    expect(store.tasks[0]?.progress).toBe(100);
+  });
+
+  it('续期期间取消：任务被移除且晚到凭证不写回，仍调用取消接口', async () => {
+    const configStore = useConfigStore();
+    configStore.config = { ...config, uploadChunkConcurrency: 1, uploadChunkRetry: 0 };
+    const shortCredentials = shortLivedOssCredentials(60_000);
+    mocks.initUpload.mockImplementation(async (payload: { totalSize: number }) =>
+      ossInitResponse(payload, { chunkSize: 10, credentials: shortCredentials }),
+    );
+    const refreshDeferred = deferred<UploadCredentialsResponse>();
+    mocks.refreshUploadCredentials.mockReturnValue(refreshDeferred.promise);
+    mocks.uploadOssPart.mockImplementation(async (input: { partNumber: number }) => ({
+      etag: etagForPart(input.partNumber),
+      httpStatus: 200,
+    }));
+
+    const store = useUploadStore();
+    store.addFiles([makeFile('cancel-refresh.bin', 10)]);
+    await vi.waitFor(() => {
+      expect(mocks.refreshUploadCredentials).toHaveBeenCalledTimes(1);
+    });
+    const taskRef = store.tasks[0]!;
+    await store.cancelTask(taskRef.id);
+    expect(store.tasks).toHaveLength(0);
+    expect(mocks.cancelUpload).toHaveBeenCalledWith('session-oss-1');
+    expect(mocks.uploadOssPart).not.toHaveBeenCalled();
+
+    refreshDeferred.resolve(ossCredentialsResponse({ credentials: refreshedOssCredentials() }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(store.tasks).toHaveLength(0);
+    expect(taskRef.ossSession?.credentials).toEqual(shortCredentials);
+    expect(mocks.uploadOssPart).not.toHaveBeenCalled();
+    expect(mocks.reportUploadPart).not.toHaveBeenCalled();
+    expect(mocks.completeUpload).not.toHaveBeenCalled();
+  });
+
+  it('续期得到的临时凭证仅保存在内存任务状态，不写入 localStorage/sessionStorage', async () => {
+    const setItem = vi.fn();
+    const removeItem = vi.fn();
+    const storage = {
+      setItem,
+      removeItem,
+      getItem: vi.fn(),
+      clear: vi.fn(),
+      key: vi.fn(),
+      length: 0,
+    } as unknown as Storage;
+    const previousLocal = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    const previousSession = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
+    Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: storage });
+    try {
+      const configStore = useConfigStore();
+      configStore.config = { ...config, uploadChunkRetry: 0 };
+      const shortCredentials = shortLivedOssCredentials(60_000);
+      const refreshed = refreshedOssCredentials();
+      mocks.initUpload.mockImplementation(async (payload: { totalSize: number }) =>
+        ossInitResponse(payload, { chunkSize: 10, credentials: shortCredentials }),
+      );
+      mocks.refreshUploadCredentials.mockResolvedValue(
+        ossCredentialsResponse({ credentials: refreshed }),
+      );
+      mocks.completeUpload.mockResolvedValue({
+        ...makeFileItem('memory-only-credentials.bin', 10),
+        storageType: 'OSS',
+      });
+
+      const store = useUploadStore();
+      store.addFiles([makeFile('memory-only-credentials.bin', 10)]);
+      await vi.waitFor(() => {
+        expect(store.tasks[0]?.status).toBe('success');
+      });
+
+      expect(mocks.refreshUploadCredentials).toHaveBeenCalledTimes(1);
+      expect(store.tasks[0]?.ossSession?.credentials).toEqual(refreshed);
+      expect(setItem).not.toHaveBeenCalled();
+      expect(removeItem).not.toHaveBeenCalled();
+    } finally {
+      if (previousLocal) {
+        Object.defineProperty(globalThis, 'localStorage', previousLocal);
+      } else {
+        Reflect.deleteProperty(globalThis, 'localStorage');
+      }
+      if (previousSession) {
+        Object.defineProperty(globalThis, 'sessionStorage', previousSession);
+      } else {
+        Reflect.deleteProperty(globalThis, 'sessionStorage');
+      }
+    }
   });
 });

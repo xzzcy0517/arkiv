@@ -1,18 +1,31 @@
 import axios from 'axios';
 import { markRaw, ref } from 'vue';
 import { defineStore } from 'pinia';
-import { getErrorMessage, isApiError } from '../api/http';
+import { ApiError, getErrorMessage, isApiError } from '../api/http';
 import {
   cancelUpload,
   completeUpload,
   initUpload,
   putUploadChunk,
+  refreshUploadCredentials,
   reportUploadPart,
 } from '../api/uploads';
-import type { FileItem, StorageType, UploadInitResponse, UploadOssCredentials } from '../types';
+import type {
+  FileItem,
+  StorageType,
+  UploadCredentialsResponse,
+  UploadInitResponse,
+  UploadOssCredentials,
+} from '../types';
 import { createAbortError, isAbortError, sleepWithAbort } from '../utils/abort';
 import { computeChunkMd5, computeFileFingerprint } from '../utils/file-hash';
 import { formatFileSize } from '../utils/file';
+import {
+  areOssCredentialsEqual,
+  isValidOssCredentials,
+  pickOssCredentials,
+  shouldRefreshOssCredentials,
+} from '../utils/oss-credential-refresh';
 import { isOssAuthError, isOssUploadError, uploadOssPart } from '../utils/oss-part-upload';
 import { useConfigStore } from './config';
 
@@ -47,6 +60,8 @@ export interface UploadTask {
   ossSession: UploadTaskOssSession | null;
   chunkSize: number;
   totalChunks: number;
+  /** 上传会话过期时间（init 响应返回）；凭证续期不会修改该值。 */
+  sessionExpiresAt: string | null;
   uploadedChunks: number[];
   uploadedBytes: number;
   progress: number;
@@ -73,13 +88,24 @@ interface TaskControl {
   controller: AbortController;
 }
 
+interface OssCredentialRefreshFlight {
+  taskId: string;
+  epoch: number;
+  sessionId: string;
+  uploadId: string | null;
+  objectKey: string;
+  promise: Promise<UploadOssCredentials>;
+}
+
 export type OssCredentialRefreshReason = 'before-upload' | 'auth-error';
 
 /**
  * 临时凭证续期钩子（5.7 接入）：负责按需刷新任务凭证并返回后续应使用的凭证。
- * - `before-upload`：每次 OSS 分片直传前调用，由实现方检查凭证剩余有效期并决定是否刷新（可由实现方缓存/单飞）；
+ * - `before-upload`：每次 OSS 分片直传前调用；内置实现检查凭证剩余有效期（默认不足 5 分钟）
+ *   并决定是否刷新，并发分片共享同一次刷新 Promise（单飞）；
  * - `auth-error`：分片直传收到 403/鉴权过期类错误时调用，成功返回新凭证后当前分片立即重试一次（不消耗重试次数）。
- * 钩子未设置时鉴权错误按不可重试错误直接上报；凭证仅保存在内存任务状态中。
+ * 未自定义时使用内置单飞续期；传入自定义实现可覆盖（由实现方自行处理有效期检查/单飞）；
+ * 传入 null 可禁用自动续期（鉴权错误按不可重试错误直接上报）。凭证仅保存在内存任务状态中。
  */
 export type OssCredentialRefreshHandler = (
   task: UploadTask,
@@ -219,7 +245,12 @@ export const useUploadStore = defineStore('upload', () => {
   const lastCompletedFile = ref<FileItem | null>(null);
   const running = new Map<string, TaskControl>();
   const progressStates = new Map<string, ProgressUpdateState>();
-  let ossCredentialRefreshHandler: OssCredentialRefreshHandler | null = null;
+  /** OSS 临时凭证单飞续期状态（按任务隔离，仅存内存，随任务取消/重置清理）。 */
+  const ossCredentialRefreshFlights = new Map<string, OssCredentialRefreshFlight>();
+  /** 任务上传会话代次：每次 init 应用新会话递增，防止晚到的续期响应覆盖新会话/新凭证。 */
+  const ossCredentialRefreshEpochs = new Map<string, number>();
+  let ossCredentialRefreshHandler: OssCredentialRefreshHandler | null =
+    defaultOssCredentialRefreshHandler;
 
   function findTask(id: string): UploadTask | undefined {
     return tasks.value.find((task) => task.id === id);
@@ -227,6 +258,178 @@ export const useUploadStore = defineStore('upload', () => {
 
   function hasTask(id: string): boolean {
     return tasks.value.some((task) => task.id === id);
+  }
+
+  function currentCredentialRefreshEpoch(taskId: string): number {
+    return ossCredentialRefreshEpochs.get(taskId) ?? 0;
+  }
+
+  function bumpCredentialRefreshEpoch(taskId: string): number {
+    const next = currentCredentialRefreshEpoch(taskId) + 1;
+    ossCredentialRefreshEpochs.set(taskId, next);
+    return next;
+  }
+
+  function disposeCredentialRefresh(taskId: string): void {
+    ossCredentialRefreshFlights.delete(taskId);
+    ossCredentialRefreshEpochs.delete(taskId);
+  }
+
+  interface CredentialRefreshTarget {
+    taskId: string;
+    epoch: number;
+    sessionId: string;
+    uploadId: string | null;
+    objectKey: string;
+  }
+
+  function findMatchingCredentialRefreshFlight(
+    task: UploadTask,
+    ossSession: UploadTaskOssSession,
+    sessionId: string,
+    epoch: number,
+  ): OssCredentialRefreshFlight | undefined {
+    const flight = ossCredentialRefreshFlights.get(task.id);
+    if (!flight) {
+      return undefined;
+    }
+    if (
+      flight.epoch !== epoch ||
+      flight.sessionId !== sessionId ||
+      flight.uploadId !== ossSession.uploadId ||
+      flight.objectKey !== ossSession.objectKey
+    ) {
+      return undefined;
+    }
+    return flight;
+  }
+
+  function isCurrentCredentialRefreshTarget(
+    task: UploadTask,
+    target: CredentialRefreshTarget,
+  ): boolean {
+    if (!hasTask(task.id)) {
+      return false;
+    }
+    if (currentCredentialRefreshEpoch(task.id) !== target.epoch) {
+      return false;
+    }
+    if (task.sessionId !== target.sessionId) {
+      return false;
+    }
+    const ossSession = task.ossSession;
+    return (
+      ossSession !== null &&
+      ossSession.uploadId === target.uploadId &&
+      ossSession.objectKey === target.objectKey
+    );
+  }
+
+  function extractRefreshedCredentials(
+    response: UploadCredentialsResponse | null | undefined,
+    target: CredentialRefreshTarget,
+  ): UploadOssCredentials {
+    if (typeof response !== 'object' || response === null) {
+      throw new Error('OSS 临时凭证续期响应无效，请稍后重试');
+    }
+    if (
+      response.storageType !== 'OSS' ||
+      response.uploadId !== target.uploadId ||
+      response.objectKey !== target.objectKey
+    ) {
+      throw new Error('OSS 临时凭证续期响应与会话不一致，请重试');
+    }
+    if (!isValidOssCredentials(response.credentials)) {
+      throw new Error('OSS 临时凭证续期响应无效，请稍后重试');
+    }
+    return pickOssCredentials(response.credentials);
+  }
+
+  /**
+   * 执行默认续期请求并更新任务凭证：
+   * - 仅更新 `ossSession.credentials`，不修改 uploadId/objectKey/bucket/customDomain/sessionExpiresAt；
+   * - 续期返回前若任务已取消/移除、暂停中止、重新 init（代次变化）或会话关键字段变化，一律丢弃结果；
+   * - 会话不存在（404 NOT_FOUND）按 SESSION_EXPIRED 语义提示，便于后续重新 init；
+   * - 失败时清除单飞记录，已上传分片保持，任务进入 error 后可手动重试。
+   */
+  async function performDefaultOssCredentialRefresh(
+    task: UploadTask,
+    target: CredentialRefreshTarget,
+    signal: AbortSignal,
+  ): Promise<UploadOssCredentials> {
+    try {
+      const response = await refreshUploadCredentials(target.sessionId, { signal });
+      if (signal.aborted || !isCurrentCredentialRefreshTarget(task, target)) {
+        throw createAbortError();
+      }
+      const nextCredentials = extractRefreshedCredentials(response, target);
+      const ossSession = task.ossSession;
+      if (
+        !ossSession ||
+        ossSession.uploadId !== target.uploadId ||
+        ossSession.objectKey !== target.objectKey
+      ) {
+        throw createAbortError();
+      }
+      ossSession.credentials = nextCredentials;
+      return { ...nextCredentials };
+    } catch (error) {
+      if (signal.aborted || isAbortError(error) || axios.isCancel(error)) {
+        throw createAbortError();
+      }
+      if (isApiError(error) && (error.code === 'NOT_FOUND' || error.status === 404)) {
+        throw new ApiError('SESSION_EXPIRED', '上传会话已过期或不存在，请重新上传', 410);
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * 内置单飞续期实现：
+   * - `before-upload`：有效期充足且无在途续期时直接返回当前凭证；不足阈值时发起/加入续期；
+   * - `auth-error`：强制续期；若已有同一会话的在途续期则共享同一 Promise，避免并发分片重复刷新。
+   */
+  function defaultOssCredentialRefreshHandler(
+    task: UploadTask,
+    context: { reason: OssCredentialRefreshReason; signal: AbortSignal },
+  ): Promise<UploadOssCredentials> {
+    if (context.signal.aborted) {
+      return Promise.reject(createAbortError());
+    }
+    const sessionId = task.sessionId;
+    const ossSession = task.ossSession;
+    if (!sessionId || !ossSession) {
+      return Promise.reject(new Error('OSS 上传会话信息缺失，请稍后重试'));
+    }
+    const epoch = currentCredentialRefreshEpoch(task.id);
+    const existingFlight = findMatchingCredentialRefreshFlight(task, ossSession, sessionId, epoch);
+    if (existingFlight) {
+      return existingFlight.promise;
+    }
+    if (
+      context.reason === 'before-upload' &&
+      !shouldRefreshOssCredentials(ossSession.credentials)
+    ) {
+      return Promise.resolve({ ...ossSession.credentials });
+    }
+
+    const target: CredentialRefreshTarget = {
+      taskId: task.id,
+      epoch,
+      sessionId,
+      uploadId: ossSession.uploadId,
+      objectKey: ossSession.objectKey,
+    };
+    const promise = performDefaultOssCredentialRefresh(task, target, context.signal);
+    const flight: OssCredentialRefreshFlight = { ...target, promise };
+    ossCredentialRefreshFlights.set(task.id, flight);
+    const cleanup = (): void => {
+      if (ossCredentialRefreshFlights.get(task.id) === flight) {
+        ossCredentialRefreshFlights.delete(task.id);
+      }
+    };
+    void promise.then(cleanup, cleanup);
+    return promise;
   }
 
   function maxFiles(): number {
@@ -373,8 +576,12 @@ export const useUploadStore = defineStore('upload', () => {
 
   /** 应用 init 响应并返回归一化后的待上传缺失分片索引（0 起始、去重、排除已完成）。 */
   function applyInitResponse(task: UploadTask, init: UploadInitResponse): number[] {
+    // 新会话/重新 init：递增代次并丢弃旧续期单飞记录，防止晚到续期覆盖新会话状态。
+    bumpCredentialRefreshEpoch(task.id);
+    ossCredentialRefreshFlights.delete(task.id);
     task.sessionId = init.sessionId;
     task.storageType = init.storageType;
+    task.sessionExpiresAt = init.expiresAt;
     if (init.storageType === 'OSS') {
       if (!init.oss) {
         throw new Error('OSS 直传参数缺失，请稍后重试');
@@ -522,16 +729,9 @@ export const useUploadStore = defineStore('upload', () => {
       if (signal.aborted) {
         throw createAbortError();
       }
-      try {
-        // 分片 MD5 一旦算出即复用，重试只重传该分片字节，不重复计算哈希。
-        if (!checksum) {
-          checksum = await computeChunkMd5(blob, { signal });
-        }
-        if (signal.aborted) {
-          throw createAbortError();
-        }
-        if (ossCredentialRefreshHandler) {
-          // 5.7 凭证续期：上传前检查剩余有效期并按需刷新（实现方可自行单飞/缓存）。
+      if (ossCredentialRefreshHandler) {
+        try {
+          // 5.7 凭证续期：上传前检查剩余有效期并按需刷新；与 403 刷新共用同一单飞续期实现。
           const nextCredentials = await ossCredentialRefreshHandler(task, {
             reason: 'before-upload',
             signal,
@@ -543,6 +743,21 @@ export const useUploadStore = defineStore('upload', () => {
             credentials = { ...nextCredentials };
             ossSession.credentials = credentials;
           }
+        } catch (error) {
+          if (signal.aborted || isAbortError(error) || axios.isCancel(error)) {
+            throw createAbortError();
+          }
+          // 续期失败不消耗分片重试次数，直接交由任务错误处理，保留已上传分片并可手动重试。
+          throw error;
+        }
+      }
+      try {
+        // 分片 MD5 一旦算出即复用，重试只重传该分片字节，不重复计算哈希。
+        if (!checksum) {
+          checksum = await computeChunkMd5(blob, { signal });
+        }
+        if (signal.aborted) {
+          throw createAbortError();
         }
         const result = await uploadOssPart({
           bucket: ossSession.bucket,
@@ -564,22 +779,40 @@ export const useUploadStore = defineStore('upload', () => {
         if (signal.aborted || isAbortError(error) || axios.isCancel(error)) {
           throw createAbortError();
         }
-        // 4xx 鉴权过期类错误：不消耗重试次数，交给 5.7 续期钩子刷新后重试当前分片一次。
-        if (isOssAuthError(error) && ossCredentialRefreshHandler && !authRefreshAttempted) {
+        // 4xx 鉴权过期类错误：不消耗重试次数，刷新凭证后重试当前分片一次（有限避免死循环）。
+        if (isOssAuthError(error) && !authRefreshAttempted) {
           authRefreshAttempted = true;
-          const refreshed = await ossCredentialRefreshHandler(task, {
-            reason: 'auth-error',
-            signal,
-          });
-          if (signal.aborted) {
-            throw createAbortError();
+          const latestCredentials = task.ossSession?.credentials;
+          if (latestCredentials && !areOssCredentialsEqual(latestCredentials, credentials)) {
+            // 其他并发分片已完成续期：直接使用最新凭证重试，避免重复刷新。
+            credentials = { ...latestCredentials };
+            ossSession.credentials = credentials;
+            continue;
           }
-          if (!refreshed) {
-            throw error;
+          if (ossCredentialRefreshHandler) {
+            let refreshed: UploadOssCredentials | null;
+            try {
+              refreshed = await ossCredentialRefreshHandler(task, {
+                reason: 'auth-error',
+                signal,
+              });
+            } catch (refreshError) {
+              if (signal.aborted || isAbortError(refreshError) || axios.isCancel(refreshError)) {
+                throw createAbortError();
+              }
+              throw refreshError;
+            }
+            if (signal.aborted) {
+              throw createAbortError();
+            }
+            if (!refreshed) {
+              throw error;
+            }
+            credentials = { ...refreshed };
+            ossSession.credentials = credentials;
+            continue;
           }
-          credentials = { ...refreshed };
-          ossSession.credentials = credentials;
-          continue;
+          throw error;
         }
         // 参数/协议/鉴权等 4xx 不可重试错误直接抛出；仅网络/超时/5xx 做指数退避重试。
         if (!shouldRetryOssPart(error) || retryAttempt >= maxRetries) {
@@ -746,6 +979,7 @@ export const useUploadStore = defineStore('upload', () => {
         task.pendingReportChunks = [];
         task.errorMessage = '';
         task.status = 'success';
+        disposeCredentialRefresh(task.id);
         lastCompletedFile.value = file;
         completedVersion.value += 1;
         return;
@@ -870,6 +1104,7 @@ export const useUploadStore = defineStore('upload', () => {
         ossSession: null,
         chunkSize: 0,
         totalChunks: 0,
+        sessionExpiresAt: null,
         uploadedChunks: [],
         uploadedBytes: 0,
         progress: 0,
@@ -946,6 +1181,7 @@ export const useUploadStore = defineStore('upload', () => {
     const shouldCancelOnServer = task.status !== 'success' && sessionId !== null;
     running.get(id)?.controller.abort();
     disposeProgressState(id);
+    disposeCredentialRefresh(id);
     tasks.value.splice(index, 1);
     schedule();
     if (shouldCancelOnServer && sessionId) {
@@ -965,6 +1201,7 @@ export const useUploadStore = defineStore('upload', () => {
     }
     if (task.status === 'success') {
       disposeProgressState(id);
+      disposeCredentialRefresh(id);
       tasks.value = tasks.value.filter((item) => item.id !== id);
       return;
     }
@@ -975,13 +1212,15 @@ export const useUploadStore = defineStore('upload', () => {
     for (const task of tasks.value) {
       if (task.status === 'success') {
         disposeProgressState(task.id);
+        disposeCredentialRefresh(task.id);
       }
     }
     tasks.value = tasks.value.filter((task) => task.status !== 'success');
   }
 
   /**
-   * 注册临时凭证续期钩子（5.7 单飞续期接入点）；传入 null 可清除。
+   * 覆盖临时凭证续期钩子：默认已启用内置单飞续期；传入自定义实现可替换，
+   * 传入 null 可禁用自动续期/403 刷新（鉴权错误直接上报）。
    */
   function setOssCredentialRefreshHandler(handler: OssCredentialRefreshHandler | null): void {
     ossCredentialRefreshHandler = handler;
