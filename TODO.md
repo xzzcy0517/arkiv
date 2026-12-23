@@ -207,12 +207,13 @@
 - **依赖**：阶段 1 接口完成
 - **功能目标**：前端具备类型安全的存储设置、测试连接、上传目标接口封装与状态管理。
 - **实现清单**：
-  - [ ] `types.ts` 增加存储模式、设置响应、就绪快照、测试连接结果等类型（不包含任何密钥字段）
-  - [ ] `api/storage.ts`（或并入设置 API 模块）：`getStorageSettings`、`updateStorageSettings`、`testStorageConnection`、`getStorageTarget`，错误提示沿用统一拦截器/可跳过重复 toast
-  - [ ] Pinia 或组合式状态保存当前上传目标，提供刷新方法；切换成功后可立即更新各页面展示
+  - [x] `types.ts` 增加存储模式、设置响应、就绪快照、测试连接结果等类型（不包含任何密钥字段）
+  - [x] `api/storage.ts`（或并入设置 API 模块）：`getStorageSettings`、`updateStorageSettings`、`testStorageConnection`、`getStorageTarget`，错误提示沿用统一拦截器/可跳过重复 toast
+  - [x] Pinia 或组合式状态保存当前上传目标，提供刷新方法；切换成功后可立即更新各页面展示
 - **独立交付测试 / 完成标准**：
-  - [ ] Vitest：mock API 成功/失败解析、`updateStorageSettings` 成功后状态刷新、`getStorageTarget` 缓存与强制刷新
-  - [ ] 类型检查通过；测试数据断言不含任何密钥字段
+  - [x] Vitest：mock API 成功/失败解析、`updateStorageSettings` 成功后状态刷新、`getStorageTarget` 缓存与强制刷新
+  - [x] 类型检查通过；测试数据断言不含任何密钥字段
+- **交付记录（2026-12-24）**：新增 `web/src/api/storage.ts`、`stores/storage.ts` 与 22 个测试用例，扩展 `types.ts`；API 支持 `skipErrorToast`，store 支持目标缓存/强制刷新/并发共享/切换后立即更新/忽略过期响应。web 11 套件 62 用例、lint、typecheck、format:check 通过。低风险备注：测试连接/切换极端故障时前端 30s 超时可能早于后端重试；页面保存时应禁用重复操作。交接见 `docs/handoffs/2.1-storage-api-store.md`。
 
 ### 2.2 系统设置路由、菜单与权限
 - **依赖**：2.1
