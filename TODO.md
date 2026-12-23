@@ -191,12 +191,13 @@
 - **依赖**：0.2、1.1、1.2
 - **功能目标**：应用在 OSS 配置缺失/非法时仍可启动并允许管理员登录切回本地；健康检查反映当前存储模式与就绪状态且不调用远端 OSS。
 - **实现清单**：
-  - [ ] 启动自检读取当前存储模式：`OSS` 且配置不完整/非法时输出醒目 error 日志（只列变量名/规则），应用继续启动，不静默降级；`LOCAL` 时本地存储目录检查保持现状，OSS 缺失只提示不阻塞
-  - [ ] `GET /api/health` 在现有 DB/目录检查基础上增加非敏感 `storage: { mode, ready }`；当前模式为 OSS 且配置不完整/非法时健康状态异常（采用现有健康检查异常 503 约定，响应体含非敏感字段），不每次健康检查调用 OSS/STS
-  - [ ] 不输出密钥、Bucket 内部错误详情或签名 URL；保留现有健康检查公开接口属性
+  - [x] 启动自检读取当前存储模式：`OSS` 且配置不完整/非法时输出醒目 error 日志（只列变量名/规则），应用继续启动，不静默降级；`LOCAL` 时本地存储目录检查保持现状，OSS 缺失只提示不阻塞
+  - [x] `GET /api/health` 在现有 DB/目录检查基础上增加非敏感 `storage: { mode, ready }`；当前模式为 OSS 且配置不完整/非法时健康状态异常（采用现有健康检查异常 503 约定，响应体含非敏感字段），不每次健康检查调用 OSS/STS
+  - [x] 不输出密钥、Bucket 内部错误详情或签名 URL；保留现有健康检查公开接口属性
 - **独立交付测试 / 完成标准**：
-  - [ ] 集成测试：`LOCAL` 且无 OSS 配置启动成功、健康检查 200 且 `storage.mode=LOCAL, ready=true`；`OSS` 且配置完整（mock 校验）ready=true；`OSS` 且缺配置应用仍启动成功并输出脱敏错误日志、健康检查 503 且 `storage.mode=OSS, ready=false`
-  - [ ] 断言健康检查期间未触发任何 OSS/STS 网络调用；现有 DB/数据目录异常健康检查测试保持通过
+  - [x] 集成测试：`LOCAL` 且无 OSS 配置启动成功、健康检查 200 且 `storage.mode=LOCAL, ready=true`；`OSS` 且配置完整（mock 校验）ready=true；`OSS` 且缺配置应用仍启动成功并输出脱敏错误日志、健康检查 503 且 `storage.mode=OSS, ready=false`
+  - [x] 断言健康检查期间未触发任何 OSS/STS 网络调用；现有 DB/数据目录异常健康检查测试保持通过
+- **交付记录（2026-12-24）**：扩展 startup-check 与 health service/module，新增健康存储集成测试与基础设施测试；启动自检按模式输出脱敏 error/info 日志并继续启动，`/api/health` 增加顶层 `storage:{mode,ready}`，OSS 未就绪返回 503；旧库缺表仍先提示迁移；读取设置异常脱敏兜底不掩盖原检查。专项 4 套件 27 用例、server 63 套件 429 用例、lint、typecheck、format:check 通过。交接见 `docs/handoffs/1.7-startup-health-storage.md`。
 
 ---
 
