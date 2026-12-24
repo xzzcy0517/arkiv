@@ -753,13 +753,14 @@
 - **依赖**：7.1、6.1
 - **功能目标**：新增短期签名地址接口，仅 OSS 文件可用，供前端直连 OSS 预览/下载。
 - **实现清单**：
-  - [ ] 登录校验（未登录 401）、文件存在校验（不存在 404）、`purpose` 仅允许 `preview|download`（非法 400）
-  - [ ] 仅 OSS 文件可用：本地文件调用返回 `STORAGE_TYPE_MISMATCH`；OSS 文件返回 `{ url, expiresAt, storageType }`，响应头 `Cache-Control: no-store`
-  - [ ] SVG 等需服务端代理预览的类型不签发直连预览 URL：对 SVG `purpose=preview` 返回明确错误并引导前端走 `/content` 代理；下载用途仍可按规则签发附件 URL
-  - [ ] 不返回永久凭证；不把签名 URL 写入日志；对象键/Bucket 不返回
+  - [x] 登录校验（未登录 401）、文件存在校验（不存在 404）、`purpose` 仅允许 `preview|download`（非法 400）
+  - [x] 仅 OSS 文件可用：本地文件调用返回 `STORAGE_TYPE_MISMATCH`；OSS 文件返回 `{ url, expiresAt, storageType }`，响应头 `Cache-Control: no-store`
+  - [x] SVG 等需服务端代理预览的类型不签发直连预览 URL：对 SVG `purpose=preview` 返回明确错误并引导前端走 `/content` 代理；下载用途仍可按规则签发附件 URL
+  - [x] 不返回永久凭证；不把签名 URL 写入日志；对象键/Bucket 不返回
 - **独立交付测试 / 完成标准**：
-  - [ ] 集成测试：OSS 文件 preview/download 返回正确结构与签名 URL；本地文件 `STORAGE_TYPE_MISMATCH`；SVG 预览拒绝直连；非法 purpose 400
-  - [ ] 401/404、`no-store`、日志脱敏与响应不含内部字段断言通过
+  - [x] 集成测试：OSS 文件 preview/download 返回正确结构与签名 URL；本地文件 `STORAGE_TYPE_MISMATCH`；SVG 预览拒绝直连；非法 purpose 400
+  - [x] 401/404、`no-store`、日志脱敏与响应不含内部字段断言通过
+- **交付记录（2026-12-24）**：更新 `files.controller.ts`、`files.dto.ts`，新增 `file-preview-policy.ts` 及测试、`files-signed-url.spec.ts`；实现 `GET /api/files/:id/signed-url`，401/404/400 校验、仅 OSS（本地 409 `STORAGE_TYPE_MISMATCH`）、返回 `{url,expiresAt,storageType}` 且成功/错误 `no-store`、无内部字段/永久凭证/签名 URL 日志；SVG preview（扩展名/原名/MIME/svgz，大小写不敏感）返回 409 `CONFLICT` + `reason=svg_preview_requires_proxy` 引导 `/content`，download 正常签发；HTML/Office preview 强制 attachment/octet-stream；路由顺序正确；策略复用 file-utils。专项 13 用例（3 次稳定）、server 93 套件 813 用例、lint、typecheck、format:check 通过。低风险备注：未知 query 白名单 400（与既有 DTO 一致，7.5 仅传 purpose）。交接见 `docs/handoffs/7.2-signed-url-endpoint.md`。
 
 ### 7.3 OSS 文件 `/content` 与 `/download` 的 302 兼容行为
 - **依赖**：7.1、2、现有 FileStreamService

@@ -2,6 +2,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   HttpCode,
   HttpStatus,
   Param,
@@ -9,31 +10,82 @@ import {
   Req,
   Res,
 } from '@nestjs/common';
-import { FileCategory } from '@prisma/client';
+import { StorageType } from '@prisma/client';
 import { Request, Response } from 'express';
+import { conflict } from '../common/errors/app.exception';
+import { storageTypeMismatch } from '../common/errors/storage-errors';
+import { RequestWithId } from '../common/middleware/request-id.middleware';
 import { FileStreamService } from './file-stream.service';
+import { isInlinePreviewCategory, requiresServerProxyPreview } from './file-preview-policy';
 import { DEFAULT_MIME_TYPE } from './file-utils';
 import { FileItem } from './file.types';
 import { FilesService, FileListResult } from './files.service';
-import { ListFilesQueryDto } from './files.dto';
+import { FileSignedUrlQueryDto, ListFilesQueryDto } from './files.dto';
+import { OssFileSignedUrlService } from './oss-file-signed-url.service';
 
-const INLINE_PREVIEW_CATEGORIES = new Set<FileCategory>([
-  FileCategory.PDF,
-  FileCategory.IMAGE,
-  FileCategory.VIDEO,
-  FileCategory.AUDIO,
-]);
+export const SVG_PREVIEW_REQUIRES_PROXY_REASON = 'svg_preview_requires_proxy';
+
+export interface FileSignedUrlResponse {
+  url: string;
+  expiresAt: string;
+  storageType: StorageType;
+}
 
 @Controller('files')
 export class FilesController {
   constructor(
     private readonly filesService: FilesService,
     private readonly fileStreamService: FileStreamService,
+    private readonly ossFileSignedUrlService: OssFileSignedUrlService,
   ) {}
 
   @Get()
   async list(@Query() query: ListFilesQueryDto): Promise<FileListResult> {
     return this.filesService.list(query);
+  }
+
+  /**
+   * OSS 文件短期签名地址：仅 OSS 文件可用（本地返回 STORAGE_TYPE_MISMATCH）；
+   * - preview：PDF/栅格图片/视频/音频内联，无法内联类型强制附件 + octet-stream；
+   *   SVG 需服务端代理预览，拒绝直连并提示使用 /content；
+   * - download：attachment + RFC 5987 编码的原始文件名；
+   * 响应仅返回 url/expiresAt/storageType，禁止缓存且不把签名 URL 写入日志。
+   */
+  @Get(':id/signed-url')
+  @Header('Cache-Control', 'no-store')
+  async signedUrl(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Query() query: FileSignedUrlQueryDto,
+  ): Promise<FileSignedUrlResponse> {
+    const file = await this.filesService.getFileRecord(id);
+    if (file.storageType !== StorageType.OSS) {
+      throw storageTypeMismatch();
+    }
+
+    const requestId = (req as RequestWithId).id;
+    if (query.purpose === 'preview') {
+      if (requiresServerProxyPreview(file)) {
+        throw conflict('SVG 文件不支持直连预览，请使用 /api/files/:id/content 服务端代理访问', {
+          reason: SVG_PREVIEW_REQUIRES_PROXY_REASON,
+          field: 'purpose',
+        });
+      }
+      if (!isInlinePreviewCategory(file.category)) {
+        // 与 /content 保持一致：无法内联预览的类型强制附件 + octet-stream，
+        // 避免 HTML 等主动内容被浏览器通过 OSS 直链内联渲染。
+        const result = await this.ossFileSignedUrlService.createSignedUrlForFile(file, 'download', {
+          requestId,
+          contentType: DEFAULT_MIME_TYPE,
+        });
+        return this.toSignedUrlResponse(result);
+      }
+    }
+
+    const result = await this.ossFileSignedUrlService.createSignedUrlForFile(file, query.purpose, {
+      requestId,
+    });
+    return this.toSignedUrlResponse(result);
   }
 
   @Get(':id')
@@ -45,7 +97,7 @@ export class FilesController {
   @Get(':id/content')
   async content(@Req() req: Request, @Res() res: Response, @Param('id') id: string): Promise<void> {
     const file = await this.filesService.getFileRecord(id);
-    if (INLINE_PREVIEW_CATEGORIES.has(file.category)) {
+    if (isInlinePreviewCategory(file.category)) {
       await this.fileStreamService.serveFile(req, res, file, {
         disposition: 'inline',
         contentType: file.mimeType || DEFAULT_MIME_TYPE,
@@ -76,5 +128,13 @@ export class FilesController {
       disposition: 'attachment',
       contentType: file.mimeType || DEFAULT_MIME_TYPE,
     });
+  }
+
+  private toSignedUrlResponse(result: { url: string; expiresAt: string }): FileSignedUrlResponse {
+    return {
+      url: result.url,
+      expiresAt: result.expiresAt,
+      storageType: StorageType.OSS,
+    };
   }
 }

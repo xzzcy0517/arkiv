@@ -1,6 +1,16 @@
 import { FileCategory, StorageType } from '@prisma/client';
 import { Transform, Type } from 'class-transformer';
-import { IsEnum, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+import { IsEnum, IsIn, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+
+export const FILE_SIGNED_URL_PURPOSES = ['preview', 'download'] as const;
+export type FileSignedUrlPurpose = (typeof FILE_SIGNED_URL_PURPOSES)[number];
+
+export class FileSignedUrlQueryDto {
+  @IsIn(FILE_SIGNED_URL_PURPOSES, {
+    message: 'purpose 参数仅支持 preview 或 download',
+  })
+  purpose!: FileSignedUrlPurpose;
+}
 
 export class ListFilesQueryDto {
   @IsOptional()
