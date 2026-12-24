@@ -998,12 +998,13 @@
 - **依赖**：阶段 9
 - **功能目标**：将生产 OSS 配置、上线前运维前置项与检查方法文档化，便于上线前逐项核对。
 - **实现清单**：
-  - [ ] 文档列出生产 `.env` OSS 配置：`OSS_UPLOAD_PREFIX=arkiv/`、`OSS_USE_INTERNAL_ENDPOINT=true`、`OSS_INTERNAL_ENDPOINT`、`OSS_CUSTOM_DOMAIN=https://oss.iwujiang.cc`、`OSS_STS_DURATION_SECONDS=3600`、`OSS_SIGNED_URL_TTL_SECONDS=3600` 等（真实密钥仅存服务器 `.env`）
-  - [ ] 核对项包含需求已确认的运维前置：Bucket 生命周期规则「7 天清理未完成分片碎片、不删除正常文件」已保存；曾暴露的 AccessKey 已按 `docs/OSS-PREPARATION.md` 8.5 轮换且含明文密钥 CSV 已删除；预算/证书到期提醒已设置（`oss.iwujiang.cc` 证书 2027-03-22 到期前续期）
-  - [ ] 明确 Nginx 无需为 OSS 文件流量增加代理/缓冲，CDN 保持不配置；说明上线后 `/api/health` 与设置页如何体现存储状态
+  - [x] 文档列出生产 `.env` OSS 配置：`OSS_UPLOAD_PREFIX=arkiv/`、`OSS_USE_INTERNAL_ENDPOINT=true`、`OSS_INTERNAL_ENDPOINT`、`OSS_CUSTOM_DOMAIN=https://oss.iwujiang.cc`、`OSS_STS_DURATION_SECONDS=3600`、`OSS_SIGNED_URL_TTL_SECONDS=3600` 等（真实密钥仅存服务器 `.env`）
+  - [x] 核对项包含需求已确认的运维前置：Bucket 生命周期规则「7 天清理未完成分片碎片、不删除正常文件」已保存；曾暴露的 AccessKey 已按 `docs/OSS-PREPARATION.md` 8.5 轮换且含明文密钥 CSV 已删除；预算/证书到期提醒已设置（`oss.iwujiang.cc` 证书 2027-03-22 到期前续期）
+  - [x] 明确 Nginx 无需为 OSS 文件流量增加代理/缓冲，CDN 保持不配置；说明上线后 `/api/health` 与设置页如何体现存储状态
 - **独立交付测试 / 完成标准**：
-  - [ ] 清单完整覆盖需求 4.10.3/第 10/11 章确认事项；无任何实际环境修改
-  - [ ] 用户可按清单在授权后执行上线前核对
+  - [x] 清单完整覆盖需求 4.10.3/第 10/11 章确认事项；无任何实际环境修改
+  - [x] 用户可按清单在授权后执行上线前核对
+- **交付记录（2026-12-24）**：新增 `docs/GO-LIVE-CHECKLIST.md` 并在 `docs/DEPLOYMENT.md` 顶部/§12/§13 添加链接；清单覆盖生产 `.env` OSS 配置与 `root:arkiv 640`/更新回滚、生命周期 7 天规则、AccessKey 8.5 轮换/CSV 删除、预算与 2027-03-22 证书续期提醒、角色 `oss:GetObject` 前置、CORS/3000 端口约定、Bucket 安全/防盗链、Nginx 不代理 OSS 文件流量/CDN 不配置、`npm run db:migrate` 与备份恢复、启动权限、`/api/health` `/storage.mode/ready` 与设置页/测试连接/切换前置、`response-content-type` 限制与 9.9 阻塞对照、Go/No-Go 判定；逐项提供勾选框/核对方法/证据/责任人/日期填写位，未完成事项均标注“上线前须用户确认/执行”。自检与独立验收：24 个代码围栏配对、30 张表结构一致、14 个链接存在、密钥/签名 URL 扫描 0 命中、`git diff --check` 通过；仅文档改动，未执行任何服务器/DNS/Nginx/systemd/生产数据库/控制台操作。低风险备注：GO-LIVE 3.17 关于 `arkiv-proxy.conf` 仅 `/api` 的表述与 DEPLOYMENT 5.4 `location /` 略有偏差；6.2 索引指向可微调。交接见 `docs/handoffs/10.1-go-live-checklist.md`。
 
 ### 10.2 上线后验证与回滚/证书提醒清单
 - **依赖**：10.1、9.5

@@ -4,11 +4,12 @@
 | --- | --- |
 | 文档版本 | v1.1 |
 | 编写日期 | 2026-12-17 |
-| 最近更新 | 2026-12-24（同步本地 / OSS 双存储生产配置、RAM 角色权限、证书与上线前核对清单；对应需求 v0.6 与 TODO 9.8） |
+| 最近更新 | 2026-12-24（同步本地 / OSS 双存储生产配置、RAM 角色权限、证书与上线前核对清单；对应需求 v0.6 与 TODO 9.8；并链接 TODO 10.1 上线前逐项核对清单 `docs/GO-LIVE-CHECKLIST.md`） |
 | 目标访问地址 | <https://arkiv.iwujiang.cc> |
 | 目标服务器 | 阿里云 ECS（Ubuntu 22.04.5 LTS，2 vCPU / 1.7 GiB RAM / 40 GB 系统盘，公网 IP `120.76.43.51`） |
 | 当前状态 | 部署方案基线（v1.0 环境盘点与步骤）+ v1.1 OSS 双存储生产配置与运维前置。**服务器 `/opt/arkiv` 当前部署与线上状态以现场核查为准**；本次文档更新未核查或修改服务器、DNS、Nginx、systemd、生产数据库或阿里云控制台。OSS 控制台侧准备见 `docs/OSS-PREPARATION.md`；上线前仍需在控制台确认生命周期规则已保存、RAM 角色已补最小 `oss:GetObject`、曾暴露 AccessKey 已轮换且含明文密钥 CSV 已清理、证书到期提醒已设置。 |
 | 适用范围 | 单机生产部署、HTTPS、域名解析、日常运维、备份恢复、升级回滚、本地 / OSS 双存储上线配置与排障 |
+| 上线前核对清单 | [docs/GO-LIVE-CHECKLIST.md](./GO-LIVE-CHECKLIST.md)（TODO 10.1：生产 `.env`、OSS 控制台运维前置、服务器迁移/备份/权限、健康检查/设置页、真实 OSS 已知限制与 Go/No-Go 逐项核对表；含勾选项与证据/责任人/日期填写位） |
 
 > 重要约定：本项目明确要求**本机安装的 MySQL 8.0，不使用 Docker / Docker Compose / SQLite**；应用为 NestJS 单体（同源托管 Vue 3 前端构建产物），运行在 Node.js 上，由 systemd 托管，Nginx 负责 TLS 终止与反向代理，Certbot 负责 Let's Encrypt 证书签发与续期。
 
@@ -1181,7 +1182,7 @@ ufw status verbose
 
 ## 12. 部署执行顺序速查（Checklist）
 
-> 以下为初始部署与 OSS 上线的核对清单；截至 2026-12-24，本文档更新（TODO 9.8）**未执行**任何服务器或 OSS 控制台操作，实际完成状态请以现场核查结果勾选。OSS 细节见第 13 章。
+> 以下为初始部署与 OSS 上线的核对清单；截至 2026-12-24，本文档更新（TODO 9.8）**未执行**任何服务器或 OSS 控制台操作，实际完成状态请以现场核查结果勾选。OSS 细节见第 13 章。上线前逐项核对、证据与责任人/日期记录见 [docs/GO-LIVE-CHECKLIST.md](./GO-LIVE-CHECKLIST.md)。
 
 - [ ] 云控制台：确认固定公网 IP `120.76.43.51`；安全组仅放行 22/80/443；添加 DNS A 记录 `arkiv.iwujiang.cc → 120.76.43.51`
 - [ ] 服务器：设置 UTC 时区；创建 2 GB Swap；`apt-get install mysql-server nginx certbot python3-certbot-nginx ufw rsync`
@@ -1204,7 +1205,7 @@ ufw status verbose
 
 ## 13. 本地 / OSS 双存储上线配置与运维清单（阶段 10，仅文档核对）
 
-> 本章是上线前控制台/配置核对与上线后验证、回滚、证书提醒的部署侧清单；截至 2026-12-24 的文档更新**未执行**任何服务器、DNS、Nginx、systemd、生产数据库或阿里云控制台操作，实际执行须由用户授权。OSS 控制台逐步操作以 `docs/OSS-PREPARATION.md` 为准，本章与其保持一致。
+> 本章是上线前控制台/配置核对与上线后验证、回滚、证书提醒的部署侧清单；截至 2026-12-24 的文档更新**未执行**任何服务器、DNS、Nginx、systemd、生产数据库或阿里云控制台操作，实际执行须由用户授权。上线前逐项核对清单（含勾选项、核对方法、证据/责任人/日期填写位、9.9 阻塞项与 Go/No-Go）见 [docs/GO-LIVE-CHECKLIST.md](./GO-LIVE-CHECKLIST.md)；OSS 控制台逐步操作以 `docs/OSS-PREPARATION.md` 为准，本章与其保持一致。
 
 ### 13.1 上线前控制台与凭据前置（用户在阿里云控制台确认/操作）
 
