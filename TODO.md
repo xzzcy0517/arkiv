@@ -943,12 +943,13 @@
 - **依赖**：功能实现完成后
 - **功能目标**：同步环境变量示例与项目使用文档，说明双存储配置、本地直传与运维注意事项。
 - **实现清单**：
-  - [ ] `.env.example` 更新全部 OSS 变量占位符与注释（`OSS_USE_INTERNAL_ENDPOINT`、`OSS_STS_DURATION_SECONDS`、`OSS_SIGNED_URL_TTL_SECONDS` 等；真实密钥保持空白占位，不提交 `.env`）
-  - [ ] `README.md` 更新：双存储功能概览、系统存储设置与切换说明、OSS 配置说明（本地 `dev/` / 生产 `arkiv/`、内网/外网 Endpoint、自定义域名）、本地开发直传 OSS 说明、数据模型/目录/测试说明与常见问题
-  - [ ] 文档中不出现任何真实 AccessKey/Secret/SecurityToken/签名 URL
+  - [x] `.env.example` 更新全部 OSS 变量占位符与注释（`OSS_USE_INTERNAL_ENDPOINT`、`OSS_STS_DURATION_SECONDS`、`OSS_SIGNED_URL_TTL_SECONDS` 等；真实密钥保持空白占位，不提交 `.env`）
+  - [x] `README.md` 更新：双存储功能概览、系统存储设置与切换说明、OSS 配置说明（本地 `dev/` / 生产 `arkiv/`、内网/外网 Endpoint、自定义域名）、本地开发直传 OSS 说明、数据模型/目录/测试说明与常见问题
+  - [x] 文档中不出现任何真实 AccessKey/Secret/SecurityToken/签名 URL
 - **独立交付测试 / 完成标准**：
-  - [ ] 按 README 说明可完成本地配置与运行说明校验；`.env.example` 无真实密钥；文档命令与 `package.json` 实际脚本一致
-  - [ ] 文档审阅记录
+  - [x] 按 README 说明可完成本地配置与运行说明校验；`.env.example` 无真实密钥；文档命令与 `package.json` 实际脚本一致
+  - [x] 文档审阅记录
+- **交付记录（2026-12-24）**：更新 `.env.example`（11 个 OSS 变量占位与中文注释，说明必填/可选、默认值与范围、本地 dev/生产 arkiv/、内网开关、STS/签名 TTL；密钥/Role ARN 留空占位）与 `README.md`（双存储概览、系统设置/测试连接/切换语义、OSS 配置与本地直传、CORS 来源及默认 3000 限制、生产运维要点、环境变量表、数据模型/目录/测试、FAQ、文档索引；FAQ 含 STS 签名 URL、角色 `oss:GetObject` 前置、真实 OSS `response-content-type` 限制、清理与迁移）。自检与独立验收：29 个变量与 README 一致、`.env.example` 编译配置校验通过（LOCAL 缺 OSS 仅报允许的 3 项）、11 条 npm 命令与 package.json 一致、19 个相对链接存在、表格/围栏正常、`check-mysql.sh`/`git diff --check` 通过、无真实 AK/Secret/SecurityToken/签名 URL。非阻断备注：README 生产 `.env` 权限 600 与 DEPLOYMENT 640 待 9.8 统一；FAQ 一处“连接测试检查对象实际是 RAM 用户凭据而非角色”措辞可微调；OSS-PREPARATION 既有真实账号 ID 属控制台操作文档。交接见 `docs/handoffs/9.7-readme-env-example.md`。
 
 ### 9.8 文档更新：`docs/DEPLOYMENT.md`、`AGENTS.md` 与 TODO
 - **依赖**：9.7、功能实现完成后
