@@ -20,6 +20,7 @@ import type {
 import { createAbortError, isAbortError, sleepWithAbort } from '../utils/abort';
 import { computeChunkMd5, computeFileFingerprint } from '../utils/file-hash';
 import { formatFileSize } from '../utils/file';
+import { computeAverageUploadSpeed } from '../utils/upload';
 import {
   areOssCredentialsEqual,
   isValidOssCredentials,
@@ -76,7 +77,7 @@ export interface UploadTask {
   retryCount: number;
   finalName: string | null;
   resumedSkipped: number;
-  /** 跨存储类型续传提示（如目标为 OSS 但续传旧本地会话）；无提示时为 null。 */
+  /** 跨存储类型续传提示（如目标为 OSS 但续传旧本地会话）；无提示或任务成功后为 null。 */
   resumeNotice: string | null;
   /**
    * 完成阶段失败且可复用原会话直接重试 complete：
@@ -85,6 +86,14 @@ export interface UploadTask {
    */
   retryCompleteSameSession: boolean;
   createdAt: number;
+  /** 本次上传首次开始执行的时间戳（毫秒）；尚未开始为 null。 */
+  startedAt: number | null;
+  /** 本次上传成功完成的时间戳（毫秒）；未成功为 null。 */
+  completedAt: number | null;
+  /** 本次上传有效耗时（毫秒，仅成功时记录；不含排队、暂停及失败后等待重试的空闲时间）。 */
+  durationMs: number | null;
+  /** 平均上传速度（字节/秒，仅成功时记录；0 字节为 0，0ms 极短耗时无法计算为 null）。 */
+  averageBytesPerSecond: number | null;
 }
 
 export interface RejectedFile {
@@ -129,6 +138,13 @@ interface ProgressUpdateState {
   timer: ReturnType<typeof setTimeout> | null;
   pending: boolean;
   lastAppliedAt: number;
+}
+
+interface ActiveTimingState {
+  /** 当前连续执行段的开始时间；暂停/失败结算后为 null。 */
+  segmentStartedAt: number | null;
+  /** 之前各连续执行段累计的有效耗时（毫秒）。 */
+  accumulatedMs: number;
 }
 
 const DEFAULT_MAX_FILE_SIZE = 10 * 1024 * 1024 * 1024;
@@ -357,6 +373,8 @@ export const useUploadStore = defineStore('upload', () => {
   );
   const running = new Map<string, TaskControl>();
   const progressStates = new Map<string, ProgressUpdateState>();
+  /** 任务有效上传计时（仅存执行期累计值，完成时结算到响应式任务字段）。 */
+  const activeTimings = new Map<string, ActiveTimingState>();
   /** OSS 临时凭证单飞续期状态（按任务隔离，仅存内存，随任务取消/重置清理）。 */
   const ossCredentialRefreshFlights = new Map<string, OssCredentialRefreshFlight>();
   /** 任务上传会话代次：每次 init 应用新会话递增，防止晚到的续期响应覆盖新会话/新凭证。 */
@@ -366,6 +384,56 @@ export const useUploadStore = defineStore('upload', () => {
 
   function findTask(id: string): UploadTask | undefined {
     return tasks.value.find((task) => task.id === id);
+  }
+
+  function disposeActiveTiming(taskId: string): void {
+    activeTimings.delete(taskId);
+  }
+
+  /**
+   * 开始或继续一段有效上传计时：任务首次开始时记录 startedAt；
+   * 暂停/失败后继续或重试时开启新执行段，之前累计的有效耗时保留。
+   */
+  function beginActiveTiming(task: UploadTask, now = Date.now()): void {
+    if (task.startedAt === null) {
+      task.startedAt = now;
+    }
+    let state = activeTimings.get(task.id);
+    if (!state) {
+      state = { segmentStartedAt: null, accumulatedMs: 0 };
+      activeTimings.set(task.id, state);
+    }
+    if (state.segmentStartedAt === null) {
+      state.segmentStartedAt = now;
+    }
+  }
+
+  /** 暂停/失败/中止时结束当前执行段并累计有效耗时，不把等待时间计入耗时。 */
+  function pauseActiveTiming(taskId: string, now = Date.now()): void {
+    const state = activeTimings.get(taskId);
+    if (!state || state.segmentStartedAt === null) {
+      return;
+    }
+    state.accumulatedMs += Math.max(0, now - state.segmentStartedAt);
+    state.segmentStartedAt = null;
+  }
+
+  /** 上传成功时结算本次有效耗时（毫秒）与平均速度，仅记录在响应式任务字段上。 */
+  function completeActiveTiming(task: UploadTask, now = Date.now()): void {
+    const state = activeTimings.get(task.id);
+    let durationMs = 0;
+    if (state) {
+      if (state.segmentStartedAt !== null) {
+        durationMs += Math.max(0, now - state.segmentStartedAt);
+        state.segmentStartedAt = null;
+      }
+      durationMs += Math.max(0, state.accumulatedMs);
+      activeTimings.delete(task.id);
+    }
+    const normalizedDurationMs = Math.max(0, Math.round(durationMs));
+    task.completedAt = now;
+    task.durationMs = normalizedDurationMs;
+    task.averageBytesPerSecond = computeAverageUploadSpeed(task.size, normalizedDurationMs);
   }
 
   function hasTask(id: string): boolean {
@@ -1117,6 +1185,9 @@ export const useUploadStore = defineStore('upload', () => {
         task.pendingReportChunks = [];
         task.retryCompleteSameSession = false;
         task.errorMessage = '';
+        // 上传已成功，"如需改用当前目标请先取消"的续传提示不再适用，避免误导用户。
+        task.resumeNotice = null;
+        completeActiveTiming(task);
         task.status = 'success';
         disposeCredentialRefresh(task.id);
         lastCompletedFile.value = file;
@@ -1158,11 +1229,13 @@ export const useUploadStore = defineStore('upload', () => {
 
   async function runTask(task: UploadTask, control: TaskControl): Promise<void> {
     const signal = control.controller.signal;
+    beginActiveTiming(task);
     try {
       await executeTask(task, signal);
     } catch (error) {
       if (!hasTask(task.id)) {
         disposeProgressState(task.id);
+        disposeActiveTiming(task.id);
         return;
       }
       if (isAbortError(error) || signal.aborted) {
@@ -1179,6 +1252,8 @@ export const useUploadStore = defineStore('upload', () => {
       flushProgress(task);
       disposeProgressState(task.id);
     } finally {
+      // 暂停或失败时结束当前计时执行段；成功时计时已在 completeActiveTiming 中结算清理。
+      pauseActiveTiming(task.id);
       if (running.get(task.id) === control) {
         running.delete(task.id);
       }
@@ -1258,6 +1333,10 @@ export const useUploadStore = defineStore('upload', () => {
         resumeNotice: null,
         retryCompleteSameSession: false,
         createdAt: Date.now(),
+        startedAt: null,
+        completedAt: null,
+        durationMs: null,
+        averageBytesPerSecond: null,
       };
       tasks.value.push(task);
       addedIds.push(task.id);
@@ -1276,6 +1355,7 @@ export const useUploadStore = defineStore('upload', () => {
     }
     if (task.status === 'waiting') {
       task.status = 'paused';
+      pauseActiveTiming(id);
       // 任务可能正在 resume/retry 后执行 init（此时状态仍为 waiting），需一并中止。
       running.get(id)?.controller.abort();
       flushProgress(task);
@@ -1286,6 +1366,7 @@ export const useUploadStore = defineStore('upload', () => {
       return;
     }
     task.status = 'paused';
+    pauseActiveTiming(id);
     running.get(id)?.controller.abort();
     flushProgress(task);
     disposeProgressState(id);
@@ -1326,6 +1407,7 @@ export const useUploadStore = defineStore('upload', () => {
     running.get(id)?.controller.abort();
     disposeProgressState(id);
     disposeCredentialRefresh(id);
+    disposeActiveTiming(id);
     tasks.value.splice(index, 1);
     schedule();
     if (shouldCancelOnServer && sessionId) {
@@ -1346,6 +1428,7 @@ export const useUploadStore = defineStore('upload', () => {
     if (task.status === 'success') {
       disposeProgressState(id);
       disposeCredentialRefresh(id);
+      disposeActiveTiming(id);
       tasks.value = tasks.value.filter((item) => item.id !== id);
       return;
     }
@@ -1357,6 +1440,7 @@ export const useUploadStore = defineStore('upload', () => {
       if (task.status === 'success') {
         disposeProgressState(task.id);
         disposeCredentialRefresh(task.id);
+        disposeActiveTiming(task.id);
       }
     }
     tasks.value = tasks.value.filter((task) => task.status !== 'success');

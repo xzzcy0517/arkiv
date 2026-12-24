@@ -3080,10 +3080,21 @@ describe('上传队列状态机', () => {
         status: 'resumed',
       }),
     );
-    mocks.completeUpload.mockResolvedValue(makeFileItem('old-local.bin', 20));
+    const complete = deferred<FileItem>();
+    mocks.completeUpload.mockImplementation(() => complete.promise);
 
     const store = useUploadStore();
     store.addFiles([makeFile('old-local.bin', 20)]);
+    await vi.waitFor(() => {
+      expect(store.tasks[0]?.status).toBe('merging');
+    });
+
+    expect(store.tasks[0]?.resumeNotice).toBe(LOCAL_RESUME_UNDER_OSS_NOTICE);
+    expect(store.tasks[0]?.resumeNotice).toBe(
+      '已有未完成的本地上传会话，已继续续传；如需改用 OSS 请先取消该上传任务',
+    );
+
+    complete.resolve(makeFileItem('old-local.bin', 20));
     await vi.waitFor(() => {
       expect(store.tasks[0]?.status).toBe('success');
     });
@@ -3103,12 +3114,10 @@ describe('上传队列状态机', () => {
       ossSession: null,
       uploadedChunks: [0, 1],
       resumedSkipped: 1,
-      resumeNotice: LOCAL_RESUME_UNDER_OSS_NOTICE,
+      // 成功后清除“请先取消”的续传提示，避免误导
+      resumeNotice: null,
       progress: 100,
     });
-    expect(store.tasks[0]?.resumeNotice).toBe(
-      '已有未完成的本地上传会话，已继续续传；如需改用 OSS 请先取消该上传任务',
-    );
   });
 
   it('非跨存储续传不显示提示：目标 LOCAL 续传本地会话或目标 OSS 新建本地会话', async () => {
@@ -4247,5 +4256,202 @@ describe('上传队列状态机', () => {
       finalName: 'stage-retry.bin',
       errorMessage: '',
     });
+  });
+
+  it('任务完成记录耗时与平均速度：暂停等待时间不计入有效耗时', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      const startMs = Date.now();
+      const configStore = useConfigStore();
+      configStore.config = { ...config, uploadChunkConcurrency: 1 };
+      let initCall = 0;
+      mocks.initUpload.mockImplementation(async (payload: { totalSize: number }) => {
+        initCall += 1;
+        if (initCall === 1) {
+          return initResponse(payload, { sessionId: 'session-timing' });
+        }
+        return initResponse(payload, {
+          sessionId: 'session-timing',
+          uploadedChunks: [0],
+          status: 'resumed',
+        });
+      });
+      const chunkGate = deferred<void>();
+      let chunkStarted = false;
+      mocks.putUploadChunk.mockImplementation(
+        async (
+          _sessionId: string,
+          index: number,
+          _blob: Blob,
+          _checksum: string,
+          options?: { signal?: AbortSignal },
+        ) => {
+          chunkStarted = true;
+          if (index === 0) {
+            await abortable(options?.signal, chunkGate.promise);
+          }
+          return { chunkIndex: index, size: 10, checksum: 'c'.repeat(32) };
+        },
+      );
+      const complete = deferred<FileItem>();
+      mocks.completeUpload.mockImplementation(() => complete.promise);
+
+      const store = useUploadStore();
+      store.addFiles([makeFile('timing-pause.bin', 10)]);
+      await flushFakeAsync();
+      expect(chunkStarted).toBe(true);
+      expect(store.tasks[0]?.status).toBe('uploading');
+      expect(store.tasks[0]?.startedAt).toBe(startMs);
+      expect(store.tasks[0]?.durationMs).toBeNull();
+      expect(store.tasks[0]?.averageBytesPerSecond).toBeNull();
+
+      await vi.advanceTimersByTimeAsync(1000);
+      store.pauseTask(store.tasks[0]!.id);
+      await flushFakeAsync();
+      expect(store.tasks[0]?.status).toBe('paused');
+      expect(store.tasks[0]?.durationMs).toBeNull();
+
+      // 暂停等待 60 秒后继续：等待期间不计入有效上传耗时
+      await vi.advanceTimersByTimeAsync(60_000);
+      store.resumeTask(store.tasks[0]!.id);
+      await flushFakeAsync();
+      expect(store.tasks[0]?.status).toBe('merging');
+      expect(mocks.putUploadChunk).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(500);
+      complete.resolve(makeFileItem('timing-pause.bin', 10));
+      await flushFakeAsync();
+
+      expect(store.tasks[0]?.status).toBe('success');
+      expect(store.tasks[0]?.storageType).toBe('LOCAL');
+      expect(store.tasks[0]?.startedAt).toBe(startMs);
+      expect(store.tasks[0]?.completedAt).toBe(startMs + 61_500);
+      expect(store.tasks[0]?.durationMs).toBe(1500);
+      expect(store.tasks[0]?.averageBytesPerSecond).toBeCloseTo(10 / 1.5, 6);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('失败等待时间不计入有效耗时；极短 0ms 与 0 字节边界记录合理', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      const startMs = Date.now();
+      const configStore = useConfigStore();
+      configStore.config = { ...config, uploadChunkConcurrency: 1, uploadChunkRetry: 0 };
+      let uploadCall = 0;
+      const firstFailure = deferred<never>();
+      mocks.putUploadChunk.mockImplementation(
+        async (
+          _sessionId: string,
+          index: number,
+          _blob: Blob,
+          _checksum: string,
+          options?: { signal?: AbortSignal },
+        ) => {
+          uploadCall += 1;
+          if (uploadCall === 1) {
+            return abortable(options?.signal, firstFailure.promise);
+          }
+          return { chunkIndex: index, size: 10, checksum: 'c'.repeat(32) };
+        },
+      );
+      const complete = deferred<FileItem>();
+      mocks.completeUpload.mockImplementation(() => complete.promise);
+
+      const store = useUploadStore();
+      store.addFiles([makeFile('timing-retry.bin', 10)]);
+      await flushFakeAsync();
+      expect(store.tasks[0]?.status).toBe('uploading');
+
+      await vi.advanceTimersByTimeAsync(400);
+      firstFailure.reject(new ApiError('CHUNK_CHECKSUM_MISMATCH', '分片 MD5 校验失败', 400));
+      await flushFakeAsync();
+      expect(store.tasks[0]?.status).toBe('error');
+      expect(store.tasks[0]?.startedAt).toBe(startMs);
+      expect(store.tasks[0]?.durationMs).toBeNull();
+      expect(store.tasks[0]?.completedAt).toBeNull();
+
+      // 失败后等待 10 秒再重试：等待时间不计入有效上传耗时
+      await vi.advanceTimersByTimeAsync(10_000);
+      store.retryTask(store.tasks[0]!.id);
+      await flushFakeAsync();
+      expect(store.tasks[0]?.status).toBe('merging');
+      expect(mocks.initUpload).toHaveBeenCalledTimes(2);
+      expect(mocks.computeFileFingerprint).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(300);
+      complete.resolve(makeFileItem('timing-retry.bin', 10));
+      await flushFakeAsync();
+      expect(store.tasks[0]?.status).toBe('success');
+      expect(store.tasks[0]?.completedAt).toBe(startMs + 10_700);
+      expect(store.tasks[0]?.durationMs).toBe(700);
+      expect(store.tasks[0]?.averageBytesPerSecond).toBeCloseTo(10 / 0.7, 6);
+
+      // 非空文件 0ms 完成：耗时 0ms，平均速度无法计算为 null
+      mocks.completeUpload.mockResolvedValue(makeFileItem('zero-duration.bin', 10));
+      store.addFiles([makeFile('zero-duration.bin', 10)]);
+      await flushFakeAsync();
+      expect(store.tasks[1]?.status).toBe('success');
+      expect(store.tasks[1]?.durationMs).toBe(0);
+      expect(store.tasks[1]?.averageBytesPerSecond).toBeNull();
+
+      // 0 字节文件：平均速度固定为 0 B/s
+      mocks.completeUpload.mockResolvedValue(makeFileItem('empty-timing.bin', 0));
+      store.addFiles([makeFile('empty-timing.bin', 0)]);
+      await flushFakeAsync();
+      expect(store.tasks[2]?.status).toBe('success');
+      expect(store.tasks[2]?.durationMs).toBe(0);
+      expect(store.tasks[2]?.averageBytesPerSecond).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('OSS 任务完成记录 storageType 与耗时/平均速度', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      const startMs = Date.now();
+      const size = 3 * 1024 * 1024;
+      const configStore = useConfigStore();
+      configStore.config = {
+        ...config,
+        chunkSize: size,
+        maxFileSize: size,
+        uploadChunkConcurrency: 1,
+      };
+      mocks.initUpload.mockImplementation(async (payload: { totalSize: number }) =>
+        ossInitResponse(payload, { chunkSize: size }),
+      );
+      const complete = deferred<FileItem>();
+      mocks.completeUpload.mockImplementation(() => complete.promise);
+
+      const store = useUploadStore();
+      store.addFiles([makeFile('oss-timing.bin', size)]);
+      await flushFakeAsync();
+      expect(store.tasks[0]?.status).toBe('merging');
+      expect(store.tasks[0]?.storageType).toBe('OSS');
+      expect(store.tasks[0]?.durationMs).toBeNull();
+
+      await vi.advanceTimersByTimeAsync(1200);
+      complete.resolve({ ...makeFileItem('oss-timing.bin', size), storageType: 'OSS' });
+      await flushFakeAsync();
+
+      expect(store.tasks[0]).toMatchObject({
+        status: 'success',
+        storageType: 'OSS',
+        startedAt: startMs,
+        completedAt: startMs + 1200,
+        durationMs: 1200,
+        averageBytesPerSecond: 2.5 * 1024 * 1024,
+        resumeNotice: null,
+        progress: 100,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
