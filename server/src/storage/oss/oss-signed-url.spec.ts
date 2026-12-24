@@ -355,6 +355,74 @@ describe('OssSignedUrlService（STS 临时凭证签名 URL）', () => {
     expect(stsClient.calls).toHaveLength(1);
   });
 
+  it('签名策略与签名服务拒绝非法 Bucket/对象键与通配符，不泄露输入且不调用 STS', async () => {
+    const stsClient = createStsFake();
+    const signer = createSigner({}, stsClient);
+    const invalidKeys = [
+      'dev/files/secret-marker*',
+      'dev/files/secret-marker*.pdf',
+      'dev/files/../secret-marker.pdf',
+      '/dev/files/secret-marker.pdf',
+      'dev/files/secret-marker?x=1',
+      'dev/files/secret-marker#x.pdf',
+      'dev/files/secret-marker\\evil.pdf',
+      'dev/files/secret-marker\n.pdf',
+      'a'.repeat(1024),
+    ];
+    for (const objectKey of invalidKeys) {
+      const error = await signer
+        .createSignedUrl({ objectKey, purpose: 'preview' })
+        .catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(AppException);
+      expect(error).toMatchObject({ code: ErrorCode.OSS_SIGN_FAILED });
+      const serialized = JSON.stringify(error);
+      expect(serialized).not.toContain('secret-marker');
+      expect(serialized).not.toContain('a'.repeat(32));
+    }
+    expect(stsClient.calls).toHaveLength(0);
+
+    // 策略构造函数自身也执行同等级校验，避免未来调用方直接传入通配符对象键
+    for (const objectKey of [
+      'dev/files/secret-marker*',
+      'dev/files/../secret-marker.pdf',
+      'dev/files/secret-marker\\evil.pdf',
+      'dev/files/secret-marker\n.pdf',
+    ]) {
+      const error = (() => {
+        try {
+          buildOssSignedUrlSessionPolicy(BUCKET, objectKey);
+          return undefined;
+        } catch (caught: unknown) {
+          return caught;
+        }
+      })();
+      expect(error).toBeInstanceOf(AppException);
+      expect(error).toMatchObject({ code: ErrorCode.OSS_SIGN_FAILED });
+      expect(JSON.stringify(error)).not.toContain('secret-marker');
+    }
+    for (const bucket of ['', 'a', 'UPPER', 'bad/bucket', 'bad bucket', 'bad*bucket']) {
+      expect(() => buildOssSignedUrlSessionPolicy(bucket, 'dev/files/a.pdf')).toThrow(AppException);
+    }
+
+    // 合法对象键仍只生成精确到该对象的 oss:GetObject 策略（不含兄弟对象）
+    const targetKey = 'dev/files/session-a/object-a.pdf';
+    const policy = JSON.parse(buildOssSignedUrlSessionPolicy(BUCKET, targetKey)) as {
+      Version?: string;
+      Statement?: Array<{ Effect?: string; Action?: string[]; Resource?: string[] }>;
+    };
+    expect(policy).toEqual({
+      Version: '1',
+      Statement: [
+        {
+          Effect: 'Allow',
+          Action: ['oss:GetObject'],
+          Resource: [`acs:oss:*:*:${BUCKET}/${targetKey}`],
+        },
+      ],
+    });
+    expect(JSON.stringify(policy)).not.toContain('dev/files/session-b/object-b.pdf');
+  });
+
   it('正确编码含空格/中文/特殊字符的对象键路径，签名使用原始对象键与 security-token', async () => {
     const signer = createSigner();
     const objectKey = 'dev/files/s 1/报告(1)!+.pdf';

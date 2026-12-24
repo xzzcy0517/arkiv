@@ -875,14 +875,15 @@
 - **依赖**：阶段 0–8
 - **功能目标**：逐条核对安全要求并补齐自动化测试，确保无权限绕过与凭证泄露。
 - **实现清单**：
-  - [ ] 永久密钥零泄露：检查前端构建产物、API 响应、日志、数据库、Git 工作区均无永久密钥；设置页仅显示是否已配置
-  - [ ] STS 最小权限测试：Session Policy 精确到当前 objectKey 且仅 `oss:PutObject`；临时凭证不能上传其他 key（mock/真实策略断言）；续期仅限会话创建者且 ACTIVE 未过期
-  - [ ] 上传会话安全：所有会话接口校验登录与归属（跨用户 404/403 不泄露存在性）；对象键仅服务端生成；分片索引/大小/校验严格校验；完成不信任客户端 ETag
-  - [ ] 访问控制与签名 URL：contents/download/signed-url 未登录 401、不存在 404；签名 URL 短期可配置且 `no-store`、不写日志；下载文件名编码防 CRLF；SVG 不暴露无沙箱直链并带 CSP sandbox
-  - [ ] 数据与日志：列表/详情不暴露对象键/Bucket/路径；权限矩阵沿用需求（超管设置接口 403 对子管理员）；数据库访问参数化/ORM；依赖审计记录（如有新依赖）
+  - [x] 永久密钥零泄露：检查前端构建产物、API 响应、日志、数据库、Git 工作区均无永久密钥；设置页仅显示是否已配置
+  - [x] STS 最小权限测试：Session Policy 精确到当前 objectKey 且仅 `oss:PutObject`；临时凭证不能上传其他 key（mock/真实策略断言）；续期仅限会话创建者且 ACTIVE 未过期
+  - [x] 上传会话安全：所有会话接口校验登录与归属（跨用户 404/403 不泄露存在性）；对象键仅服务端生成；分片索引/大小/校验严格校验；完成不信任客户端 ETag
+  - [x] 访问控制与签名 URL：contents/download/signed-url 未登录 401、不存在 404；签名 URL 短期可配置且 `no-store`、不写日志；下载文件名编码防 CRLF；SVG 不暴露无沙箱直链并带 CSP sandbox
+  - [x] 数据与日志：列表/详情不暴露对象键/Bucket/路径；权限矩阵沿用需求（超管设置接口 403 对子管理员）；数据库访问参数化/ORM；依赖审计记录（如有新依赖）
 - **独立交付测试 / 完成标准**：
-  - [ ] 对应自动化测试全部通过；形成安全自查结论记录（逐项核对结果与证据）
-  - [ ] `git ls-files`/构建产物检查无 `.env`、密钥、`data/`、构建产物被跟踪或泄露
+  - [x] 对应自动化测试全部通过；形成安全自查结论记录（逐项核对结果与证据）
+  - [x] `git ls-files`/构建产物检查无 `.env`、密钥、`data/`、构建产物被跟踪或泄露
+- **交付记录（2026-12-24）**：逐项安全自查通过：①永久密钥零泄露（真实 `.env` AK/Secret 未命中 Git 419 跟踪文件、web/server dist、文档/日志/DB/API；设置页仅 bool；错误/日志脱敏）；②STS 最小权限（上传精确 objectKey 仅 PutObject、签名精确 GetObject；修复签名 Session Policy 缺少独立入参校验，拒绝非法 bucket/objectKey/通配符/`..`/`\`/控制字符且不回显；续期创建者+ACTIVE+未过期）；③上传会话安全（6 个会话接口跨用户 404/匿名 401；init 拒绝客户端注入 objectKey/storageType/uploadId/chunkSize；对象键服务端生成；分片严格校验；完成用 ListParts ETag 不信任客户端）；④访问控制/签名 URL（content/download/signed-url 401/404、no-store、TTL、不记日志、CRLF 防护加强、SVG 代理 CSP sandbox 无直链）；⑤数据与日志（列表/详情白名单、权限矩阵、Prisma 参数化、设置切换全表无密钥断言）。新增/修改 6 个测试套件（server 98 套件 885 用例、web 31 文件 339 用例全过；lint/typecheck/format/build 通过）。依赖审计：`npm audit` 10 项（4 high 均来自 Prisma CLI 传递依赖 `@prisma/config` 的 deepmerge-ts/effect，运行时未加载；修复需升级 Prisma 破坏性变更，记录并建议后续升 Prisma 7）；本阶段无新增依赖（hash-wasm 为 MVP 既有）。`git ls-files`/dist 扫描无 `.env`/密钥/data/构建产物。残余风险：Prisma CLI dev 依赖 high、STS 真实拒绝待 9.4/9.5 实测、OSS 控制台项仅文档核对。交接见 `docs/handoffs/9.2-security-audit.md`。
 
 ### 9.3 性能与稳定性实测记录
 - **依赖**：阶段 4–8

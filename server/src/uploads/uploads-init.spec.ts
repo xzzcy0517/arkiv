@@ -96,6 +96,34 @@ describe('上传会话创建与恢复接口', () => {
     expect(tooLargeBody.message ?? '').toContain('超过限制');
   });
 
+  it('拒绝客户端指定对象键/存储类型/上传任务等内部字段，不创建会话', async () => {
+    const { cookie } = await setupUserAndCookie('init_internal_fields');
+    const server = ctx.app.getHttpServer();
+    const res = await request(server)
+      .post('/api/uploads/init')
+      .set('Cookie', cookie)
+      .send({
+        ...metadata(),
+        storageType: 'OSS',
+        objectKey: 'dev/files/attacker/object.pdf',
+        ossObjectKey: 'dev/files/attacker/oss-object.pdf',
+        uploadId: 'attacker-upload-id',
+        chunkSize: 1024,
+      });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toMatchObject({
+      code: 'VALIDATION_ERROR',
+      message: '请求参数校验失败',
+    });
+    const details = (res.body as { details?: Array<{ field: string; message: string }> }).details;
+    expect(Array.isArray(details)).toBe(true);
+    for (const field of ['storageType', 'objectKey', 'ossObjectKey', 'uploadId', 'chunkSize']) {
+      expect(details?.some((item) => item.field === field)).toBe(true);
+    }
+    expect(await ctx.prisma.uploadSession.count()).toBe(0);
+  });
+
   it('创建新会话：服务端决定 chunkSize/totalChunks，返回完整元数据并落库', async () => {
     const { user, cookie } = await setupUserAndCookie();
     const body = metadata({ totalSize: CHUNK_SIZE + 1 });

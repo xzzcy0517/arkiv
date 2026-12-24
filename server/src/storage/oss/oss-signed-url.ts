@@ -40,6 +40,8 @@ const DEFAULT_DOWNLOAD_CONTENT_TYPE = 'application/octet-stream';
 const MAX_CONTENT_TYPE_LENGTH = 255;
 const DEFAULT_SIGNED_URL_SESSION_PREFIX = 'arkiv-sign-';
 const ROLE_SESSION_NAME_PATTERN = /^[A-Za-z0-9._@-]{2,64}$/;
+/** OSS_BUCKET 命名规则（与 0.1 配置校验保持一致）。 */
+const OSS_BUCKET_PATTERN = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
 
 export interface OssSignedUrlInput {
   /** OSS 对象键（服务端生成的随机键，必须以 `isValidOssObjectKey` 校验通过且不含通配符 `*`）。 */
@@ -119,9 +121,27 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * 构建签名 URL 专用 Session Policy：仅允许对单个 objectKey 执行 `oss:GetObject`。
- * 资源精确到 `acs:oss:*:*:<bucket>/<objectKey>`，禁止通配符与其他操作。
+ * 资源精确到 `acs:oss:*:*:<bucket>/<objectKey>`，禁止通配符与其他操作；
+ * 非法 Bucket/对象键（含 `*`、`\`、路径穿越、控制字符等）直接拒绝，且错误不包含输入值。
  */
 export function buildOssSignedUrlSessionPolicy(bucket: string, objectKey: string): string {
+  if (
+    typeof bucket !== 'string' ||
+    !OSS_BUCKET_PATTERN.test(bucket) ||
+    hasControlChars(bucket) ||
+    /\s/.test(bucket)
+  ) {
+    throw ossSignFailed(undefined, { message: 'OSS 签名权限策略参数不合法' });
+  }
+  if (
+    typeof objectKey !== 'string' ||
+    !isValidOssObjectKey(objectKey) ||
+    objectKey.includes('*') ||
+    objectKey.includes('\\') ||
+    objectKey.trim().length === 0
+  ) {
+    throw ossSignFailed(undefined, { message: 'OSS 签名权限策略参数不合法' });
+  }
   return JSON.stringify({
     Version: '1',
     Statement: [
@@ -325,7 +345,7 @@ export class OssSignedUrlService implements OssSignedUrlSigner {
       if (purpose !== 'preview' && purpose !== 'download') {
         throw ossSignFailed(undefined, { message: '签名 URL 用途不合法' });
       }
-      if (!isValidOssObjectKey(objectKey) || objectKey.includes('*')) {
+      if (!isValidOssObjectKey(objectKey) || objectKey.includes('*') || objectKey.includes('\\')) {
         throw ossSignFailed(undefined, { message: 'OSS 对象键不合法' });
       }
       const ttlSeconds = input.ttlSeconds ?? this.defaultTtlSeconds;

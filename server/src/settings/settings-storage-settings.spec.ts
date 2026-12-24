@@ -584,6 +584,31 @@ describe('GET/PUT /api/settings/storage（存储设置查询与切换接口）',
     expect(row?.updatedBy).toBe(superId);
     expect(row?.updatedAt.toISOString()).toBe(body.updatedAt);
 
+    // 设置切换与连接探针不向任何数据库表写入永久密钥/临时凭证/签名信息
+    const dbSnapshot = JSON.stringify(
+      {
+        users: await prisma.user.findMany({
+          select: {
+            id: true,
+            username: true,
+            displayName: true,
+            role: true,
+            status: true,
+          },
+        }),
+        authSessions: await prisma.authSession.findMany({
+          select: { id: true, userId: true, tokenHash: true, expiresAt: true },
+        }),
+        files: await prisma.file.findMany(),
+        uploadSessions: await prisma.uploadSession.findMany(),
+        uploadChunks: await prisma.uploadChunk.findMany(),
+        systemSettings: await prisma.systemSetting.findMany(),
+        storageDeletionTasks: await prisma.storageDeletionTask.findMany(),
+      },
+      (_key, value: unknown) => (typeof value === 'bigint' ? value.toString() : value),
+    );
+    assertNoSensitiveLeak(dbSnapshot);
+
     // 无缓存：立即对之后新建上传会话读取模式的来源（SystemSettingsService）生效
     expect(await validApp.get(SystemSettingsService).getStorageMode()).toBe('OSS');
     expect(await validApp.get(OssConfigStatusService).getStatus()).toMatchObject({

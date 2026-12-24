@@ -168,6 +168,33 @@ describe('下载与内联内容接口', () => {
     expect(head.text ?? '').toBe('');
   });
 
+  it('历史/异常原始文件名含 CR/LF 与引号：下载响应头编码清洗，不发生响应头注入', async () => {
+    const content = Buffer.from('legacy-malformed-name');
+    const originalName = '恶意\r\nX-Injected: 1"\\;报告.txt';
+    const file = await seedFile(
+      originalName,
+      content,
+      FileCategory.OTHER,
+      'txt',
+      'application/octet-stream',
+    );
+
+    const res = await request(ctx.app.getHttpServer())
+      .get(`/api/files/${file.id.toString()}/download`)
+      .set('Cookie', cookie);
+    expect(res.status).toBe(200);
+    expect(res.headers['x-injected']).toBeUndefined();
+    const disposition = String(res.headers['content-disposition'] ?? '');
+    expect(disposition).not.toMatch(/[\r\n]/);
+    expect(disposition).not.toMatch(/%0D|%0A/i);
+    const match = /^attachment; filename="([^"]*)"; filename\*=UTF-8''(\S+)$/.exec(disposition);
+    expect(match).not.toBeNull();
+    const [, fallback, encoded] = match as unknown as [string, string, string];
+    expect(fallback).not.toMatch(/["\\\r\n]/);
+    expect(encoded).toContain('X-Injected%3A%201');
+    expect(encoded).not.toContain('X-Injected: 1');
+  });
+
   it('本地下载/预览 Range 回归：后缀 Range 206、非法 Range 416 且附件/内联文件名保持不变', async () => {
     const content = Buffer.from('0123456789ABCDEF');
     const originalName = 'Range 回归(1).bin';

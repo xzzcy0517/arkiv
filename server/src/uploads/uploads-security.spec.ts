@@ -84,6 +84,8 @@ describe('上传接口安全与异常处理', () => {
         .set('Content-Type', 'application/octet-stream')
         .set('X-Chunk-MD5', md5(content))
         .send(content),
+      request(server).put(`/api/uploads/${sessionId}/parts/0`).set('Cookie', other.cookie).send({}),
+      request(server).post(`/api/uploads/${sessionId}/credentials`).set('Cookie', other.cookie),
       request(server).post(`/api/uploads/${sessionId}/complete`).set('Cookie', other.cookie),
       request(server).delete(`/api/uploads/${sessionId}`).set('Cookie', other.cookie),
     ]);
@@ -91,6 +93,24 @@ describe('上传接口安全与异常处理', () => {
       expect(res.status).toBe(404);
       expect(res.body).toEqual({ code: 'NOT_FOUND', message: '上传会话不存在' });
     }
+
+    const anonymousResponses = await Promise.all([
+      request(server).get(`/api/uploads/${sessionId}`),
+      request(server)
+        .put(`/api/uploads/${sessionId}/chunks/0`)
+        .set('Content-Type', 'application/octet-stream')
+        .set('X-Chunk-MD5', md5(content))
+        .send(content),
+      request(server).put(`/api/uploads/${sessionId}/parts/0`).send({}),
+      request(server).post(`/api/uploads/${sessionId}/credentials`),
+      request(server).post(`/api/uploads/${sessionId}/complete`),
+      request(server).delete(`/api/uploads/${sessionId}`),
+    ]);
+    for (const res of anonymousResponses) {
+      expect(res.status).toBe(401);
+      expect(res.body).toEqual({ code: 'UNAUTHENTICATED', message: '请先登录' });
+    }
+
     const sessionRow = await ctx.prisma.uploadSession.findUniqueOrThrow({
       where: { id: sessionId },
     });
