@@ -932,11 +932,12 @@
 - **功能目标**：验证 Chrome/Edge/Safari/Firefox 近期版本核心链路，以及本地 `localhost:5173` 直传 OSS 与生产同源构建。
 - **实现清单**：
   - [ ] Chrome/Edge/Safari/Firefox 最近版本完成核心链路：选择文件、分片直传、暂停/继续、预览 Range（PDF/视频）、下载中文文件名
-  - [ ] 本地开发 `npm run dev`（`http://localhost:5173` / `http://127.0.0.1:5173`）配置真实本地 `.env` 与 `dev/` 前缀直传 OSS 通过；CORS 允许实际 Origin（若 Vite 端口变化按 `docs/OSS-PREPARATION.md` 6.3 手动补充并记录）
+  - [x] 本地开发 `npm run dev`（`http://localhost:5173` / `http://127.0.0.1:5173`）配置真实本地 `.env` 与 `dev/` 前缀直传 OSS 通过；CORS 允许实际 Origin（若 Vite 端口变化按 `docs/OSS-PREPARATION.md` 6.3 手动补充并记录）
   - [ ] 生产构建 `npm run build && npm run start` 同源访问下核心链路通过；前端上传实现使用自定义域名而非 Bucket 默认域名
 - **独立交付测试 / 完成标准**：
   - [ ] 四类浏览器与本地/生产构建验收结果记录；无浏览器控制台 CORS/签名错误
-  - [ ] 本地开发 http 页面与 HTTPS 自定义域名直传无混合内容/证书问题
+  - [x] 本地开发 http 页面与 HTTPS 自定义域名直传无混合内容/证书问题
+- **交付记录（2026-12-24，部分完成/外部前置待补）**：环境 macOS 26.6.2 arm64、Node 24.20.0、MySQL 8.0.46、临时库/DATA_DIR、真实 OSS `dev/`；Chrome 159.0.8154.112、Edge 159.0.4402.72（headless + 临时 playwright-core）；Safari 26.6.2 已安装但远程自动化关闭（safaridriver 报错）；Firefox 未安装，Playwright 无缓存，未擅自安装。**结果**：Chrome/Edge：16MB 四片视频直传 `oss.iwujiang.cc/dev/files/...`，带 STS/security-token/Content-MD5、ACAO 正确、ETag 可读；暂停（94%）后继续仅补第 4 片、跳过 3 片成功；本地视频 Range 206+seek、PDF 翻页及 Range 206、中文名下载 SHA256 一致（本地模式）。本地 dev：`127.0.0.1:5173` 通过，`localhost:5173` 预检 200；因 `[::1]:5173` 被无关项目占用，用 Chrome host-resolver 映射验证 `http://localhost:5173` 直传成功；Vite 固定 5173。生产构建：`npm run build` 通过；`PORT=5173 npm run start` 同源核心链路通过，PUT 均为自定义域名，dist 仅含拒绝 `*.aliyuncs.com` 的校验文案；**默认 `npm run start`（PORT=3000）同源直传被 OSS CORS 403 拒绝**（3000 源未加入 Bucket CORS，需按 `docs/OSS-PREPARATION.md` 6.3 补充或固定使用 5173 并复验默认路径）。混合内容/证书/控制台：http 页面直传 https 成功；证书 CN=oss.iwujiang.cc 有效至 2027-03-22；无 CORS/签名/证书/混合内容错误（仅 favicon 404、未登录 401、已知角色 403、暂停/ORB 网络记录）。**真实 OSS 预览/下载仍因角色缺 `oss:GetObject` 返回 403**（PDF `x-oss-ec 0003-00000001`；视频 ERR_BLOCKED_BY_ORB/直连 403）；`/signed-url` 200 no-store/自定义域名，`/download` 302 带 disposition 后 403；UI 兜底正常，未伪造通过。清理：测试对象全删、11 个追踪对象 HeadObject 均不存在、`dev/` ListMultipartUploads=0；临时库 DROP、临时数据/脚本/证据/端口/进程清理（复核提示遗留 Safari automation 进程，见交接文档）。未发现应用缺陷、未改源码/`.env`；server 98 套件 901 用例、web 31 文件 339 用例、lint/typecheck/format 通过。待补：Safari/Firefox 复验、角色补 `oss:GetObject` 后复验真实预览/下载、3000 源 CORS 或文档固定端口。交接见 `docs/handoffs/9.6-browser-compat.md`。
 
 ### 9.7 文档更新：`.env.example` 与 `README.md`
 - **依赖**：功能实现完成后
