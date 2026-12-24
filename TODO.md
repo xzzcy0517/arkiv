@@ -700,12 +700,13 @@
 - **依赖**：阶段 4
 - **功能目标**：列表、详情与上传完成返回的 `FileItem` 增加 `storageType`，不暴露对象键/Bucket/磁盘路径等内部信息，API 向后兼容。
 - **实现清单**：
-  - [ ] `FileItem`/mapper 增加 `storageType: 'LOCAL' | 'OSS'`；列表、详情、complete 返回一致
-  - [ ] 确保不返回 `oss_object_key`、`oss_upload_id`、`oss_bucket`、`storage_key`/磁盘路径等内部字段
-  - [ ] 现有字段、排序与分页语义不变；已有本地文件返回 `LOCAL`
+  - [x] `FileItem`/mapper 增加 `storageType: 'LOCAL' | 'OSS'`；列表、详情、complete 返回一致
+  - [x] 确保不返回 `oss_object_key`、`oss_upload_id`、`oss_bucket`、`storage_key`/磁盘路径等内部字段
+  - [x] 现有字段、排序与分页语义不变；已有本地文件返回 `LOCAL`
 - **独立交付测试 / 完成标准**：
-  - [ ] 集成测试：现有文件与新建 OSS 文件在列表/详情/complete 中返回正确 `storageType`；响应 JSON 不包含内部对象键/Bucket/路径字段
-  - [ ] 现有文件列表/详情测试保持通过
+  - [x] 集成测试：现有文件与新建 OSS 文件在列表/详情/complete 中返回正确 `storageType`；响应 JSON 不包含内部对象键/Bucket/路径字段
+  - [x] 现有文件列表/详情测试保持通过
+- **交付记录（2026-12-24）**：统一 `FileItem`/`toFileItem` 增加 `storageType`，列表 raw SQL 增选 `f.storage_type` 并显式映射，详情/complete（含本地/OSS/幂等路径）复用白名单序列化；`UploadCompleteResult` 统一为 `FileItem`；排序/分页/字段不变，不泄露 storageKey/objectKey/Bucket/uploadId。新增 `files-storage-type.spec.ts` 递归断言本地/OSS 列表、详情、complete 的 storageType 与无内部字段。server 89 套件 786 用例、lint、typecheck、format:check 通过。交接见 `docs/handoffs/6.1-file-storage-type.md`。
 
 ### 6.2 文件列表按存储类型筛选与查询性能
 - **依赖**：6.1、0.2

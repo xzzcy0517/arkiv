@@ -329,6 +329,7 @@ describe('文件列表与详情接口', () => {
       category: 'PDF',
       mimeType: 'application/octet-stream',
       size: 12345,
+      storageType: 'LOCAL',
       uploaderId: null,
       uploaderUsername: '已删除管理员',
       uploadedAt: file.uploadedAt.toISOString(),

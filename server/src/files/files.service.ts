@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { File, FileCategory, Prisma } from '@prisma/client';
+import { File, FileCategory, Prisma, StorageType } from '@prisma/client';
 import { parseBigIntId } from '../common/bigint';
 import { notFound, validationError } from '../common/errors/app.exception';
 import { sanitizeLogErrorReason } from '../common/logging/log-redaction';
@@ -19,6 +19,7 @@ interface RawFileRow {
   category: FileCategory;
   mime_type: string;
   size: bigint;
+  storage_type: StorageType;
   uploader_id: bigint | null;
   uploader_username: string;
   uploaded_at: Date;
@@ -72,7 +73,7 @@ export class FilesService {
 
     const rows = await this.prisma.$queryRaw<RawFileRow[]>`
       SELECT f.id, f.original_name, f.extension, f.category, f.mime_type, f.size,
-             f.uploader_id, f.uploader_username, f.uploaded_at, f.created_at
+             f.storage_type, f.uploader_id, f.uploader_username, f.uploaded_at, f.created_at
       FROM files f
       ${whereSql}
       ORDER BY f.uploaded_at DESC, f.id DESC
@@ -89,6 +90,7 @@ export class FilesService {
         category: row.category,
         mimeType: row.mime_type,
         size: row.size,
+        storageType: row.storage_type,
         uploaderId: row.uploader_id,
         uploaderUsername: row.uploader_username,
         uploadedAt: row.uploaded_at,
