@@ -741,12 +741,13 @@
 - **依赖**：0.5、1.3
 - **功能目标**：服务端为 OSS 文件生成短期预览/下载签名 URL，使用自定义域名并设置正确的响应覆盖参数，不记录 URL 日志。
 - **实现清单**：
-  - [ ] 按文件记录 `oss_object_key` 与配置生成签名 URL，Host 必须为 HTTPS `OSS_CUSTOM_DOMAIN`；有效期取 `OSS_SIGNED_URL_TTL_SECONDS`
-  - [ ] `purpose=preview`：保持内联（必要时设置正确的 `response-content-type`，不强制 attachment）；`purpose=download`：设置 `response-content-disposition=attachment; filename*=UTF-8''<编码后的原始文件名>`（保留中文原始文件名，防 CRLF/头注入），并设置正确 `response-content-type`
-  - [ ] 编码/签名失败返回 `OSS_SIGN_FAILED` 且脱敏；签名 URL 查询参数不写入日志；不在响应中暴露永久凭证
+  - [x] 按文件记录 `oss_object_key` 与配置生成签名 URL，Host 必须为 HTTPS `OSS_CUSTOM_DOMAIN`；有效期取 `OSS_SIGNED_URL_TTL_SECONDS`
+  - [x] `purpose=preview`：保持内联（必要时设置正确的 `response-content-type`，不强制 attachment）；`purpose=download`：设置 `response-content-disposition=attachment; filename*=UTF-8''<编码后的原始文件名>`（保留中文原始文件名，防 CRLF/头注入），并设置正确 `response-content-type`
+  - [x] 编码/签名失败返回 `OSS_SIGN_FAILED` 且脱敏；签名 URL 查询参数不写入日志；不在响应中暴露永久凭证
 - **独立交付测试 / 完成标准**：
-  - [ ] 单测：预览/下载 URL 的 Host、过期时间、响应覆盖参数（中文/特殊/重命名文件名编码）正确；无 CRLF 注入
-  - [ ] 日志捕获测试断言签名 URL 与临时/永久凭证不出现在日志；签名失败映射 `OSS_SIGN_FAILED`
+  - [x] 单测：预览/下载 URL 的 Host、过期时间、响应覆盖参数（中文/特殊/重命名文件名编码）正确；无 CRLF 注入
+  - [x] 日志捕获测试断言签名 URL 与临时/永久凭证不出现在日志；签名失败映射 `OSS_SIGN_FAILED`
+- **交付记录（2026-12-24）**：新增 `files/oss-file-signed-url.service.ts` 及测试，`files.module.ts` 导入 OssModule 并导出服务；复用 0.5 STS 签名器，二次校验 HTTPS 配置域名，`createSignedUrlForFile(file,purpose,{requestId?,contentType?})` 返回 `{url,expiresAt}`；preview inline、download attachment+RFC5987 原始文件名（中文/重命名/特殊字符/防 CRLF）、响应 content-type；仅 OSS/参数/对象键/文件名校验，错误映射脱敏，日志不含 URL/凭证。专项 10 用例（3 次稳定）、server 91 套件 800 用例、lint、typecheck、format:check 通过。低风险备注：7.2/7.3 对 HTML 等非预览类型需强制 attachment。交接见 `docs/handoffs/7.1-signed-url-service.md`。
 
 ### 7.2 `GET /api/files/:id/signed-url` 接口
 - **依赖**：7.1、6.1
