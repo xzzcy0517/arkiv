@@ -16,8 +16,8 @@
   - **阶段 0–8 已完成并有交付记录**：环境变量与 OSS 配置校验、Prisma 迁移、错误码与脱敏、OSS/STS/签名客户端、系统存储设置（后端与前端）、OSS 上传会话/分片直传/凭证续期/对账/取消与清理、服务端完成合并（CRC64/HeadObject/事务/0 字节/MERGING 恢复）、混合文件库列表与存储类型筛选、混合预览与下载（签名 URL、`/content` 与 `/download` 302、SVG 服务端代理）、OSS 删除待办与清理任务。
   - **阶段 9 进行中，尚未全部完成**：
     - 已完成：9.1 日志可观测性复核、9.2 安全核查与测试补齐、9.3 性能与稳定性实测、9.4 真实 OSS CRC64 联调、9.7 `.env.example`/`README.md` 文档更新、9.8 文档更新任务（`docs/DEPLOYMENT.md`、`AGENTS.md`，TODO 勾选由主任务维护）；
-    - 部分完成/外部阻塞待复验：9.5 真实 OSS 端到端手工验收、9.6 浏览器兼容与本地直传验收（详见下条与 `docs/handoffs/9.5-real-oss-e2e.md`、`docs/handoffs/9.6-browser-compat.md`）；
-    - 待执行：9.9 全量回归与需求第 9 章验收对照、9.10 收尾检查与交付说明。
+    - 部分完成/外部阻塞待复验：9.5 真实 OSS 端到端手工验收、9.6 浏览器兼容与本地直传验收、9.9 全量回归与需求第 9 章验收对照（自动化、迁移与本地回归通过，14 项验收因外部阻塞未全部通过；详见下条与 `docs/handoffs/9.5-real-oss-e2e.md`、`docs/handoffs/9.6-browser-compat.md`、`docs/handoffs/9.9-full-regression.md`）；
+    - 9.10 收尾检查与交付说明：仓库、临时物、文档与交接完整性已核对（收尾清单与遗留事项以 `TODO.md` 与 `docs/handoffs/` 为准，TODO 勾选由主任务维护）。
   - **阶段 10 上线准备（仅清单与文档）尚未执行**：没有执行实际部署，也没有修改服务器、DNS、Nginx、systemd、生产数据库或阿里云控制台。
   - **自动化测试**：后端 Jest 使用独立 MySQL 测试库 `arkiv_test`，前端 Vitest；OSS/STS 相关测试全部使用 `server/src/test-utils/` 中的 Fake/Stub 客户端，不依赖真实 AccessKey、Bucket 与网络。真实 OSS 联调（仅手工）使用本地 `.env` 与 `dev/` 前缀，已验证上传/续传/完成/删除/清理与本地回归，验收后清理测试对象。
 - **已知外部前置/待复验项（以 TODO 与 `docs/handoffs/` 为准，不要当成已完成）**：

@@ -1356,4 +1356,4 @@ ufw status verbose
 - 已安装：Node.js v24.24.0、npm 11.21.3、Git（GitHub SSH 可用）、gcc/g++/make/python3/openssl/rsync/systemd/ufw/logrotate 等。
 - 未安装：MySQL 8.0 服务端/客户端/备份工具（apt 可安装 8.0.46）、Nginx（apt 1.18.0）、Certbot（apt 1.21.0）、PM2（不需要，使用 systemd）、fail2ban（可选）。
 - 未配置：`arkiv` 数据库与账号、生产 `.env`、`node_modules`/`dist`、systemd 服务、Nginx 站点、HTTPS 证书、UFW/云安全组规则、`arkiv.iwujiang.cc` DNS 解析、备份与监控（以上为 2026-12-17 盘点时状态；2026-12-24 的文档更新未重新核查服务器）。
-- 当前项目状态（2026-12-24）：仓库已实现 MVP v0.4 与「本地 / OSS 双存储扩展」阶段 0–8；阶段 9 进行中（9.1–9.4、9.7 完成，9.5/9.6 部分完成并受角色 `oss:GetObject`、Safari/Firefox、3000 CORS 等外部项阻塞待复验，9.8 文档更新完成，9.9/9.10 待执行）；阶段 10 上线准备仅文档清单、未执行实际部署。OSS 控制台前期准备见 `docs/OSS-PREPARATION.md`；服务器 `/opt/arkiv` 的实际部署、迁移与线上状态以现场核查为准；本文档 9.8 更新未执行任何服务器/控制台修改。
+- 当前项目状态（2026-12-24）：仓库已实现 MVP v0.4 与「本地 / OSS 双存储扩展」阶段 0–8；阶段 9 进行中（9.1–9.4、9.7、9.8 已完成；9.5/9.6 部分完成并受角色 `oss:GetObject`、Safari/Firefox、3000 CORS 等外部项阻塞待复验；9.9 全量回归与需求第 9 章验收对照部分通过，14 项验收未全部通过；9.10 收尾核对已执行，TODO 勾选与交接文档由主任务维护）；阶段 10 上线准备仅文档清单、未执行实际部署。OSS 控制台前期准备见 `docs/OSS-PREPARATION.md`；服务器 `/opt/arkiv` 的实际部署、迁移与线上状态以现场核查为准；本文档 9.8 更新未执行任何服务器/控制台修改。
