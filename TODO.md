@@ -834,13 +834,14 @@
 - **依赖**：8.1、现有清理服务
 - **功能目标**：清理任务按重试策略处理 `storage_deletion_tasks`，成功后移除记录，失败记录脱敏原因并退避，定期重试直到成功。
 - **实现清单**：
-  - [ ] 查询到期任务（`next_retry_at <= now` 或空）批量处理，限制单次数量/分页；调用 `DeleteObject`（对象不存在视为成功）
-  - [ ] 成功删除任务行；失败递增 `attempts`、更新脱敏 `last_error`（≤512 字符，不含凭证/签名）并按退避计算 `next_retry_at`；不无限高频重试、不静默丢失
-  - [ ] 唯一约束 `(storage_type, storage_key)` 防重复入队；任务日志包含计数/失败原因脱敏；服务重启后继续处理
-  - [ ] 本地文件清理继续使用现有孤儿文件逻辑，不扫描 OSS
+  - [x] 查询到期任务（`next_retry_at <= now` 或空）批量处理，限制单次数量/分页；调用 `DeleteObject`（对象不存在视为成功）
+  - [x] 成功删除任务行；失败递增 `attempts`、更新脱敏 `last_error`（≤512 字符，不含凭证/签名）并按退避计算 `next_retry_at`；不无限高频重试、不静默丢失
+  - [x] 唯一约束 `(storage_type, storage_key)` 防重复入队；任务日志包含计数/失败原因脱敏；服务重启后继续处理
+  - [x] 本地文件清理继续使用现有孤儿文件逻辑，不扫描 OSS
 - **独立交付测试 / 完成标准**：
-  - [ ] 集成测试（可控时间/mock OSS）：到期任务重试成功删除行；失败递增次数/退避/错误截断脱敏；未到期任务不处理；对象已不存在也成功
-  - [ ] 重启后待办任务仍可被清理；日志不含密钥/签名
+  - [x] 集成测试（可控时间/mock OSS）：到期任务重试成功删除行；失败递增次数/退避/错误截断脱敏；未到期任务不处理；对象已不存在也成功
+  - [x] 重启后待办任务仍可被清理；日志不含密钥/签名
+- **交付记录（2026-12-24）**：扩展 `tasks/cleanup.service.ts`、`tasks.module.ts`，新增 `cleanup-deletion-tasks.spec.ts` 并更新清理测试；新增 `cleanupStorageDeletionTasks`：仅 OSS、next_retry_at≤now 或空、按到期时间/ID 升序、单批 50/并发 3、复用 8.1 `retryDeletionTask`（成功/NoSuchKey 删行，失败条件递增 attempts、last_error≤512 脱敏截断、1 分钟起指数退避上限 1 小时）；统计 scanned/succeeded/failed/skipped/deferred 与脱敏日志；单任务异常隔离；LOCAL 不处理、不调用 ListObjects/ListBuckets。专项 2 套件 14 用例（3 次）、相关 6 套件 47 用例、server 97 套件 863 用例、lint、typecheck、format:check 通过。低风险备注：整批共用步骤起始 now，极慢失败 next_retry_at 可能已过期；单飞仅进程内；emoji 代理对按 UTF-16 截断可能产生 �。交接见 `docs/handoffs/8.2-deletion-task-retry.md`。
 
 ### 8.3 清理任务 OSS 步骤整合与单飞/失败隔离
 - **依赖**：3.13、3.14、4.7、8.2、现有 CleanupService

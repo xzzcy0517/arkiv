@@ -335,10 +335,11 @@ describe('过期清理与服务重启恢复', () => {
     const stats = await cleanupService.runCleanup('manual');
     expect(stats).not.toBeNull();
     expect(stats!.failedSteps).toBe(1);
-    expect(stats!.steps).toHaveLength(9);
+    expect(stats!.steps).toHaveLength(10);
     expect(stats!.steps.map((step) => step.step)).toEqual([
       'expireUploadSessions',
       'cleanupOssUploadSessions',
+      'cleanupStorageDeletionTasks',
       'cleanupOrphanOssUploads',
       'recoverStaleMerging',
       'cleanupEndedSessions',
@@ -379,7 +380,7 @@ describe('过期清理与服务重启恢复', () => {
         fields !== null &&
         typeof (fields as { step?: unknown }).step === 'string',
     );
-    expect(stepInfoLogs).toHaveLength(8);
+    expect(stepInfoLogs).toHaveLength(9);
     const failureLog = errorSpy.mock.calls.find(
       ([fields]) =>
         typeof fields === 'object' &&
@@ -407,7 +408,7 @@ describe('过期清理与服务重启恢复', () => {
       | undefined;
     expect(finalFields).toMatchObject({ trigger: 'manual', outcome: 'partial' });
     expect(typeof finalFields?.durationMs).toBe('number');
-    expect(finalFields?.stats?.steps).toHaveLength(9);
+    expect(finalFields?.stats?.steps).toHaveLength(10);
     infoSpy.mockRestore();
     errorSpy.mockRestore();
   });

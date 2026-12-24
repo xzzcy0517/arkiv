@@ -1,12 +1,13 @@
 import { Injectable, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
 import { SchedulerRegistry } from '@nestjs/schedule';
-import { StorageType, UploadSessionStatus } from '@prisma/client';
+import { Prisma, StorageType, UploadSessionStatus } from '@prisma/client';
 import { CronJob } from 'cron';
 import { PinoLogger } from 'nestjs-pino';
 import { AppException } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
 import { sanitizeLogErrorReason } from '../common/logging/log-redaction';
 import { AppConfigService } from '../config/app-config.service';
+import { StorageDeletionTasksService } from '../files/storage-deletion-tasks.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { getOssClientErrorInfo, isOssNoSuchUploadError } from '../storage/oss/oss-client.errors';
 import {
@@ -32,6 +33,11 @@ export type CleanupCounterKey =
   | 'skippedOrphanOssUploads'
   | 'deferredOrphanOssUploads'
   | 'recoveredMerging'
+  | 'scannedDeletionTasks'
+  | 'completedDeletionTasks'
+  | 'failedDeletionTasks'
+  | 'skippedDeletionTasks'
+  | 'deferredDeletionTasks'
   | 'deletedEndedSessions'
   | 'orphanChunkDirs'
   | 'orphanFiles'
@@ -71,6 +77,16 @@ export interface CleanupStats {
   /** 符合清理条件但受单次中止数量限制而留待下次清理的任务数。 */
   deferredOrphanOssUploads: number;
   recoveredMerging: number;
+  /** 本次扫描到的到期待删除 OSS 文件任务数（含成功/失败/跳过）。 */
+  scannedDeletionTasks: number;
+  /** 本次成功删除对象（含对象已不存在）并移除任务行的待删除任务数。 */
+  completedDeletionTasks: number;
+  /** 本次 DeleteObject 失败（或处理异常）后保留并退避的待删除任务数。 */
+  failedDeletionTasks: number;
+  /** 扫描后任务已被移除或非 OSS 而跳过的待删除任务数。 */
+  skippedDeletionTasks: number;
+  /** 符合清理条件但受单次批量限制而留待下次清理的待删除任务数。 */
+  deferredDeletionTasks: number;
   deletedEndedSessions: number;
   orphanChunkDirs: number;
   orphanFiles: number;
@@ -93,6 +109,11 @@ const CLEANUP_COUNTER_KEYS: readonly CleanupCounterKey[] = [
   'skippedOrphanOssUploads',
   'deferredOrphanOssUploads',
   'recoveredMerging',
+  'scannedDeletionTasks',
+  'completedDeletionTasks',
+  'failedDeletionTasks',
+  'skippedDeletionTasks',
+  'deferredDeletionTasks',
   'deletedEndedSessions',
   'orphanChunkDirs',
   'orphanFiles',
@@ -113,6 +134,11 @@ function snapshotCounters(stats: CleanupStats): Record<CleanupCounterKey, number
     skippedOrphanOssUploads: stats.skippedOrphanOssUploads,
     deferredOrphanOssUploads: stats.deferredOrphanOssUploads,
     recoveredMerging: stats.recoveredMerging,
+    scannedDeletionTasks: stats.scannedDeletionTasks,
+    completedDeletionTasks: stats.completedDeletionTasks,
+    failedDeletionTasks: stats.failedDeletionTasks,
+    skippedDeletionTasks: stats.skippedDeletionTasks,
+    deferredDeletionTasks: stats.deferredDeletionTasks,
     deletedEndedSessions: stats.deletedEndedSessions,
     orphanChunkDirs: stats.orphanChunkDirs,
     orphanFiles: stats.orphanFiles,
@@ -147,6 +173,10 @@ const OSS_ORPHAN_SCAN_MAX_PAGES = 5;
 const OSS_ORPHAN_ABORT_LIMIT = 50;
 /** 清理 OSS 会话/中止分片任务时的有限并发，避免慢请求过多时长时间阻塞清理任务。 */
 const OSS_ABORT_CONCURRENCY = 3;
+/** 单次清理最多处理的待删除 OSS 文件任务数，超出部分留待下次清理。 */
+export const STORAGE_DELETION_CLEANUP_BATCH_LIMIT = 50;
+/** 待删除 OSS 文件任务清理的有限并发，避免慢请求长时间阻塞清理任务。 */
+export const STORAGE_DELETION_CLEANUP_CONCURRENCY = 3;
 const ENDED_OSS_ABORT_STATUSES = [
   UploadSessionStatus.CANCELED,
   UploadSessionStatus.EXPIRED,
@@ -205,6 +235,7 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
     private readonly uploadsService: UploadsService,
+    private readonly deletionTasks: StorageDeletionTasksService,
     private readonly config: AppConfigService,
     @InjectOssClient() private readonly ossClient: OssClient,
     private readonly logger: PinoLogger,
@@ -419,6 +450,106 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
         );
       }
     });
+  }
+
+  /**
+   * 待删除 OSS 文件任务重试清理（TODO 8.2）：
+   * 1. 按 next_retry_at <= now 或空扫描 OSS 待删除任务（仅 storage_type=OSS），按到期时间与 ID 升序；
+   * 2. 单次最多处理 STORAGE_DELETION_CLEANUP_BATCH_LIMIT 条、有限并发，超出部分留待下次清理；
+   * 3. 复用 8.1 的 retryDeletionTask：DeleteObject 成功/对象不存在即移除任务行，
+   *    失败递增 attempts、写入脱敏截断 last_error 并按指数退避更新 next_retry_at；
+   * 4. 单个任务失败/异常仅计数并记录脱敏日志，不影响其他任务与后续清理步骤；
+   * 5. 不处理 LOCAL 类型任务，也不调用 ListObjects/ListBuckets 等对象扫描接口。
+   */
+  private async cleanupStorageDeletionTasks(stats: CleanupStats): Promise<void> {
+    const stepStartedAt = Date.now();
+    const now = new Date();
+    const dueFilter: Prisma.StorageDeletionTaskWhereInput = {
+      storageType: StorageType.OSS,
+      OR: [{ nextRetryAt: null }, { nextRetryAt: { lte: now } }],
+    };
+    const batch = await this.prisma.storageDeletionTask.findMany({
+      where: dueFilter,
+      select: { id: true },
+      orderBy: [{ nextRetryAt: 'asc' }, { id: 'asc' }],
+      take: STORAGE_DELETION_CLEANUP_BATCH_LIMIT + 1,
+    });
+    const hasMore = batch.length > STORAGE_DELETION_CLEANUP_BATCH_LIMIT;
+    const candidates = hasMore ? batch.slice(0, STORAGE_DELETION_CLEANUP_BATCH_LIMIT) : batch;
+    const scanned = candidates.length;
+    stats.scannedDeletionTasks += scanned;
+    let deferred = 0;
+    if (hasMore) {
+      // 批量已满：统计当前剩余到期任务数，供运维观察积压（并发变化时允许近似）。
+      const totalDue = await this.prisma.storageDeletionTask.count({ where: dueFilter });
+      deferred = Math.max(0, totalDue - scanned);
+      stats.deferredDeletionTasks += deferred;
+    }
+    if (scanned === 0) {
+      return;
+    }
+
+    let completed = 0;
+    let failed = 0;
+    let skipped = 0;
+    await forEachWithConcurrency(
+      candidates,
+      STORAGE_DELETION_CLEANUP_CONCURRENCY,
+      async (candidate) => {
+        const taskStartedAt = Date.now();
+        try {
+          const result = await this.deletionTasks.retryDeletionTask(candidate.id, {
+            now,
+            trigger: 'cleanup_retry',
+          });
+          if (result === 'deleted') {
+            completed += 1;
+            stats.completedDeletionTasks += 1;
+          } else if (result === 'skipped') {
+            skipped += 1;
+            stats.skippedDeletionTasks += 1;
+          } else {
+            failed += 1;
+            stats.failedDeletionTasks += 1;
+          }
+        } catch (error) {
+          failed += 1;
+          stats.failedDeletionTasks += 1;
+          this.logger.warn(
+            {
+              step: 'cleanupStorageDeletionTasks',
+              storageType: StorageType.OSS,
+              taskId: candidate.id.toString(),
+              operation: 'deleteOssObject',
+              trigger: 'cleanup_retry',
+              outcome: 'failure',
+              code: ErrorCode.OSS_DELETE_FAILED,
+              err: sanitizeLogErrorReason(error),
+              durationMs: Date.now() - taskStartedAt,
+            },
+            '待删除 OSS 文件任务清理异常',
+          );
+        }
+      },
+    );
+
+    this.logger.info(
+      {
+        step: 'cleanupStorageDeletionTasks',
+        storageType: StorageType.OSS,
+        scanned,
+        completed,
+        failed,
+        skipped,
+        deferred,
+        batchLimit: STORAGE_DELETION_CLEANUP_BATCH_LIMIT,
+        concurrency: STORAGE_DELETION_CLEANUP_CONCURRENCY,
+        hasMore,
+        outcome: failed > 0 ? 'partial' : 'success',
+        durationMs: Date.now() - stepStartedAt,
+      },
+      '待删除 OSS 文件任务清理步骤完成',
+    );
   }
 
   private async deleteOssSessionChunkRecords(sessionId: string): Promise<void> {
@@ -852,6 +983,11 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
       skippedOrphanOssUploads: 0,
       deferredOrphanOssUploads: 0,
       recoveredMerging: 0,
+      scannedDeletionTasks: 0,
+      completedDeletionTasks: 0,
+      failedDeletionTasks: 0,
+      skippedDeletionTasks: 0,
+      deferredDeletionTasks: 0,
       deletedEndedSessions: 0,
       orphanChunkDirs: 0,
       orphanFiles: 0,
@@ -864,6 +1000,9 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
       await this.runStep(stats, 'expireUploadSessions', () => this.expireUploadSessions(stats));
       await this.runStep(stats, 'cleanupOssUploadSessions', () =>
         this.cleanupOssUploadSessions(stats),
+      );
+      await this.runStep(stats, 'cleanupStorageDeletionTasks', () =>
+        this.cleanupStorageDeletionTasks(stats),
       );
       await this.runStep(stats, 'cleanupOrphanOssUploads', () =>
         this.cleanupOrphanOssUploads(stats),
