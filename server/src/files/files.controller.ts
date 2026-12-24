@@ -10,10 +10,11 @@ import {
   Req,
   Res,
 } from '@nestjs/common';
-import { StorageType } from '@prisma/client';
+import { File, StorageType } from '@prisma/client';
 import { Request, Response } from 'express';
-import { conflict } from '../common/errors/app.exception';
-import { storageTypeMismatch } from '../common/errors/storage-errors';
+import { AppException, conflict } from '../common/errors/app.exception';
+import { ErrorCode } from '../common/errors/error-codes';
+import { ossSignFailed, storageTypeMismatch } from '../common/errors/storage-errors';
 import { RequestWithId } from '../common/middleware/request-id.middleware';
 import { FileStreamService } from './file-stream.service';
 import { isInlinePreviewCategory, requiresServerProxyPreview } from './file-preview-policy';
@@ -24,6 +25,10 @@ import { FileSignedUrlQueryDto, ListFilesQueryDto } from './files.dto';
 import { OssFileSignedUrlService } from './oss-file-signed-url.service';
 
 export const SVG_PREVIEW_REQUIRES_PROXY_REASON = 'svg_preview_requires_proxy';
+
+/** OSS SVG 服务端代理尚未接入（TODO 7.4）时的明确提示；此分支绝不返回 302 或签发直链。 */
+export const OSS_SVG_PROXY_NOT_IMPLEMENTED_MESSAGE =
+  'OSS SVG 文件预览必须通过服务端代理访问，当前服务端代理尚未实现，请稍后重试';
 
 export interface FileSignedUrlResponse {
   url: string;
@@ -93,10 +98,19 @@ export class FilesController {
     return this.filesService.getById(id);
   }
 
-  /** 在线预览内联内容：仅 PDF/图片/视频/音频内联，其余类型强制附件 + octet-stream。 */
+  /**
+   * 在线预览内联内容：
+   * - 本地文件保持现有流式响应（仅 PDF/图片/视频/音频内联，其余类型强制附件 + octet-stream）；
+   * - OSS 文件 302 到短期签名 URL（按既有内联/附件规则设置响应覆盖参数）；
+   *   OSS SVG 必须由服务端代理（TODO 7.4），不得 302 或签发无沙箱直链。
+   */
   @Get(':id/content')
   async content(@Req() req: Request, @Res() res: Response, @Param('id') id: string): Promise<void> {
     const file = await this.filesService.getFileRecord(id);
+    if (file.storageType === StorageType.OSS) {
+      await this.serveOssContent(req, res, file);
+      return;
+    }
     if (isInlinePreviewCategory(file.category)) {
       await this.fileStreamService.serveFile(req, res, file, {
         disposition: 'inline',
@@ -116,7 +130,11 @@ export class FilesController {
     await this.filesService.remove(id);
   }
 
-  /** 附件下载：保留原始中文文件名，支持 Range/HEAD。 */
+  /**
+   * 附件下载：
+   * - 本地文件保持现有流式下载（保留原始中文文件名，支持 Range/HEAD）；
+   * - OSS 文件（含 SVG）302 到 attachment 签名 URL，保留原始中文文件名，不经过 ECS 文件流。
+   */
   @Get(':id/download')
   async download(
     @Req() req: Request,
@@ -124,10 +142,64 @@ export class FilesController {
     @Param('id') id: string,
   ): Promise<void> {
     const file = await this.filesService.getFileRecord(id);
+    if (file.storageType === StorageType.OSS) {
+      await this.serveOssDownload(req, res, file);
+      return;
+    }
     await this.fileStreamService.serveFile(req, res, file, {
       disposition: 'attachment',
       contentType: file.mimeType || DEFAULT_MIME_TYPE,
     });
+  }
+
+  /** OSS /content：SVG 走服务端代理占位；其余按本地一致的 inline/attachment 规则 302 到签名 URL。 */
+  private async serveOssContent(req: Request, res: Response, file: File): Promise<void> {
+    if (requiresServerProxyPreview(file)) {
+      // TODO(7.4): 接入 OSS SVG 服务端流式代理（含 CSP sandbox / nosniff / Range）。
+      // 当前阶段明确报错，绝不 302 到 OSS 直链或让浏览器无沙箱内联执行 SVG。
+      throw new AppException(
+        ErrorCode.INTERNAL_ERROR,
+        OSS_SVG_PROXY_NOT_IMPLEMENTED_MESSAGE,
+        HttpStatus.NOT_IMPLEMENTED,
+      );
+    }
+    const requestId = (req as RequestWithId).id;
+    if (isInlinePreviewCategory(file.category)) {
+      const result = await this.ossFileSignedUrlService.createSignedUrlForFile(file, 'preview', {
+        requestId,
+        contentType: file.mimeType || DEFAULT_MIME_TYPE,
+      });
+      this.redirectToSignedUrl(res, result.url);
+      return;
+    }
+    // 与本地 /content 一致：不可内联预览的类型强制 attachment + application/octet-stream。
+    const result = await this.ossFileSignedUrlService.createSignedUrlForFile(file, 'download', {
+      requestId,
+      contentType: DEFAULT_MIME_TYPE,
+    });
+    this.redirectToSignedUrl(res, result.url);
+  }
+
+  /** OSS /download：始终 302 到 attachment 签名 URL（含 SVG），保留原始中文文件名。 */
+  private async serveOssDownload(req: Request, res: Response, file: File): Promise<void> {
+    const result = await this.ossFileSignedUrlService.createSignedUrlForFile(file, 'download', {
+      requestId: (req as RequestWithId).id,
+      contentType: file.mimeType || DEFAULT_MIME_TYPE,
+    });
+    this.redirectToSignedUrl(res, result.url);
+  }
+
+  /**
+   * 输出 302 跳转：不返回文件体、不记录签名 URL；禁止缓存；
+   * Location 仅使用签名服务校验过的 HTTPS 自定义域名地址，并拒绝含 CR/LF 的头注入值。
+   */
+  private redirectToSignedUrl(res: Response, url: string): void {
+    if (typeof url !== 'string' || url.length === 0 || /[\r\n]/.test(url)) {
+      throw ossSignFailed(undefined, { message: '生成的 OSS 访问地址不合法' });
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Location', url);
+    res.status(HttpStatus.FOUND).end();
   }
 
   private toSignedUrlResponse(result: { url: string; expiresAt: string }): FileSignedUrlResponse {

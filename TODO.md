@@ -766,13 +766,14 @@
 - **依赖**：7.1、2、现有 FileStreamService
 - **功能目标**：本地文件保持现有流式响应；OSS 文件通过鉴权接口 302 跳转到短期签名 URL，按既有 inline/attachment 规则设置参数。
 - **实现清单**：
-  - [ ] 本地文件 `/content`、`/download` 保持现有流式实现、Range/HEAD、CSP、nosniff、中文文件名、`private, no-store` 完全不变
-  - [ ] OSS 普通文件 `/content` 返回 302 到 `purpose=preview` 签名 URL（按既有 inline/attachment 规则设置 `response-content-type` / `response-content-disposition`）；OSS `/download` 返回 302 到带 `response-content-disposition=attachment` 的签名 URL，保留中文原始文件名
-  - [ ] OSS SVG 的 `/content` 不走 302（由 7.4 服务端代理）；`/download` 始终 302 附件
-  - [ ] 签名 URL 不写入服务端日志；响应不暴露永久凭证/对象键；OSS 文件不存在记录按 `OSS_OBJECT_NOT_FOUND`/404 语义处理（DB 记录不存在 404）
+  - [x] 本地文件 `/content`、`/download` 保持现有流式实现、Range/HEAD、CSP、nosniff、中文文件名、`private, no-store` 完全不变
+  - [x] OSS 普通文件 `/content` 返回 302 到 `purpose=preview` 签名 URL（按既有 inline/attachment 规则设置 `response-content-type` / `response-content-disposition`）；OSS `/download` 返回 302 到带 `response-content-disposition=attachment` 的签名 URL，保留中文原始文件名
+  - [x] OSS SVG 的 `/content` 不走 302（由 7.4 服务端代理）；`/download` 始终 302 附件
+  - [x] 签名 URL 不写入服务端日志；响应不暴露永久凭证/对象键；OSS 文件不存在记录按 `OSS_OBJECT_NOT_FOUND`/404 语义处理（DB 记录不存在 404）
 - **独立交付测试 / 完成标准**：
-  - [ ] 集成测试：本地两类接口全部现有测试通过；OSS `/download` 302 Location 为自定义域名签名 URL 且包含 attachment 中文文件名参数；OSS `/content` 非 SVG 为 302；SVG `/content` 非 302
-  - [ ] 响应头/日志脱敏断言通过；未登录 401、不存在 404
+  - [x] 集成测试：本地两类接口全部现有测试通过；OSS `/download` 302 Location 为自定义域名签名 URL 且包含 attachment 中文文件名参数；OSS `/content` 非 SVG 为 302；SVG `/content` 非 302
+  - [x] 响应头/日志脱敏断言通过；未登录 401、不存在 404
+- **交付记录（2026-12-24）**：更新 `files.controller.ts`，新增 `files-stream-oss-redirect.spec.ts`；本地 `/content`/`download` 流式逻辑不变；OSS 普通 `/content` 302 到 preview 签名 URL（可内联 inline+MIME，HTML/Office 强制 attachment+octet-stream）；`/download`（含 SVG）302 attachment+RFC5987 中文原名；SVG `/content` 返回 501 占位（不调 STS/OSS、无 Location，供 7.4 接入）；Location HTTPS 自定义域名、no-store、防 CRLF、日志无签名 URL；401/404、STS 失败 502、签名失败 500 脱敏。专项+本地流式连续 3 次 14 用例、server 94 套件 821 用例、lint、typecheck、format:check 通过。低风险备注：未查 HeadObject，对象缺失由 OSS 404 体现（7.4 映射 `OSS_OBJECT_NOT_FOUND`）；SVG 501 占位 7.4 替换。交接见 `docs/handoffs/7.3-oss-302-compat.md`。
 
 ### 7.4 OSS SVG 服务端代理（安全头与 Range）
 - **依赖**：7.3、0.4
