@@ -902,13 +902,14 @@
 - **依赖**：5.2–5.9、4.5
 - **功能目标**：使用真实 OSS 验证 `hash-wasm` CRC64-ECMA 算法与十进制编码和 OSS `x-oss-hash-crc64ecma` 完全一致，确保完成校验可正确通过/拒绝。
 - **实现清单**：
-  - [ ] 使用本地 `.env` 真实配置与 `dev/` 前缀上传真实 OSS 对象（至少覆盖 0 字节、小文件、多分片文件，最好含较大文件），记录客户端 `fileCrc64`、OSS `x-oss-hash-crc64ecma`（Complete 响应/HeadObject）与判定结果
-  - [ ] 验证正常文件校验通过、篡改/不一致数据被 `FILE_HASH_MISMATCH` 拒绝；验证每个分片 `Content-MD5`/ETag 与 ListParts 对账一致
-  - [ ] 若发现算法/编码不一致，交付前修正实现并重新验证；如无法修正，按需求 4.5 退回「分片 MD5 + ListParts ETag/Size + HeadObject 大小」校验并在实现记录中说明
-  - [ ] 验收后清理 `dev/` 下测试对象并 abort 测试分片任务，确认无残留
+  - [x] 使用本地 `.env` 真实配置与 `dev/` 前缀上传真实 OSS 对象（至少覆盖 0 字节、小文件、多分片文件，最好含较大文件），记录客户端 `fileCrc64`、OSS `x-oss-hash-crc64ecma`（Complete 响应/HeadObject）与判定结果
+  - [x] 验证正常文件校验通过、篡改/不一致数据被 `FILE_HASH_MISMATCH` 拒绝；验证每个分片 `Content-MD5`/ETag 与 ListParts 对账一致
+  - [x] 若发现算法/编码不一致，交付前修正实现并重新验证；如无法修正，按需求 4.5 退回「分片 MD5 + ListParts ETag/Size + HeadObject 大小」校验并在实现记录中说明
+  - [x] 验收后清理 `dev/` 下测试对象并 abort 测试分片任务，确认无残留
 - **独立交付测试 / 完成标准**：
-  - [ ] 联调记录包含原始实测数据与结论；CRC64 一致（或已记录按需求降级方案与原因）
-  - [ ] 真实对象上传/完成校验链路通过；测试对象清理完成
+  - [x] 联调记录包含原始实测数据与结论；CRC64 一致（或已记录按需求降级方案与原因）
+  - [x] 真实对象上传/完成校验链路通过；测试对象清理完成
+- **交付记录（2026-12-24）**：使用本地 `.env` 真实 OSS（Bucket `arkiv-files-prod-7k2m`、域名 `https://oss.iwujiang.cc`，确认前缀 `dev/`）与真实后端/STS 分片直传/OSS 客户端完成联调。原始数据：①0B（0 片）：fileCrc64=0 / OSS=0 一致；②1,572,864B（1 片）：`0xc21f4c6abc30f1e9` = 13987982988943618537，OSS 同值；③12,582,912B（3 片）：`0x49808dbf962ff2db` = 5296389015785698011，OSS 同值；④66,060,288B（13 片）：`0x30f604a0b6019b8b` = 3528012446386199435，OSS 同值。分片均带 `Content-MD5`，ListParts 3/3、13/13 的规范化 ETag 等于分片 MD5、大小/编号一致；单分片 ETag=MD5，合并对象 ETag 为 OSS 复合格式（`-N`）。4 个对象 complete 均 200、重复 complete 幂等返回同一 fileId；DB session/file 与客户端 SHA-256/CRC64 一致、分片记录清空。错误 `file_crc64` → 422 `FILE_HASH_MISMATCH`（reason=crc64）、会话 FAILED、无文件记录、异常对象已删；错误 `Content-MD5` → 400 `InvalidDigest`、ListParts 0；STS 凭证上传其他 `dev/` 键 → 403 `AccessDenied`；取消 204 后 ListParts `NoSuchUpload`。**修复真实缺陷**：OSS HEAD 404/403 响应体为空、错误码在 `x-oss-err`（Base64 XML），原实现只读 `x-oss-ec` 导致 HEAD 查无对象抛错；已修复 `aliyun-oss.client.ts` 并补单测，只读实测不存在 `dev/` 键 HEAD 404→null。**清理**：4 个测试文件删除成功、6 个测试键 HEAD 均不存在、`dev/` ListMultipartUploads 前后均为 0、无待删除任务；临时库/数据目录/脚本删除，`.env` 未改动，结果/日志无密钥。server 98 套件 901 用例、lint、typecheck、format:check 通过。交接见 `docs/handoffs/9.4-real-oss-crc64.md`。
 
 ### 9.5 真实 OSS 端到端手工验收（`dev/` 前缀）
 - **依赖**：阶段 3–8、9.4

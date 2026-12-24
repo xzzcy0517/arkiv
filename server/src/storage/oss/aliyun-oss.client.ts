@@ -68,6 +68,8 @@ const NON_IDEMPOTENT_OPERATIONS: ReadonlySet<OssClientOperation> = new Set([
 ]);
 
 const STREAM_ERROR_BODY_MAX_BYTES = 64 * 1024;
+const OSS_ERR_HEADER_MAX_LENGTH = 128 * 1024;
+const OSS_ERR_HEADER_MAX_BYTES = 64 * 1024;
 const MAX_RETRY_LIMIT = 10;
 
 export interface AliyunOssClientOptions {
@@ -146,12 +148,42 @@ function readHeaderErrorCode(headers: OssResponseHeaders): string | undefined {
   return headerValue(headers, 'x-oss-ec') ?? headerValue(headers, 'x-oss-err-code');
 }
 
+/**
+ * HEAD 请求的错误响应没有响应体，OSS 会通过 `x-oss-err` 头返回 Base64 编码的 XML 错误体
+ * （例如 HEAD 不存在的对象返回 404 + `x-oss-ec: 0026-00000001` + x-oss-err 中的 NoSuchKey）。
+ * 解析该头以便复用与响应体一致的错误码/RequestId 判定；格式非法或超长时忽略。
+ */
+function decodeOssErrHeader(headers: OssResponseHeaders): string | undefined {
+  const raw = headerValue(headers, 'x-oss-err');
+  if (raw === undefined) return undefined;
+  const compact = raw.replace(/\s+/g, '');
+  if (
+    compact.length === 0 ||
+    compact.length > OSS_ERR_HEADER_MAX_LENGTH ||
+    !/^[A-Za-z0-9+/]+={0,2}$/.test(compact)
+  ) {
+    return undefined;
+  }
+  const decoded = Buffer.from(compact, 'base64');
+  if (decoded.length === 0 || decoded.length > OSS_ERR_HEADER_MAX_BYTES) {
+    return undefined;
+  }
+  return decoded.toString('utf8');
+}
+
+/** 优先使用响应体文本；响应体为空（如 HEAD 请求）时回退解析 `x-oss-err` 头中的错误 XML。 */
+function readErrorResponseText(body: Buffer | string, headers: OssResponseHeaders): string {
+  const text = typeof body === 'string' ? body : body.toString('utf8');
+  if (text.trim().length > 0) return text;
+  return decodeOssErrHeader(headers) ?? '';
+}
+
 function createHttpResponseError(
   statusCode: number,
   body: Buffer | string,
   headers: OssResponseHeaders,
 ): Error {
-  const text = typeof body === 'string' ? body : body.toString('utf8');
+  const text = readErrorResponseText(body, headers);
   const parsed = parseOssErrorXml(text);
   const code = parsed?.code ?? readHeaderErrorCode(headers);
   const requestId = parsed?.requestId ?? headerValue(headers, 'x-oss-request-id');
@@ -176,7 +208,7 @@ function parseErrorDetailsFromResponse(
   body: Buffer | string,
   headers: OssResponseHeaders,
 ): { code?: string; requestId?: string } {
-  const text = typeof body === 'string' ? body : body.toString('utf8');
+  const text = readErrorResponseText(body, headers);
   const parsed = parseOssErrorXml(text);
   const code = parsed?.code ?? readHeaderErrorCode(headers);
   const requestId = parsed?.requestId ?? headerValue(headers, 'x-oss-request-id');

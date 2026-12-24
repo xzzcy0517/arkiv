@@ -815,6 +815,42 @@ describe('AliyunOssClient（服务端 OSS 客户端封装）', () => {
       expect(requests).toHaveLength(2);
     });
 
+    it('HeadObject 真实 OSS 404/403 无响应体时解析 x-oss-err 头（Base64 XML）', async () => {
+      const encodeErr = (code: string, requestId: string): string =>
+        Buffer.from(errorXml(code, 'head error', requestId), 'utf8').toString('base64');
+      const { transport, requests } = createTransport({
+        request: (request) => {
+          if (request.url.pathname === '/dev/missing-real.pdf') {
+            return buffered(404, '', {
+              'x-oss-ec': '0026-00000001',
+              'x-oss-err': encodeErr('NoSuchKey', 'req-head-real-404'),
+              'x-oss-request-id': 'req-head-real-404',
+            });
+          }
+          return buffered(403, '', {
+            'x-oss-ec': '0003-00000002',
+            'x-oss-err': encodeErr('AccessDenied', 'req-head-real-403'),
+            'x-oss-request-id': 'req-head-real-403',
+          });
+        },
+      });
+      const client = createClient(transport);
+
+      await expect(client.headObject({ objectKey: 'dev/missing-real.pdf' })).resolves.toBeNull();
+      const error = await client
+        .headObject({ objectKey: 'dev/denied-real.pdf' })
+        .catch((caught: unknown) => caught);
+      expect(error).toMatchObject({
+        operation: 'headObject',
+        code: ErrorCode.OSS_UPLOAD_FAILED,
+        ossCode: 'AccessDenied',
+        requestId: 'req-head-real-403',
+        retryable: false,
+      });
+      expect((error as AppException).message).toContain('AccessDenied');
+      expect(requests).toHaveLength(2);
+    });
+
     it('DeleteObject/AbortMultipartUpload 对不存在对象/上传任务幂等成功', async () => {
       const { transport, requests } = createTransport({
         request: (request) => {
