@@ -150,6 +150,7 @@ describe('OSS /content 与 /download 的 302 兼容行为', () => {
   let prisma: PrismaService;
   let storage: StorageService;
   let signer: OssSignedUrlSigner;
+  let currentNow = FIXED_NOW;
   let debugSpy: jest.SpyInstance;
   let infoSpy: jest.SpyInstance;
   let warnSpy: jest.SpyInstance;
@@ -172,13 +173,13 @@ describe('OSS /content 与 /download 的 302 兼容行为', () => {
     ossFake = new OssFakeClient({ bucket: BUCKET });
     stsFake = new StsFakeClient({
       roleArn: ROLE_ARN,
-      now: () => FIXED_NOW,
+      now: () => currentNow,
       accessKeyId: TEMP_ACCESS_KEY_ID,
       accessKeySecret: TEMP_ACCESS_KEY_SECRET,
       securityToken: TEMP_SECURITY_TOKEN,
     });
     const appConfig = createAppConfig();
-    signer = createOssSignedUrlSignerFromConfig(appConfig, stsFake, { now: () => FIXED_NOW });
+    signer = createOssSignedUrlSignerFromConfig(appConfig, stsFake, { now: () => currentNow });
 
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(OSS_CLIENT)
@@ -207,6 +208,7 @@ describe('OSS /content 与 /download 的 302 兼容行为', () => {
     await resetTestStorage(storage);
     ossFake.reset();
     stsFake.reset();
+    currentNow = FIXED_NOW;
     logEntries.length = 0;
     debugSpy.mockClear();
     infoSpy.mockClear();
@@ -327,8 +329,14 @@ describe('OSS /content 与 /download 的 302 兼容行为', () => {
 
   function expectSignedRedirect(
     res: HttpResponseLike,
-    expected: { objectKey: string; disposition: string; contentType: string },
+    expected: {
+      objectKey: string;
+      disposition: string;
+      contentType: string;
+      expires?: number;
+    },
   ): string {
+    const expires = expected.expires ?? EXPIRES_EPOCH;
     expect(res.status).toBe(302);
     const location = getHeader(res, 'location');
     expect(typeof location).toBe('string');
@@ -344,14 +352,14 @@ describe('OSS /content 与 /download 的 302 兼容行为', () => {
     expect(url.searchParams.get('OSSAccessKeyId')).toBe(TEMP_ACCESS_KEY_ID);
     expect(url.searchParams.get('OSSAccessKeyId')?.startsWith('STS.')).toBe(true);
     expect(url.searchParams.get('security-token')).toBe(TEMP_SECURITY_TOKEN);
-    expect(url.searchParams.get('Expires')).toBe(String(EXPIRES_EPOCH));
+    expect(url.searchParams.get('Expires')).toBe(String(expires));
     expect(url.searchParams.get('response-content-disposition')).toBe(expected.disposition);
     expect(url.searchParams.get('response-content-disposition')).not.toMatch(/[\r\n]/);
     expect(url.searchParams.get('response-content-type')).toBe(expected.contentType);
     expect(url.searchParams.get('Signature')).toBe(
       expectedUrlSignature({
         objectKey: expected.objectKey,
-        expires: EXPIRES_EPOCH,
+        expires,
         disposition: expected.disposition,
         contentType: expected.contentType,
       }),
@@ -596,6 +604,8 @@ describe('OSS /content 与 /download 的 302 兼容行为', () => {
         contentType: item.mimeType,
       });
       expectRedirectHeaders(res);
+      expect(res.headers['content-disposition']).toBeUndefined();
+      expect(res.headers['content-type']).toBeUndefined();
       const url = new URL(location);
       expect(url.searchParams.get('response-content-disposition')).not.toContain('inline');
       expect(url.searchParams.get('response-content-disposition')).toBe(disposition);
@@ -936,5 +946,60 @@ describe('OSS /content 与 /download 的 302 兼容行为', () => {
 
     expect(stsFake.calls).toHaveLength(0);
     expect(ossFake.calls).toHaveLength(0);
+  });
+
+  it('OSS /download 每次请求重新签发：过期后再次下载得到新 Expires/Signature，中文/重命名文件名一致且无流式附件头/文件体', async () => {
+    const { cookie } = await setupUser('stream_oss_download_refresh_user');
+    const originalName = '重复 下载 报告(1).pdf';
+    const file = await seedFile({
+      originalName,
+      extension: 'pdf',
+      category: FileCategory.PDF,
+      mimeType: 'application/pdf',
+    });
+    const server = app.getHttpServer();
+    const downloadUrl = `/api/files/${file.id.toString()}/download`;
+    const disposition = buildContentDisposition('attachment', originalName);
+
+    const first = await request(server).get(downloadUrl).set('Cookie', cookie);
+    const firstLocation = expectSignedRedirect(first, {
+      objectKey: file.storageKey,
+      disposition,
+      contentType: 'application/pdf',
+    });
+    expectRedirectHeaders(first);
+    // 302 仅返回跳转元数据：不携带流式附件的 Content-Disposition/Content-Type 与文件体
+    expect(first.headers['content-disposition']).toBeUndefined();
+    expect(first.headers['content-type']).toBeUndefined();
+    expect(first.text ?? '').toBe('');
+    const firstUrl = new URL(firstLocation);
+    expect(
+      decodeURIComponent(
+        (firstUrl.searchParams.get('response-content-disposition') ?? '').split("UTF-8''")[1] ?? '',
+      ),
+    ).toBe(originalName);
+    expect(firstUrl.searchParams.get('Expires')).toBe(String(EXPIRES_EPOCH));
+    expect(stsFake.calls).toHaveLength(1);
+
+    // 模拟签名地址过期后再次点击下载：重新命中 /download 并签发新的签名地址
+    currentNow = new Date(FIXED_NOW.getTime() + (SIGNED_URL_TTL_SECONDS + 60) * 1000);
+    const nextExpires = Math.floor(currentNow.getTime() / 1000) + SIGNED_URL_TTL_SECONDS;
+    const second = await request(server).get(downloadUrl).set('Cookie', cookie);
+    const secondLocation = expectSignedRedirect(second, {
+      objectKey: file.storageKey,
+      disposition,
+      contentType: 'application/pdf',
+      expires: nextExpires,
+    });
+    expectRedirectHeaders(second);
+    expect(second.headers['content-disposition']).toBeUndefined();
+    expect(second.headers['content-type']).toBeUndefined();
+    expect(second.text ?? '').toBe('');
+    expect(secondLocation).not.toBe(firstLocation);
+    expect(nextExpires).toBeGreaterThan(EXPIRES_EPOCH);
+    expect(stsFake.calls).toHaveLength(2);
+    expectStsCallForObject(1, file.storageKey);
+    expect(ossFake.calls).toHaveLength(0);
+    expectLogsSanitized([firstLocation, secondLocation]);
   });
 });

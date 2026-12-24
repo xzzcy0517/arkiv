@@ -154,6 +154,19 @@ describe('预览页面', () => {
     expect(mocks.downloadFile).toHaveBeenCalledWith('12');
   });
 
+  it('本地文件下载入口与 OSS 一致调用统一下载流程', async () => {
+    mocks.getFile.mockResolvedValue(
+      makeFile({ id: '7', originalName: '本地 报告(终稿).pdf', storageType: 'LOCAL' }),
+    );
+    const { wrapper } = await mountPreview('/files/7/preview');
+    const downloadButton = wrapper
+      .findAll('button')
+      .find((button) => button.text() === '下载源文件');
+    expect(downloadButton).toBeDefined();
+    await downloadButton?.trigger('click');
+    expect(mocks.downloadFile).toHaveBeenCalledWith('7');
+  });
+
   it('返回文件列表时使用历史现场，保留筛选 URL query', async () => {
     const backPath = `/files?keyword=${encodeURIComponent('年度报告')}&category=PDF&storageType=OSS&cursor=cursor-2&cursors=,cursor-2`;
     mocks.getFile.mockResolvedValue(makeFile({ storageType: 'OSS' }));

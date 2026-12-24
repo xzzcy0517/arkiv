@@ -64,7 +64,7 @@ function goBackToList(): void {
 
 function handleDownload(): void {
   if (file.value) {
-    downloadFile(file.value.id);
+    void downloadFile(file.value.id);
   }
 }
 

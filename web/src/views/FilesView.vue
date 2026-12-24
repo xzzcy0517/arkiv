@@ -140,7 +140,7 @@ function clearFilters(): void {
 }
 
 function handleDownload(item: FileItem): void {
-  downloadFile(item.id);
+  void downloadFile(item.id);
 }
 
 async function handleDelete(item: FileItem): Promise<void> {

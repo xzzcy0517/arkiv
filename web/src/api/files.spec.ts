@@ -11,7 +11,7 @@ vi.mock('./http', () => ({
   del: (...args: unknown[]) => mocks.del(...args),
 }));
 
-import { deleteFile, getFile, getFileSignedUrl, listFiles } from './files';
+import { deleteFile, getFile, getFileDownloadUrl, getFileSignedUrl, listFiles } from './files';
 
 function makeFile(overrides: Partial<FileItem> = {}): FileItem {
   return {
@@ -114,6 +114,11 @@ describe('文件列表 API', () => {
       params: { purpose: 'download' },
       skipErrorToast: true,
     });
+  });
+
+  it('下载地址始终为同源受鉴权 /api/files/:id/download 并编码文件 ID', () => {
+    expect(getFileDownloadUrl('12')).toBe('/api/files/12/download');
+    expect(getFileDownloadUrl('a/b')).toBe('/api/files/a%2Fb/download');
   });
 
   it('详情请求返回包含 storageType 的文件信息，删除使用编码后的文件 ID', async () => {

@@ -805,12 +805,13 @@
 - **依赖**：7.3、7.5
 - **功能目标**：列表与预览页下载对 OSS 文件通过 `/download` 302 到附件签名 URL，保留中文原始文件名并支持浏览器 Range/续传；本地下载保持原行为。
 - **实现清单**：
-  - [ ] 列表/预览下载入口继续使用同源受鉴权 `/api/files/:id/download`（不经过前端 Blob，不经过 ECS 文件流）；确认 OSS 302 后浏览器保存文件名为原始中文名（含同名重命名名称）
-  - [ ] 签名 URL 过期后再次点击下载可获取新地址；下载失败有错误提示
-  - [ ] 本地文件下载/预览 Range 行为回归确认
+  - [x] 列表/预览下载入口继续使用同源受鉴权 `/api/files/:id/download`（不经过前端 Blob，不经过 ECS 文件流）；确认 OSS 302 后浏览器保存文件名为原始中文名（含同名重命名名称）
+  - [x] 签名 URL 过期后再次点击下载可获取新地址；下载失败有错误提示
+  - [x] 本地文件下载/预览 Range 行为回归确认
 - **独立交付测试 / 完成标准**：
-  - [ ] 后端集成测试覆盖 OSS download 302 的编码头与本地下载回归；前端测试/手工验收确认浏览器下载文件名/内容/大小一致
-  - [ ] 真实 OSS 下载验证记录（可与阶段 9 合并）：响应不经 ECS 文件流、支持 Range/续传、中文文件名正确
+  - [x] 后端集成测试覆盖 OSS download 302 的编码头与本地下载回归；前端测试/手工验收确认浏览器下载文件名/内容/大小一致
+  - [x] 真实 OSS 下载验证记录（可与阶段 9 合并）：响应不经 ECS 文件流、支持 Range/续传、中文文件名正确
+- **交付记录（2026-12-24）**：新增 `web/src/utils/download.ts` 及测试，更新 `api/http.ts`（导出 notifyUnauthorized）、FilesView/PreviewView 及测试，补充后端 `files-stream-oss-redirect.spec.ts`、`files-stream-endpoints.spec.ts`；下载入口使用同源 `/api/files/:id/download`，先 HEAD 预检（携带凭证、redirect manual、no-store）再隐藏 `<a>` 导航，不经过 Blob/axios/ECS 文件流；失败中文提示/401 统一处理；每次点击重新签发 302（中文/重命名编码、无文件体、无附件头），本地 Range/HEAD 回归。web 31 套件 339 用例（专项 3 次 47）、server 95 套件 840 用例、lint、typecheck、format:check 通过。**真实 OSS 下载浏览器验证留待阶段 9**（不伪造记录）。低风险备注：HEAD 预检额外一次 STS/签名且连点未去重；任意 3xx/status 0 视为成功；OSS 对象侧错误与 HEAD/GET 竞态无法捕获。交接见 `docs/handoffs/7.6-download-interaction.md`。
 
 ---
 

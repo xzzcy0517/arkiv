@@ -436,4 +436,28 @@ describe('文件列表存储标签与存储筛选', () => {
     expect(router.currentRoute.value.name).toBe('file-preview');
     expect(router.currentRoute.value.params.id).toBe('12');
   });
+
+  it('列表 LOCAL/OSS 文件的下载入口均调用统一下载流程（同源 /download）', async () => {
+    mocks.listFiles.mockResolvedValueOnce(
+      makeList([
+        makeFile({ id: '1', originalName: '本地 报告(终稿).pdf', storageType: 'LOCAL' }),
+        makeFile({ id: 'a/b', originalName: '云端 报告(1).pdf', storageType: 'OSS' }),
+      ]),
+    );
+    const { wrapper } = await mountFiles('/files');
+
+    const downloadButtons = wrapper
+      .findAll('button')
+      .filter((button) => button.text().trim() === '下载');
+    expect(downloadButtons).toHaveLength(2);
+
+    await downloadButtons[0]?.trigger('click');
+    await downloadButtons[0]?.trigger('click');
+    await downloadButtons[1]?.trigger('click');
+
+    expect(mocks.downloadFile).toHaveBeenCalledTimes(3);
+    expect(mocks.downloadFile).toHaveBeenNthCalledWith(1, '1');
+    expect(mocks.downloadFile).toHaveBeenNthCalledWith(2, '1');
+    expect(mocks.downloadFile).toHaveBeenNthCalledWith(3, 'a/b');
+  });
 });
