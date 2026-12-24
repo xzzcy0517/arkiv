@@ -122,3 +122,36 @@ export function extractExtension(fileName: string): string {
 export function categoryFromFileName(fileName: string): FileCategory {
   return EXTENSION_CATEGORY_MAP[extractExtension(fileName)] ?? 'OTHER';
 }
+
+function normalizeExtensionValue(raw: unknown): string {
+  if (typeof raw !== 'string') {
+    return '';
+  }
+  return raw.trim().replace(/^\.+/, '').toLowerCase();
+}
+
+function normalizeMimeEssence(raw: unknown): string {
+  if (typeof raw !== 'string') {
+    return '';
+  }
+  return (raw.split(';', 1)[0] ?? '').trim().toLowerCase();
+}
+
+/**
+ * 是否为 SVG 主动内容：与后端 file-preview-policy 判定保持一致。
+ * 识别扩展名/原始文件名扩展名为 svg（不区分大小写），或 MIME 为 image/svg+xml（含 svgz 映射）。
+ * OSS SVG 必须走 /content 服务端代理，不能申请签名 URL 直连。
+ */
+export function isSvgFile(file: {
+  extension?: string | null;
+  originalName?: string | null;
+  mimeType?: string | null;
+}): boolean {
+  if (normalizeExtensionValue(file.extension) === 'svg') {
+    return true;
+  }
+  if (extractExtension(file.originalName ?? '') === 'svg') {
+    return true;
+  }
+  return normalizeMimeEssence(file.mimeType) === 'image/svg+xml';
+}

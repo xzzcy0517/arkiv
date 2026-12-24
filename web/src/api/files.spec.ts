@@ -11,7 +11,7 @@ vi.mock('./http', () => ({
   del: (...args: unknown[]) => mocks.del(...args),
 }));
 
-import { deleteFile, getFile, listFiles } from './files';
+import { deleteFile, getFile, getFileSignedUrl, listFiles } from './files';
 
 function makeFile(overrides: Partial<FileItem> = {}): FileItem {
   return {
@@ -84,6 +84,35 @@ describe('文件列表 API', () => {
     await listFiles({ storageType: 'OSS' });
     expect(mocks.get).toHaveBeenLastCalledWith('/files', {
       params: { storageType: 'OSS' },
+    });
+  });
+
+  it('获取预览签名地址默认 purpose=preview，使用编码后的文件 ID 并跳过全局错误 Toast', async () => {
+    const response = {
+      url: 'https://oss.iwujiang.cc/dev/12/report.pdf?Signature=abc',
+      expiresAt: '2026-12-24T10:00:00.000Z',
+      storageType: 'OSS',
+    } as const;
+    mocks.get.mockResolvedValueOnce(response);
+
+    await expect(getFileSignedUrl('a/b')).resolves.toEqual(response);
+    expect(mocks.get).toHaveBeenCalledWith('/files/a%2Fb/signed-url', {
+      params: { purpose: 'preview' },
+      skipErrorToast: true,
+    });
+  });
+
+  it('获取下载签名地址显式传递 purpose=download', async () => {
+    mocks.get.mockResolvedValueOnce({
+      url: 'https://oss.iwujiang.cc/dev/12/report.pdf?Signature=def',
+      expiresAt: '2026-12-24T10:00:00.000Z',
+      storageType: 'OSS',
+    });
+
+    await getFileSignedUrl('12', 'download');
+    expect(mocks.get).toHaveBeenLastCalledWith('/files/12/signed-url', {
+      params: { purpose: 'download' },
+      skipErrorToast: true,
     });
   });
 

@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import * as pdfjsLib from 'pdfjs-dist';
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { getFileContentUrl } from '../api/files';
 import type { FileItem } from '../types';
+import { usePreviewResourceUrl } from '../utils/preview-resource';
 import PreviewFallback from './PreviewFallback.vue';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
@@ -17,7 +17,7 @@ const canvasRef = ref<HTMLCanvasElement | null>(null);
 
 const loading = ref(true);
 const loadingProgress = ref<number | null>(null);
-const errorMessage = ref('');
+const pdfErrorMessage = ref('');
 const numPages = ref(0);
 const currentPage = ref(1);
 const scale = ref(1);
@@ -25,10 +25,20 @@ const fitWidth = ref(true);
 const fullscreen = ref(false);
 const rendering = ref(false);
 
+const {
+  errorMessage: urlError,
+  usingSignedUrl,
+  resolveUrl,
+} = usePreviewResourceUrl(() => props.file);
+
+const fallbackMessage = computed(() => urlError.value || pdfErrorMessage.value);
+const canRetry = computed(() => props.file.storageType === 'OSS');
+
 let pdfDoc: PDFDocumentProxy | null = null;
 let loadingTask: PDFDocumentLoadingTask | null = null;
 let renderTask: RenderTask | null = null;
 let disposed = false;
+let loadSeq = 0;
 
 function destroyDocument(): void {
   if (renderTask) {
@@ -55,7 +65,7 @@ async function renderPage(): Promise<void> {
   rendering.value = true;
   try {
     const page = await doc.getPage(currentPage.value);
-    if (disposed) {
+    if (disposed || doc !== pdfDoc) {
       return;
     }
     const baseViewport = page.getViewport({ scale: 1 });
@@ -87,33 +97,51 @@ async function renderPage(): Promise<void> {
     rendering.value = false;
   } catch (error) {
     const name = error instanceof Error ? error.name : '';
-    if (name === 'RenderingCancelledException' || disposed) {
+    if (name === 'RenderingCancelledException' || disposed || doc !== pdfDoc) {
       return;
     }
     rendering.value = false;
-    errorMessage.value = '无法渲染该 PDF 页面，请下载查看。';
+    pdfErrorMessage.value = '无法渲染该 PDF 页面，请下载查看。';
   }
 }
 
 async function loadDocument(): Promise<void> {
+  const seq = ++loadSeq;
+  destroyDocument();
   loading.value = true;
   loadingProgress.value = null;
-  errorMessage.value = '';
+  pdfErrorMessage.value = '';
   numPages.value = 0;
   currentPage.value = 1;
+  rendering.value = false;
+
+  const targetUrl = await resolveUrl();
+  if (disposed || seq !== loadSeq) {
+    return;
+  }
+  if (!targetUrl) {
+    loading.value = false;
+    return;
+  }
+
+  const usesSignedUrl = usingSignedUrl.value;
   try {
     const task = pdfjsLib.getDocument({
-      url: getFileContentUrl(props.file.id),
-      withCredentials: true,
+      url: targetUrl,
+      // OSS 签名 URL 自带鉴权且为跨域请求，不携带 Cookie；本地 /content 保持同源 Cookie。
+      withCredentials: !usesSignedUrl,
     });
     loadingTask = task;
     task.onProgress = (params: { loaded: number; total: number }) => {
+      if (seq !== loadSeq) {
+        return;
+      }
       if (params.total > 0) {
         loadingProgress.value = Math.min(99, Math.round((params.loaded / params.total) * 100));
       }
     };
     const doc = await task.promise;
-    if (disposed) {
+    if (disposed || seq !== loadSeq) {
       void task.destroy().catch(() => undefined);
       return;
     }
@@ -121,19 +149,43 @@ async function loadDocument(): Promise<void> {
     numPages.value = doc.numPages;
     loading.value = false;
     await nextTick();
-    await renderPage();
-  } catch (error) {
-    if (disposed) {
+    if (disposed || seq !== loadSeq) {
       return;
     }
+    await renderPage();
+  } catch (error) {
+    if (disposed || seq !== loadSeq) {
+      return;
+    }
+    if (loadingTask) {
+      void loadingTask.destroy().catch(() => undefined);
+      loadingTask = null;
+    }
+    pdfDoc = null;
     const name = error instanceof Error ? error.name : '';
-    if (name === 'PasswordException' || error instanceof pdfjsLib.PasswordException) {
-      errorMessage.value = '该 PDF 文件已加密，无法在线预览，请下载查看。';
+    const isPasswordError =
+      name === 'PasswordException' ||
+      (typeof pdfjsLib.PasswordException === 'function' &&
+        error instanceof pdfjsLib.PasswordException);
+    if (isPasswordError) {
+      pdfErrorMessage.value = '该 PDF 文件已加密，无法在线预览，请下载查看。';
+    } else if (usesSignedUrl) {
+      pdfErrorMessage.value =
+        'PDF 加载失败，可能是签名地址已过期或文件不可用，无法预览，请下载查看。';
+    } else if (props.file.storageType === 'OSS') {
+      pdfErrorMessage.value = 'PDF 文件加载失败，可能是文件不可用，无法预览，请下载查看。';
     } else {
-      errorMessage.value = 'PDF 文件损坏或无法解析，无法预览，请下载查看。';
+      pdfErrorMessage.value = 'PDF 文件损坏或无法解析，无法预览，请下载查看。';
     }
     loading.value = false;
   }
+}
+
+function handleRetry(): void {
+  if (!canRetry.value) {
+    return;
+  }
+  void loadDocument();
 }
 
 function goToPage(page: number): void {
@@ -189,6 +241,13 @@ function handleFullscreenChange(): void {
   }
 }
 
+watch(
+  () => [props.file.id, props.file.storageType] as const,
+  () => {
+    void loadDocument();
+  },
+);
+
 onMounted(() => {
   document.addEventListener('fullscreenchange', handleFullscreenChange);
   void loadDocument();
@@ -196,6 +255,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   disposed = true;
+  loadSeq += 1;
   document.removeEventListener('fullscreenchange', handleFullscreenChange);
   destroyDocument();
 });
@@ -203,8 +263,13 @@ onBeforeUnmount(() => {
 
 <template>
   <div ref="viewerRef" class="pdf-viewer">
-    <div v-if="errorMessage" class="pdf-fallback-wrap">
-      <PreviewFallback :file-id="props.file.id" :message="errorMessage" />
+    <div v-if="fallbackMessage" class="pdf-fallback-wrap">
+      <PreviewFallback
+        :file-id="props.file.id"
+        :message="fallbackMessage"
+        :show-retry="canRetry"
+        @retry="handleRetry"
+      />
     </div>
     <div v-else-if="loading" class="pdf-loading">
       <el-progress

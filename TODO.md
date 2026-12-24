@@ -792,13 +792,14 @@
 - **依赖**：7.1–7.4、6.3
 - **功能目标**：预览页对 OSS 文件使用签名 URL 直连 OSS 预览（SVG 走服务端代理），本地模式保持不变，展示存储位置并处理过期/失败提示。
 - **实现清单**：
-  - [ ] 预览页信息区展示存储位置（本地/阿里云 OSS）及文件名、大小、上传人、上传时间、类型；下载/删除入口不变
-  - [ ] OSS 文件：PDF、栅格图片（jpg/jpeg/png/gif/webp/bmp）、视频、音频通过 `GET /api/files/:id/signed-url?purpose=preview` 获取 URL 作为资源地址（pdf.js 分段请求/视频拖动直达 OSS）；本地文件继续使用 `/content`；OSS SVG 使用 `/content` 服务端代理
-  - [ ] 签名 URL 加载失败/过期（403/错误事件）提示并允许重试/重新获取签名 URL；PDF/图片/音视频加载失败沿用兜底「无法预览，请下载查看」+ 下载按钮；对象缺失/不可达友好提示
-  - [ ] 不支持预览类型（Office/压缩包等）保持信息卡 + 下载入口；离开页面释放 pdf.js/媒体资源
+  - [x] 预览页信息区展示存储位置（本地/阿里云 OSS）及文件名、大小、上传人、上传时间、类型；下载/删除入口不变
+  - [x] OSS 文件：PDF、栅格图片（jpg/jpeg/png/gif/webp/bmp）、视频、音频通过 `GET /api/files/:id/signed-url?purpose=preview` 获取 URL 作为资源地址（pdf.js 分段请求/视频拖动直达 OSS）；本地文件继续使用 `/content`；OSS SVG 使用 `/content` 服务端代理
+  - [x] 签名 URL 加载失败/过期（403/错误事件）提示并允许重试/重新获取签名 URL；PDF/图片/音视频加载失败沿用兜底「无法预览，请下载查看」+ 下载按钮；对象缺失/不可达友好提示
+  - [x] 不支持预览类型（Office/压缩包等）保持信息卡 + 下载入口；离开页面释放 pdf.js/媒体资源
 - **独立交付测试 / 完成标准**：
-  - [ ] Vitest（mock API/组件）：OSS PDF/图片/音视频使用 signed-url 地址；本地使用 `/content`；SVG 使用 `/content` 代理；错误重试与存储位置渲染正确
-  - [ ] 现有预览组件测试无回归；浏览器手工验收（可与阶段 9 真实 OSS 联调合并）
+  - [x] Vitest（mock API/组件）：OSS PDF/图片/音视频使用 signed-url 地址；本地使用 `/content`；SVG 使用 `/content` 代理；错误重试与存储位置渲染正确
+  - [x] 现有预览组件测试无回归；浏览器手工验收（可与阶段 9 真实 OSS 联调合并）
+- **交付记录（2026-12-24）**：新增 `utils/preview-resource.ts` 及组件测试，更新 types、api/files、utils/file、PreviewView、PreviewFallback、ImagePreview、MediaPreview、PdfPreview 与测试；信息区补齐大小并展示存储位置等六字段；本地与 OSS SVG 用 `/content`，OSS PDF/栅格图片/音视频每次请求 signed-url（409 svg_preview_requires_proxy 回退 /content、错误友好提示、重试重新获取、竞态/卸载丢弃旧响应），本地 PDF credentials=true、OSS=false；媒体/PDF 失败兜底+下载+OSS 重试；不支持类型信息卡；卸载销毁 pdf.js 任务并释放媒体。web 30 套件 322 用例（预览 8 套件 52 用例连续 3 次）、typecheck、lint、format:check 通过。低风险备注：OSS SVG 代理失败仅通用兜底（含重试+下载）；真实 OSS 手工验收留阶段 9。交接见 `docs/handoffs/7.5-preview-adaptation.md`。
 
 ### 7.6 下载交互与 OSS 下载验收联调
 - **依赖**：7.3、7.5

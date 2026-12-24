@@ -8,6 +8,7 @@ import {
   formatFileSize,
   getCategoryLabel,
   getStorageLabel,
+  isSvgFile,
 } from './file';
 
 describe('文件大小与类型工具', () => {
@@ -55,5 +56,40 @@ describe('文件大小与类型工具', () => {
     expect(getStorageLabel('LOCAL')).toBe('本地');
     expect(getStorageLabel('OSS')).toBe('阿里云 OSS');
     expect(getStorageLabel('UNKNOWN' as never)).toBe('—');
+  });
+});
+
+describe('SVG 文件识别', () => {
+  it('识别扩展名、原始文件名与 MIME（大小写/参数/前导点兼容）', () => {
+    expect(isSvgFile({ extension: 'svg', originalName: 'a.png', mimeType: 'image/png' })).toBe(
+      true,
+    );
+    expect(isSvgFile({ extension: '.SVG', originalName: 'a.txt', mimeType: '' })).toBe(true);
+    expect(isSvgFile({ extension: 'png', originalName: '图标.SVG', mimeType: 'image/png' })).toBe(
+      true,
+    );
+    expect(
+      isSvgFile({
+        extension: 'xml',
+        originalName: 'vector.xml',
+        mimeType: ' IMAGE/SVG+XML ; charset=utf-8 ',
+      }),
+    ).toBe(true);
+    expect(
+      isSvgFile({ extension: 'svgz', originalName: 'a.svgz', mimeType: 'image/svg+xml' }),
+    ).toBe(true);
+  });
+
+  it('栅格图片与其他文件不判定为 SVG', () => {
+    expect(isSvgFile({ extension: 'png', originalName: 'a.png', mimeType: 'image/png' })).toBe(
+      false,
+    );
+    expect(
+      isSvgFile({ extension: 'pdf', originalName: 'a.pdf', mimeType: 'application/pdf' }),
+    ).toBe(false);
+    expect(isSvgFile({ extension: null, originalName: null, mimeType: null })).toBe(false);
+    expect(isSvgFile({ extension: 'xml', originalName: 'a.xml', mimeType: 'text/xml' })).toBe(
+      false,
+    );
   });
 });

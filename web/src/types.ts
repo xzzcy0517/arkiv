@@ -42,6 +42,16 @@ export interface FileListResponse {
   hasMore: boolean;
 }
 
+/** 文件签名地址用途：预览直连或附件下载。 */
+export type FileSignedUrlPurpose = 'preview' | 'download';
+
+/** `GET /api/files/:id/signed-url` 响应（仅 OSS 文件；响应 no-store）。 */
+export interface FileSignedUrlResponse {
+  url: string;
+  expiresAt: string;
+  storageType: StorageType;
+}
+
 export interface AdminUserItem {
   id: string;
   username: string;

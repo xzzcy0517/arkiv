@@ -1,17 +1,58 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue';
-import { getFileContentUrl } from '../api/files';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { FileItem } from '../types';
+import { usePreviewResourceUrl } from '../utils/preview-resource';
 import PreviewFallback from './PreviewFallback.vue';
 
 const props = defineProps<{ file: FileItem }>();
 
 const mediaRef = ref<HTMLMediaElement | null>(null);
 const loading = ref(true);
-const failed = ref(false);
+const mediaFailed = ref(false);
+const attempt = ref(0);
+
+const {
+  url,
+  errorMessage: urlError,
+  usingSignedUrl,
+  resolveUrl,
+} = usePreviewResourceUrl(() => props.file);
 
 const isVideo = computed(() => props.file.category === 'VIDEO');
-const contentUrl = computed(() => getFileContentUrl(props.file.id));
+const isOss = computed(() => props.file.storageType === 'OSS');
+
+const fallbackMessage = computed(() => {
+  if (urlError.value) {
+    return urlError.value;
+  }
+  if (!mediaFailed.value) {
+    return '';
+  }
+  if (usingSignedUrl.value) {
+    return '媒体加载失败，可能是签名地址已过期或文件不可用，无法预览，请下载查看';
+  }
+  if (isOss.value) {
+    return '文件加载失败，无法预览，请下载查看';
+  }
+  return '当前格式无法在线预览，请下载查看';
+});
+
+function releaseMedia(): void {
+  const element = mediaRef.value;
+  if (element) {
+    element.pause();
+    element.removeAttribute('src');
+    element.load();
+  }
+}
+
+function startLoad(): void {
+  releaseMedia();
+  attempt.value += 1;
+  loading.value = true;
+  mediaFailed.value = false;
+  void resolveUrl();
+}
 
 function handleLoaded(): void {
   loading.value = false;
@@ -19,49 +60,68 @@ function handleLoaded(): void {
 
 function handleError(): void {
   loading.value = false;
-  failed.value = true;
+  mediaFailed.value = true;
 }
 
-onBeforeUnmount(() => {
-  const element = mediaRef.value;
-  if (element) {
-    element.pause();
-    element.removeAttribute('src');
-    element.load();
+function handleRetry(): void {
+  if (!isOss.value) {
+    return;
   }
+  startLoad();
+}
+
+watch(
+  () => [props.file.id, props.file.storageType] as const,
+  () => {
+    startLoad();
+  },
+);
+
+onMounted(() => {
+  startLoad();
+});
+
+onBeforeUnmount(() => {
+  releaseMedia();
 });
 </script>
 
 <template>
   <div class="media-preview">
     <PreviewFallback
-      v-if="failed"
+      v-if="fallbackMessage"
       :file-id="props.file.id"
-      message="当前格式无法在线预览，请下载查看"
+      :message="fallbackMessage"
+      :show-retry="isOss"
+      @retry="handleRetry"
     />
     <div v-else class="media-stage" :class="{ 'is-audio': !isVideo }">
-      <video
-        v-if="isVideo"
-        ref="mediaRef"
-        class="video-player"
-        :src="contentUrl"
-        controls
-        preload="metadata"
-        @loadedmetadata="handleLoaded"
-        @canplay="handleLoaded"
-        @error="handleError"
-      />
-      <audio
-        v-else
-        ref="mediaRef"
-        class="audio-player"
-        :src="contentUrl"
-        controls
-        preload="metadata"
-        @loadedmetadata="handleLoaded"
-        @canplay="handleLoaded"
-        @error="handleError"
-      />
+      <template v-if="url">
+        <video
+          v-if="isVideo"
+          :key="attempt"
+          ref="mediaRef"
+          class="video-player"
+          :src="url"
+          controls
+          preload="metadata"
+          @loadedmetadata="handleLoaded"
+          @canplay="handleLoaded"
+          @error="handleError"
+        />
+        <audio
+          v-else
+          :key="attempt"
+          ref="mediaRef"
+          class="audio-player"
+          :src="url"
+          controls
+          preload="metadata"
+          @loadedmetadata="handleLoaded"
+          @canplay="handleLoaded"
+          @error="handleError"
+        />
+      </template>
       <div v-if="loading" class="media-loading">正在加载媒体信息...</div>
     </div>
   </div>
