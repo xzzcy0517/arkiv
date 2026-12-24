@@ -4,12 +4,13 @@
 | --- | --- |
 | 文档版本 | v1.1 |
 | 编写日期 | 2026-12-17 |
-| 最近更新 | 2026-12-24（同步本地 / OSS 双存储生产配置、RAM 角色权限、证书与上线前核对清单；对应需求 v0.6 与 TODO 9.8；并链接 TODO 10.1 上线前逐项核对清单 `docs/GO-LIVE-CHECKLIST.md`） |
+| 最近更新 | 2026-12-24（同步本地 / OSS 双存储生产配置、RAM 角色权限、证书、上线前核对清单与上线后验证/回滚/持续提醒；对应需求 v0.6 与 TODO 9.8/10.1/10.2；链接 `docs/GO-LIVE-CHECKLIST.md`） |
 | 目标访问地址 | <https://arkiv.iwujiang.cc> |
 | 目标服务器 | 阿里云 ECS（Ubuntu 22.04.5 LTS，2 vCPU / 1.7 GiB RAM / 40 GB 系统盘，公网 IP `120.76.43.51`） |
 | 当前状态 | 部署方案基线（v1.0 环境盘点与步骤）+ v1.1 OSS 双存储生产配置与运维前置。**服务器 `/opt/arkiv` 当前部署与线上状态以现场核查为准**；本次文档更新未核查或修改服务器、DNS、Nginx、systemd、生产数据库或阿里云控制台。OSS 控制台侧准备见 `docs/OSS-PREPARATION.md`；上线前仍需在控制台确认生命周期规则已保存、RAM 角色已补最小 `oss:GetObject`、曾暴露 AccessKey 已轮换且含明文密钥 CSV 已清理、证书到期提醒已设置。 |
 | 适用范围 | 单机生产部署、HTTPS、域名解析、日常运维、备份恢复、升级回滚、本地 / OSS 双存储上线配置与排障 |
-| 上线前核对清单 | [docs/GO-LIVE-CHECKLIST.md](./GO-LIVE-CHECKLIST.md)（TODO 10.1：生产 `.env`、OSS 控制台运维前置、服务器迁移/备份/权限、健康检查/设置页、真实 OSS 已知限制与 Go/No-Go 逐项核对表；含勾选项与证据/责任人/日期填写位） |
+| 上线前核对清单 | [docs/GO-LIVE-CHECKLIST.md](./GO-LIVE-CHECKLIST.md) 第 0–7 章（TODO 10.1：生产 `.env`、OSS 控制台运维前置、服务器迁移/备份/权限、健康检查/设置页、真实 OSS 已知限制与 Go/No-Go 逐项核对表；含勾选项与证据/责任人/日期填写位） |
+| 上线后验证与回滚 | [docs/GO-LIVE-CHECKLIST.md](./GO-LIVE-CHECKLIST.md) 第 8–11 章（TODO 10.2：上线后验证步骤、回滚方式、证书续期/生命周期/凭据持续提醒与授权边界） |
 
 > 重要约定：本项目明确要求**本机安装的 MySQL 8.0，不使用 Docker / Docker Compose / SQLite**；应用为 NestJS 单体（同源托管 Vue 3 前端构建产物），运行在 Node.js 上，由 systemd 托管，Nginx 负责 TLS 终止与反向代理，Certbot 负责 Let's Encrypt 证书签发与续期。
 
@@ -731,7 +732,7 @@ openssl s_client -connect arkiv.iwujiang.cc:443 -servername arkiv.iwujiang.cc </
 
 - **OSS 文件体流量不经过 ECS / Nginx**：OSS 模式下浏览器分片 `PUT UploadPart` 直达 `https://oss.iwujiang.cc`；预览使用服务端签发的短期签名 URL 直连 OSS；下载由 `/api/files/:id/download` 返回 `302` 到 OSS 签名 URL；这些大流量请求均不经过 `arkiv.iwujiang.cc` / Nginx / Node。
 - **唯一小流量例外**：SVG 在线预览由服务端 `GET /api/files/:id/content` 从 OSS 流式代理返回，并附加与本地一致的 `CSP sandbox`、`X-Content-Type-Options: nosniff` 等安全头、支持 Range；该路径继续走现有 Nginx 反向代理配置（`proxy_buffering off`、300s 超时已适用），不需要额外规则。
-- 因此**不要为 OSS 文件流量增加 Nginx 代理、缓冲、大 body 或额外 `location` 配置**；现有 `arkiv-proxy.conf` 用于 `/api`（含本地上传/下载、SVG 代理、设置与签名接口）保持现状即可。`client_max_body_size` 只需覆盖本地分片上传大小（默认 16m 已足够），OSS 直传不受其限制。
+- 因此**不要为 OSS 文件流量增加 Nginx 代理、缓冲、大 body 或额外 `location` 配置**；现有 `arkiv-proxy.conf` 由 `location /` 引入反代整个应用（`/api` 与前端 SPA，含本地上传/下载、SVG 代理、设置与签名接口）保持现状即可。`client_max_body_size` 只需覆盖本地分片上传大小（默认 16m 已足够），OSS 直传不受其限制。
 - 浏览器与 OSS 之间的 HTTPS 证书、CORS 由 OSS 控制台侧管理（`oss.iwujiang.cc` 的证书托管与 Bucket CORS），与 Nginx 的 `arkiv.iwujiang.cc` Certbot 证书相互独立；两者都要在到期前续期/检查（见 8.2 与 13.1）。
 - **CDN 保持不配置**；不开启公共读前缀、不修改 Bucket 为公共读。签名 URL 有效期由 `OSS_SIGNED_URL_TTL_SECONDS` 与 STS 临时凭证有效期共同限制。
 
@@ -1182,7 +1183,7 @@ ufw status verbose
 
 ## 12. 部署执行顺序速查（Checklist）
 
-> 以下为初始部署与 OSS 上线的核对清单；截至 2026-12-24，本文档更新（TODO 9.8）**未执行**任何服务器或 OSS 控制台操作，实际完成状态请以现场核查结果勾选。OSS 细节见第 13 章。上线前逐项核对、证据与责任人/日期记录见 [docs/GO-LIVE-CHECKLIST.md](./GO-LIVE-CHECKLIST.md)。
+> 以下为初始部署与 OSS 上线的核对清单；截至 2026-12-24，本文档更新（TODO 9.8）**未执行**任何服务器或 OSS 控制台操作，实际完成状态请以现场核查结果勾选。OSS 细节见第 13 章。上线前逐项核对、证据与责任人/日期记录见 [docs/GO-LIVE-CHECKLIST.md](./GO-LIVE-CHECKLIST.md) 第 0–7 章；上线后验证、回滚与证书/生命周期/凭据持续提醒见同文档第 8–11 章（TODO 10.2）。
 
 - [ ] 云控制台：确认固定公网 IP `120.76.43.51`；安全组仅放行 22/80/443；添加 DNS A 记录 `arkiv.iwujiang.cc → 120.76.43.51`
 - [ ] 服务器：设置 UTC 时区；创建 2 GB Swap；`apt-get install mysql-server nginx certbot python3-certbot-nginx ufw rsync`
@@ -1205,7 +1206,7 @@ ufw status verbose
 
 ## 13. 本地 / OSS 双存储上线配置与运维清单（阶段 10，仅文档核对）
 
-> 本章是上线前控制台/配置核对与上线后验证、回滚、证书提醒的部署侧清单；截至 2026-12-24 的文档更新**未执行**任何服务器、DNS、Nginx、systemd、生产数据库或阿里云控制台操作，实际执行须由用户授权。上线前逐项核对清单（含勾选项、核对方法、证据/责任人/日期填写位、9.9 阻塞项与 Go/No-Go）见 [docs/GO-LIVE-CHECKLIST.md](./GO-LIVE-CHECKLIST.md)；OSS 控制台逐步操作以 `docs/OSS-PREPARATION.md` 为准，本章与其保持一致。
+> 本章是上线前控制台/配置核对与上线后验证、回滚、证书提醒的部署侧清单；截至 2026-12-24 的文档更新**未执行**任何服务器、DNS、Nginx、systemd、生产数据库或阿里云控制台操作，实际执行须由用户授权。上线前逐项核对清单（含勾选项、核对方法、证据/责任人/日期填写位、9.9 阻塞项与 Go/No-Go）见 [docs/GO-LIVE-CHECKLIST.md](./GO-LIVE-CHECKLIST.md) 第 0–7 章；上线后验证步骤、回滚方式与证书/生命周期/凭据持续提醒的逐项核对/签署表见同文档第 8–11 章（TODO 10.2）；OSS 控制台逐步操作以 `docs/OSS-PREPARATION.md` 为准，本章与其保持一致。
 
 ### 13.1 上线前控制台与凭据前置（用户在阿里云控制台确认/操作）
 
@@ -1234,7 +1235,7 @@ ufw status verbose
 
 ### 13.3 流量路径、Nginx、健康检查与设置页
 
-- **Nginx / CDN**：OSS 文件体流量（直传分片、预览签名 URL、下载 302）直达 `https://oss.iwujiang.cc`，**不经过 ECS / Nginx**；现有 `arkiv-proxy.conf` 无需为 OSS 增加代理、缓冲或大 body 配置，只继续服务 `/api` 与本地分片/下载以及 SVG 服务端代理（小流量例外，支持 Range 且带安全头）。CDN 保持不配置（见 5.7）。
+- **Nginx / CDN**：OSS 文件体流量（直传分片、预览签名 URL、下载 302）直达 `https://oss.iwujiang.cc`，**不经过 ECS / Nginx**；现有 `arkiv-proxy.conf` 无需为 OSS 增加代理、缓冲或大 body 配置，由 `location /` 引入反代整个应用（`/api` 与前端 SPA，含本地分片/下载、设置与签名接口）以及 SVG 服务端代理（小流量例外，支持 Range 且带安全头）。CDN 保持不配置（见 5.7）。
 - **健康检查 `GET /api/health`**（公开）：
   - 返回体：`status`（`ok`/`error`）、`checks.database`、`checks.storage`、顶层 `storage: { mode: 'LOCAL'|'OSS', ready: boolean }`、`timestamp`（ISO 8601 UTC）。
   - `checks.database` 检查 DB；`checks.storage` 检查本地 `DATA_DIR` 可写（OSS 模式下也需要）；`storage.mode` 读取 MySQL 当前模式，`storage.ready` 仅表示当前模式配置是否就绪（LOCAL 恒 true；OSS 要求必填齐全且格式合法）。**健康检查不调用远端 OSS/STS**，不返回密钥/内部错误详情。
@@ -1250,10 +1251,10 @@ ufw status verbose
 
 - **切换语义**：`storage.mode` 仅影响之后新建的上传会话；已有文件、已有 ACTIVE/MERGING 会话的 `storageType` 固定不变；不自动迁移、不重新上传。进行中的本地/OSS 上传继续原会话类型；如需改用另一存储类型，先取消原未完成会话再重新上传。续传优先匹配用户+指纹的未过期 ACTIVE 会话（不限定存储类型），按原类型续传。
 - **OSS 故障不静默降级**：当前模式为 OSS 且配置不完整/非法时，新 OSS 上传初始化返回 503 `STORAGE_NOT_CONFIGURED`，绝不自动改存本地；应用仍可启动；超管可随时切回 LOCAL（立即对新会话生效，本地文件上传恢复），已有 OSS 文件仍依赖 OSS 与角色权限。修复 `.env` 后需重启。
-- **回滚方式**：
-  - 业务级回退：设置页切回「本地磁盘」，无需重启；已有 OSS 文件不会迁移，仍可列表并按其存储类型访问（依赖 OSS 可用）。
-  - 应用版本回滚/数据库恢复：按 9.2、7.4；Prisma 迁移前向，必须使用升级前备份；使用 OSS 时不要删除 `arkiv/` 下对象与 `storage_deletion_tasks` 待办（新版本清理任务会继续处理）；旧版本不支持 OSS 时无法访问/清理 OSS 文件，需评估或保持新版本。
-  - `.env` 回滚：用 root 备份恢复并保持 `root:arkiv 640`，重启后检查健康与测试连接。
+- **回滚方式**（逐项操作、注意事项与回滚后验证清单见 [docs/GO-LIVE-CHECKLIST.md](./GO-LIVE-CHECKLIST.md) 第 9 章）：
+  - 业务级回退：设置页切回「本地磁盘」，无需重启；切 LOCAL 始终允许且不依赖 OSS 校验/连通性；已有 OSS 文件不会迁移，仍可列表并按其存储类型访问（依赖 OSS 与角色权限可用；不要删除 OSS `.env` 配置或收回角色 `oss:GetObject`）；进行中的 OSS 上传会话仍按原类型续传/取消。
+  - 应用版本回滚/数据库恢复：按 9.2、7.4；Prisma 迁移前向，必须使用升级前备份；切换代码后需重新 `npm ci`、`npm run db:generate`、`npm run build` 并重启；使用 OSS 时不要删除 `arkiv/` 下对象与 `storage_deletion_tasks` 待办（新版本清理任务会继续处理）；旧版本不支持 OSS 时无法访问/清理 OSS 文件，回滚前先切 LOCAL、备份并评估，回滚后保留对象/待办等待重新升级。
+  - `.env` 回滚：用 root 备份（600）恢复并保持 `root:arkiv 640`，重启后检查健康与测试连接；不要打印 `.env` 内容。
 - **故障时保留现场**：不要手工删 Bucket 对象、数据库 `files`/`upload_sessions`/`storage_deletion_tasks` 记录或 `data/` 文件；先看 `journalctl -u arkiv`、`/api/health`、设置页缺失变量、OSS 错误码/RequestId；待 OSS 恢复后清理任务会重试待删除/待 abort 项。
 
 ### 13.5 真实 OSS 已知行为与限制（运维必读）
@@ -1267,16 +1268,20 @@ ufw status verbose
 
 ### 13.6 上线后验证步骤
 
-- [ ] `/api/health` 返回 200，`status=ok`，`checks.database/storage=ok`，`storage.mode` 与设置页当前模式一致且 `ready=true`；人为检查 OSS 缺失配置场景应 503 且 `ready=false`、应用仍启动、可切回 LOCAL。
+> 逐项验证方法、预期结果、证据/责任人/日期填写位与收尾判定见 [docs/GO-LIVE-CHECKLIST.md](./GO-LIVE-CHECKLIST.md) 第 8 章（TODO 10.2）；以下为摘要。所有生产验证操作须用户授权；生产不人为破坏 `.env` 或制造 OSS 故障，异常分支以自动化/9.9 证据或经授权的测试环境/维护窗口演练为准。
+
+- [ ] `/api/health` 返回 200，`status=ok`，`checks.database/storage=ok`，`storage.mode` 与设置页当前模式一致且 `ready=true`；OSS 缺失配置场景 503 且 `ready=false`、应用仍启动、可切回 LOCAL（以自动化/9.9 证据或授权演练核对，不在生产擅自破坏配置）。
 - [ ] 超管登录 `/settings/storage`：快照无密钥（AccessKey 仅已配置/未配置）；「测试 OSS 连接」成功；切换 OSS 二次确认并生效、重启保持；子管理员无入口且接口 403。
 - [ ] 切换 OSS 后真实上传（小文件、多分片、0 字节）：Network 中分片 `PUT` 直达 `https://oss.iwujiang.cc`，带 STS 临时凭证、`x-oss-security-token`、`Content-MD5`；同批 `/api` 请求体不包含分片字节；任务显示耗时与平均速度。
 - [ ] 断点续传：暂停/继续、刷新重选、断网恢复、服务重启仅补缺失分片；本地文件改动不误续传；外部 Abort/过期后明确提示或自动重建新会话；缺片/坏片自动补传成功；同名自动重命名与重复 complete 幂等。
 - [ ] 预览：图片、PDF 翻页/缩放/Range、视频拖动进度、音频播放正常；Office/压缩包信息卡+下载入口；SVG 走 `/content` 代理且带 `CSP sandbox`/`nosniff`、Range 正常；签名 URL 过期后重试可恢复；对象缺失有友好提示。
 - [ ] 下载：内容与大小一致、中文文件名正确、大文件 Range/续传可用；`/download` 为 302 到签名地址且不经过 ECS 文件流；未登录 401。
-- [ ] 删除与清理：删除后列表/搜索立即消失、详情/预览/下载/签名地址立即 404；OSS 控制台对象被删除；模拟 OSS 故障时删除仍 204 且待办由清理任务重试删除；取消/过期 `AbortMultipartUpload` 生效；孤儿分片清理与清理日志统计正常；无 `dev/` 残留（真实联调仅在 `dev/` 前缀）。
+- [ ] 删除与清理：删除后列表/搜索立即消失、详情/预览/下载/签名地址立即 404；OSS 控制台对象被删除；删除待办重试、取消/过期 `AbortMultipartUpload`、孤儿分片清理与清理日志统计以自动化/9.5 故障演练证据或经授权演练核对；验证后无测试残留（生产验证仅使用 `arkiv/` 前缀，本地/联调使用 `dev/`，不混用）。
 - [ ] 切回 LOCAL 验证本地上传/续传/预览/下载/删除回归正常；日志抽查无 AccessKey/Secret/SecurityToken/签名 URL；`oss.iwujiang.cc` 证书仍在有效期内。
 
 ### 13.7 证书、生命周期与凭据持续提醒
+
+> 续期后续操作、生命周期规则复核表、AccessKey/角色/预算提醒与季度/月度提醒汇总见 [docs/GO-LIVE-CHECKLIST.md](./GO-LIVE-CHECKLIST.md) 第 10 章（TODO 10.2）。
 
 - **`oss.iwujiang.cc` 免费证书**：当前到期 **2027-03-22 23:59**（`cert-aia78`，DigiCert，90 天个人测试证书，不支持续费）。到期前按 `docs/OSS-PREPARATION.md` 5.5 重新申请新证书并在 OSS 控制台完成证书托管；建议设置 **2027-02-20 开始申请新证书**、**2027-03-15 前完成新证书托管** 两次提醒；续期后更新本提醒与相关记录，并用 `openssl s_client` 核对 notAfter。证书过期会导致直传、预览、下载全部失败。
 - **`arkiv.iwujiang.cc` 证书**：Let's Encrypt + Certbot 自动续期（`certbot.timer`），保留 `certbot renew --dry-run` 月度检查。
@@ -1312,6 +1317,7 @@ ufw status verbose
 | OSS Bucket / 地域 | `arkiv-files-prod-7k2m` / `oss-cn-shenzhen`（私有、阻止公共访问、版本控制关闭） |
 | OSS 自定义域名 / 证书 | `https://oss.iwujiang.cc`；当前证书 `cert-aia78` 到期 **2027-03-22 23:59**，续期见 `docs/OSS-PREPARATION.md` 5.5 |
 | OSS 控制台操作依据 | `docs/OSS-PREPARATION.md`（CORS 6.3、生命周期第 7 章、RAM/STS 第 8 章、AccessKey 轮换 8.5） |
+| 上线后验证与回滚清单 | `docs/GO-LIVE-CHECKLIST.md` 第 8–11 章（TODO 10.2：上线后验证、回滚、证书/生命周期/凭据持续提醒与授权边界） |
 | 访问地址 | `https://arkiv.iwujiang.cc` |
 | Git 远端 | `git@github.com:xzzcy0517/arkiv.git`（分支 `main`） |
 
