@@ -23,6 +23,17 @@ export function isStorageMode(value: unknown): value is StorageMode {
   return value === StorageType.LOCAL || value === StorageType.OSS;
 }
 
+/** 判断错误是否为指定错误码的 Prisma 已知请求错误。 */
+function isPrismaKnownRequestError(
+  error: unknown,
+  code: string,
+): error is Prisma.PrismaClientKnownRequestError {
+  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === code;
+}
+
+/** MySQL ER_NO_REFERENCED_ROW_2：写入时外键引用的父行不存在。 */
+const MYSQL_FOREIGN_KEY_CONSTRAINT_ERRNO = '1452';
+
 export interface StorageModeSetting {
   /** 当前生效的存储模式；未配置或值非法时为 LOCAL。 */
   mode: StorageMode;
@@ -101,9 +112,56 @@ export class SystemSettingsService {
     };
   }
 
+  /** 将 updated_by 外键冲突转换为统一的登录失效异常。 */
+  private updaterMissingError(): AppException {
+    return new AppException(
+      ErrorCode.UNAUTHENTICATED,
+      '更新用户不存在或登录已失效，无法保存存储模式',
+      401,
+    );
+  }
+
+  /**
+   * 原子写入 storage.mode 行并返回本次写入后的字段。
+   * 使用参数化 INSERT ... ON DUPLICATE KEY UPDATE 在单条语句内完成新增/更新，
+   * 避免 Prisma MySQL upsert 在并发首次插入时出现 P2002 竞争；
+   * 写入与读取放在同一事务内，保证返回值对应本次写入且 value / updated_by / updated_at 同源。
+   */
+  private async writeStorageModeSetting(
+    mode: StorageMode,
+    updatedBy: bigint,
+    updatedAt: Date,
+  ): Promise<{ value: string; updatedBy: bigint | null; updatedAt: Date }> {
+    try {
+      const [, row] = await this.prisma.$transaction([
+        this.prisma.$executeRaw`
+          INSERT INTO system_settings (\`key\`, value, updated_by, updated_at)
+          VALUES (${STORAGE_MODE_SETTING_KEY}, ${mode}, ${updatedBy}, ${updatedAt})
+          ON DUPLICATE KEY UPDATE
+            value = ${mode},
+            updated_by = ${updatedBy},
+            updated_at = ${updatedAt}
+        `,
+        this.prisma.systemSetting.findUniqueOrThrow({
+          where: { key: STORAGE_MODE_SETTING_KEY },
+          select: { value: true, updatedBy: true, updatedAt: true },
+        }),
+      ]);
+      return row;
+    } catch (error) {
+      if (
+        isPrismaKnownRequestError(error, 'P2010') &&
+        String(error.meta?.code) === MYSQL_FOREIGN_KEY_CONSTRAINT_ERRNO
+      ) {
+        throw this.updaterMissingError();
+      }
+      throw error;
+    }
+  }
+
   /**
    * 更新当前存储模式。
-   * 仅允许 LOCAL | OSS；单条原子 upsert 写入 value / updated_by / updated_at，
+   * 仅允许 LOCAL | OSS；单条原子写入 value / updated_by / updated_at，
    * 并发更新不会产生多行或字段错配。不写入任何 OSS 密钥或凭证，
    * 也不修改已有 files 与 upload_sessions 的 storage_type（切换只影响之后新建的会话）。
    */
@@ -120,38 +178,11 @@ export class SystemSettingsService {
     }
 
     const now = new Date();
-    let row: { value: string; updatedBy: bigint | null; updatedAt: Date };
-    try {
-      // 简单 upsert 在 MySQL 上由 Prisma 编译为单条 INSERT ... ON DUPLICATE KEY UPDATE，
-      // 整行原子更新，updated_at 与 value/updated_by 保持一致。
-      row = await this.prisma.systemSetting.upsert({
-        where: { key: STORAGE_MODE_SETTING_KEY },
-        create: {
-          key: STORAGE_MODE_SETTING_KEY,
-          value: mode,
-          updatedBy,
-          updatedAt: now,
-        },
-        update: {
-          value: mode,
-          updatedBy,
-          updatedAt: now,
-        },
-        select: { value: true, updatedBy: true, updatedAt: true },
-      });
-    } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2003') {
-        throw new AppException(
-          ErrorCode.UNAUTHENTICATED,
-          '更新用户不存在或登录已失效，无法保存存储模式',
-          401,
-        );
-      }
-      throw error;
-    }
+    const row = await this.writeStorageModeSetting(mode, updatedBy, now);
 
     const setting: StorageModeSetting = {
-      mode,
+      // 行内容来自同一事务内的本次写入；仍校验 value 合法性，保证返回值字段自洽。
+      mode: isStorageMode(row.value) ? row.value : mode,
       configured: true,
       updatedBy: row.updatedBy,
       updatedAt: row.updatedAt,

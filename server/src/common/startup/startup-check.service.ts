@@ -168,31 +168,29 @@ export class StartupCheckService {
   }
 
   /**
-   * 启动时恢复卡住的合并会话（4.7）：调用共享恢复入口（LOCAL 回退 ACTIVE，OSS 按 4.7 四分支恢复）。
-   * 恢复失败仅记录脱敏错误日志，不阻塞启动；单元测试未注入 UploadsService 时安全跳过。
+   * 触发卡住的合并会话恢复（4.7）：交由 UploadsService 后台异步调度（LOCAL 回退 ACTIVE，
+   * OSS 按 4.7 四分支恢复），不等待慢/失败的 OSS 请求，确保启动自检不阻塞应用监听。
+   * 调度失败仅记录脱敏错误日志；单元测试未注入 UploadsService 时安全跳过。
    */
-  private async recoverStaleMergingSessions(): Promise<void> {
+  private triggerStaleMergingRecovery(): void {
     if (!this.uploadsService) {
       return;
     }
     try {
-      const recovered = await this.uploadsService.recoverStaleMergingSessions();
-      if (recovered > 0) {
-        this.logger.warn({ recovered, outcome: 'recovered' }, '启动自检恢复了卡在合并中的上传会话');
-      }
+      this.uploadsService.scheduleStaleMergingRecovery('startup_check');
     } catch (error) {
       this.logger.error(
         { outcome: 'failure', err: sanitizeLogErrorReason(error) },
-        '启动自检恢复合并会话失败',
+        '启动自检调度合并会话恢复失败',
       );
     }
   }
 
-  /** 启动自检：DB 连通性与必要表、数据目录可写、当前存储模式配置状态（OSS 未就绪不阻塞）、卡住合并会话恢复。失败抛出 StartupCheckError。 */
+  /** 启动自检：DB 连通性与必要表、数据目录可写、当前存储模式配置状态（OSS 未就绪不阻塞）；卡住合并会话恢复仅后台触发、不等待。失败抛出 StartupCheckError。 */
   async assertReady(): Promise<void> {
     await this.checkDatabase();
     await this.checkStorage();
     await this.checkStorageConfig();
-    await this.recoverStaleMergingSessions();
+    this.triggerStaleMergingRecovery();
   }
 }

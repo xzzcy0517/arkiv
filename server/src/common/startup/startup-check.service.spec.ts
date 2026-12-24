@@ -7,6 +7,7 @@ import {
   StorageConfigStatus,
 } from '../../settings/oss-config-status.service';
 import { StorageError, StorageService } from '../../storage/storage.types';
+import type { UploadsService } from '../../uploads/uploads.service';
 import {
   describeOssConfigProblems,
   REQUIRED_TABLES,
@@ -44,6 +45,10 @@ interface CreateServiceOptions {
   query?: jest.Mock;
   storageInit?: jest.Mock;
   status?: StorageConfigStatus | Error;
+  uploadsService?: {
+    scheduleStaleMergingRecovery?: jest.Mock;
+    recoverStaleMergingSessions?: jest.Mock;
+  };
 }
 
 function createService(options: CreateServiceOptions = {}): {
@@ -52,6 +57,8 @@ function createService(options: CreateServiceOptions = {}): {
   storageInit: jest.Mock;
   getStatus: jest.Mock;
   logger: { info: jest.Mock; warn: jest.Mock; error: jest.Mock; setContext: jest.Mock };
+  scheduleStaleMergingRecovery: jest.Mock;
+  recoverStaleMergingSessions: jest.Mock;
 } {
   const query =
     options.query ??
@@ -81,13 +88,33 @@ function createService(options: CreateServiceOptions = {}): {
     warn: jest.fn(),
     error: jest.fn(),
   };
+  const scheduleStaleMergingRecovery =
+    options.uploadsService?.scheduleStaleMergingRecovery ?? jest.fn();
+  const recoverStaleMergingSessions =
+    options.uploadsService?.recoverStaleMergingSessions ?? jest.fn();
+  const uploadsService = options.uploadsService
+    ? {
+        ...options.uploadsService,
+        scheduleStaleMergingRecovery,
+        recoverStaleMergingSessions,
+      }
+    : undefined;
   const service = new StartupCheckService(
     prisma,
     storage,
     ossConfigStatus,
     logger as unknown as PinoLogger,
+    uploadsService as unknown as UploadsService | undefined,
   );
-  return { service, query, storageInit, getStatus, logger };
+  return {
+    service,
+    query,
+    storageInit,
+    getStatus,
+    logger,
+    scheduleStaleMergingRecovery,
+    recoverStaleMergingSessions,
+  };
 }
 
 function logCallsText(logger: { info: jest.Mock; warn: jest.Mock; error: jest.Mock }): string {
@@ -318,6 +345,32 @@ describe('StartupCheckService', () => {
       expect.objectContaining({ storageMode: 'OSS', outcome: 'storage_config_ready' }),
       expect.stringContaining('OSS 配置完整且合法'),
     );
+  });
+
+  it('启动自检仅后台调度合并会话恢复，不等待也不直接调用恢复执行', async () => {
+    const { service, scheduleStaleMergingRecovery, recoverStaleMergingSessions } = createService({
+      uploadsService: {},
+    });
+
+    await expect(service.assertReady()).resolves.toBeUndefined();
+
+    expect(scheduleStaleMergingRecovery).toHaveBeenCalledTimes(1);
+    expect(scheduleStaleMergingRecovery).toHaveBeenCalledWith('startup_check');
+    expect(recoverStaleMergingSessions).not.toHaveBeenCalled();
+  });
+
+  it('后台调度恢复抛错时启动自检仍通过并记录脱敏错误日志', async () => {
+    const schedule = jest.fn(() => {
+      throw new Error('schedule failed AccessKeySecret=startup-secret-marker');
+    });
+    const { service, logger } = createService({
+      uploadsService: { scheduleStaleMergingRecovery: schedule },
+    });
+
+    await expect(service.assertReady()).resolves.toBeUndefined();
+
+    expect(logger.error).toHaveBeenCalledTimes(1);
+    expect(logCallsText(logger)).not.toContain('startup-secret-marker');
   });
 
   it('读取存储模式失败时抛出脱敏的 StartupCheckError', async () => {

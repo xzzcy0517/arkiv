@@ -26,7 +26,7 @@ import { OssFakeClient, type OssFakePartSeed } from '../test-utils/oss-fake.clie
 import { StsFakeClient } from '../test-utils/sts-fake.client';
 import { resetTestStorage } from '../test-utils/storage';
 import { CleanupService } from '../tasks/cleanup.service';
-import { UploadsService } from './uploads.service';
+import { STALE_MERGING_RECOVERY_BATCH_LIMIT, UploadsService } from './uploads.service';
 
 const BUCKET = 'arkiv-merging-recovery-test-bucket';
 const ROLE_ARN = 'acs:ram::1234567890123456:role/arkiv-oss-upload-role';
@@ -114,11 +114,14 @@ function createAppConfig(): AppConfigService {
   return new AppConfigService(configService);
 }
 
-async function createRecoveryApp(options: {
-  ossFake: OssFakeClient;
-  stsFake: StsFakeClient;
-  appConfig: AppConfigService;
-}): Promise<NestExpressApplication> {
+async function createRecoveryApp(
+  options: {
+    ossFake: OssFakeClient;
+    stsFake: StsFakeClient;
+    appConfig: AppConfigService;
+  },
+  mode: 'init' | 'listen' = 'init',
+): Promise<NestExpressApplication> {
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
     .overrideProvider(OSS_CLIENT)
     .useValue(options.ossFake)
@@ -129,7 +132,11 @@ async function createRecoveryApp(options: {
     .compile();
   const app = moduleRef.createNestApplication<NestExpressApplication>();
   configureApplication(app);
-  await app.init();
+  if (mode === 'listen') {
+    await app.listen(0, '127.0.0.1');
+  } else {
+    await app.init();
+  }
   return app;
 }
 
@@ -179,6 +186,7 @@ describe('卡住 MERGING OSS 会话恢复（TODO 4.7）', () => {
   });
 
   beforeEach(async () => {
+    await uploadsService.waitForStaleMergingRecoveryIdle();
     await resetTestDatabase(prisma);
     await resetTestStorage(storage);
     ossFake.reset();
@@ -478,6 +486,78 @@ describe('卡住 MERGING OSS 会话恢复（TODO 4.7）', () => {
     expect(text).not.toContain('secret-marker');
   }
 
+  async function waitFor(
+    predicate: () => boolean | Promise<boolean>,
+    message: string,
+    timeoutMs = 5000,
+  ): Promise<void> {
+    const startedAt = Date.now();
+    for (;;) {
+      if (await predicate()) {
+        return;
+      }
+      if (Date.now() - startedAt > timeoutMs) {
+        throw new Error(`等待超时：${message}`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  }
+
+  async function waitForPromise<T>(
+    promise: Promise<T>,
+    message: string,
+    timeoutMs = 3000,
+  ): Promise<T> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`等待超时：${message}`)), timeoutMs);
+          timer.unref();
+        }),
+      ]);
+    } finally {
+      if (timer) {
+        clearTimeout(timer);
+      }
+    }
+  }
+
+  async function makeSessionStale(sessionId: string): Promise<void> {
+    await prisma.$executeRaw`UPDATE upload_sessions SET updated_at = ${new Date(
+      Date.now() - STALE_MS - 60_000,
+    )} WHERE id = ${sessionId}`;
+  }
+
+  function createHeadGate(): {
+    gate: Promise<void>;
+    release: () => void;
+    started: Promise<void>;
+    signalStarted: () => void;
+    isReleased: () => boolean;
+  } {
+    let releaseHead!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseHead = resolve;
+    });
+    let signalHeadStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      signalHeadStarted = resolve;
+    });
+    let released = false;
+    return {
+      gate,
+      release: () => {
+        released = true;
+        releaseHead();
+      },
+      started,
+      signalStarted: signalHeadStarted,
+      isReleased: () => released,
+    };
+  }
+
   it('分支1：对象存在且大小/CRC64 正确、无文件记录时复用 4.5/4.6 落库，不重复合并且重复恢复幂等', async () => {
     const userId = await createUser('recover_branch1_ok');
     const session = await seedSession(userId, {
@@ -672,7 +752,13 @@ describe('卡住 MERGING OSS 会话恢复（TODO 4.7）', () => {
       expect(logs).not.toContain(marker);
     }
 
-    // 后续重试（无需等待额外阈值）：同一对象键直接落库，不重复合并、不产生重复文件。
+    // 失败后按当前时间退避：立即重试不会高频重复请求 OSS。
+    const callsAfterFailure = ossFake.calls.length;
+    expect(await uploadsService.recoverStaleMergingSessions()).toBe(0);
+    expect(ossFake.calls.length).toBe(callsAfterFailure);
+
+    // 超过陈旧窗口后重试：同一对象键直接落库，不重复合并、不产生重复文件。
+    await makeSessionStale(session.sessionId);
     const second = await uploadsService.recoverStaleMergingSessions();
     expect(second).toBe(1);
     expect(ossFake.calls.filter((call) => call.operation === 'headObject')).toHaveLength(2);
@@ -1081,6 +1167,150 @@ describe('卡住 MERGING OSS 会话恢复（TODO 4.7）', () => {
     expect(ossFake.calls).toHaveLength(0);
   });
 
+  it('单次恢复按批量上限处理：LOCAL 与 OSS 各自最多 50 个，超出部分留待下次恢复', async () => {
+    const userId = await createUser('recover_batch_limit');
+    const total = STALE_MERGING_RECOVERY_BATCH_LIMIT + 1;
+    const base = Date.now() - STALE_MS;
+    for (let index = 0; index < total; index += 1) {
+      await seedSession(userId, {
+        storageType: 'LOCAL',
+        fileName: `本地批量恢复-${index}.bin`,
+        status: 'MERGING',
+        totalSize: 0,
+        chunkSize: 4,
+        updatedAt: new Date(base - index * 1000),
+      });
+      await seedSession(userId, {
+        storageType: 'OSS',
+        fileName: `OSS批量恢复-${index}.pdf`,
+        status: 'MERGING',
+        totalSize: 0,
+        chunkSize: 4,
+        fileCrc64: '0',
+        objectKey: null,
+        uploadId: null,
+        chunkCount: 0,
+        updatedAt: new Date(base - index * 1000),
+      });
+    }
+
+    const first = await uploadsService.recoverStaleMergingSessions();
+    expect(first).toBe(STALE_MERGING_RECOVERY_BATCH_LIMIT * 2);
+    expect(ossFake.calls).toHaveLength(0);
+    expect(
+      await prisma.uploadSession.count({
+        where: { storageType: 'LOCAL', status: 'ACTIVE' },
+      }),
+    ).toBe(STALE_MERGING_RECOVERY_BATCH_LIMIT);
+    expect(
+      await prisma.uploadSession.count({
+        where: { storageType: 'LOCAL', status: 'MERGING' },
+      }),
+    ).toBe(1);
+    expect(
+      await prisma.uploadSession.count({
+        where: { storageType: 'OSS', status: 'FAILED' },
+      }),
+    ).toBe(STALE_MERGING_RECOVERY_BATCH_LIMIT);
+    expect(
+      await prisma.uploadSession.count({
+        where: { storageType: 'OSS', status: 'MERGING' },
+      }),
+    ).toBe(1);
+
+    const second = await uploadsService.recoverStaleMergingSessions();
+    expect(second).toBe(2);
+    expect(await prisma.uploadSession.count({ where: { status: 'MERGING' } })).toBe(0);
+    expect(
+      await prisma.uploadSession.count({
+        where: { storageType: 'LOCAL', status: 'ACTIVE' },
+      }),
+    ).toBe(total);
+    expect(
+      await prisma.uploadSession.count({
+        where: { storageType: 'OSS', status: 'FAILED' },
+      }),
+    ).toBe(total);
+    expect(ossFake.calls).toHaveLength(0);
+  });
+
+  it('前 50 个持续失败会话不饿死后续成功会话，失败会话经陈旧窗口后才重试', async () => {
+    const userId = await createUser('recover_no_starvation');
+    const base = Date.now() - STALE_MS - 60_000;
+    const totalFailures = STALE_MERGING_RECOVERY_BATCH_LIMIT;
+    const failingSessions: SeededSession[] = [];
+    for (let index = 0; index < totalFailures; index += 1) {
+      const session = await seedSession(userId, {
+        fileName: `持续失败-${index}.pdf`,
+        updatedAt: new Date(base - (totalFailures - index) * 1000),
+      });
+      failingSessions.push(session);
+    }
+    // 成功会话较新（陈旧查询排在前 50 个失败会话之后）。
+    const successSession = await seedSession(userId, {
+      fileName: '后续成功.pdf',
+      updatedAt: new Date(base + 10_000),
+    });
+    seedObjectForSession(successSession);
+
+    const queueHeadFailures = (): void => {
+      for (const session of failingSessions) {
+        ossFake.failNext('headObject', {
+          objectKey: session.objectKey as string,
+          kind: 'timeout',
+          message: '模拟恢复 HeadObject 超时',
+          retryable: true,
+        });
+      }
+    };
+
+    queueHeadFailures();
+    const first = await uploadsService.recoverStaleMergingSessions();
+    expect(first).toBe(0);
+    expect(headCalls()).toHaveLength(totalFailures);
+    expect((await getSessionRow(successSession.sessionId)).status).toBe('MERGING');
+    const freshCutoffMs = Date.now() - STALE_MS;
+    expect((await getSessionRow(failingSessions[0].sessionId)).updatedAt.getTime()).toBeGreaterThan(
+      freshCutoffMs,
+    );
+    expect(
+      (await getSessionRow(failingSessions[totalFailures - 1].sessionId)).updatedAt.getTime(),
+    ).toBeGreaterThan(freshCutoffMs);
+
+    // 立即再次恢复：失败会话已退避不再占用前 50 名额，后续成功会话被处理。
+    const second = await uploadsService.recoverStaleMergingSessions();
+    expect(second).toBe(1);
+    expect(headCalls()).toHaveLength(totalFailures + 1);
+    expect((await getSessionRow(successSession.sessionId)).status).toBe('COMPLETED');
+    expect(await prisma.file.count()).toBe(1);
+    const headAttempts = new Map<string, number>();
+    for (const call of headCalls()) {
+      const key = call.objectKey ?? '';
+      headAttempts.set(key, (headAttempts.get(key) ?? 0) + 1);
+    }
+    for (const session of failingSessions) {
+      expect(headAttempts.get(session.objectKey as string)).toBe(1);
+    }
+
+    // 模拟陈旧窗口过去后，失败会话才再次重试（不无限高频重试）。
+    for (const session of failingSessions) {
+      await makeSessionStale(session.sessionId);
+    }
+    queueHeadFailures();
+    const third = await uploadsService.recoverStaleMergingSessions();
+    expect(third).toBe(0);
+    expect(headCalls()).toHaveLength(totalFailures * 2 + 1);
+    const retriedAttempts = new Map<string, number>();
+    for (const call of headCalls()) {
+      const key = call.objectKey ?? '';
+      retriedAttempts.set(key, (retriedAttempts.get(key) ?? 0) + 1);
+    }
+    for (const session of failingSessions) {
+      expect(retriedAttempts.get(session.objectKey as string)).toBe(2);
+    }
+    expect((await getSessionRow(successSession.sessionId)).status).toBe('COMPLETED');
+  });
+
   it('HeadObject 失败等可重试异常保留 MERGING 并记录脱敏日志，后续恢复可成功', async () => {
     const userId = await createUser('recover_head_fail');
     const session = await seedSession(userId, {
@@ -1133,7 +1363,12 @@ describe('卡住 MERGING OSS 会话恢复（TODO 4.7）', () => {
       expect(logs).not.toContain(marker);
     }
 
-    // 下次恢复（无需额外等待陈旧阈值）：同一对象键直接落库，不重复合并。
+    // 失败后进入退避，立即重试不重复请求 OSS；超过陈旧窗口后同一对象键直接落库。
+    const callsAfterFailure = ossFake.calls.length;
+    expect(await uploadsService.recoverStaleMergingSessions()).toBe(0);
+    expect(ossFake.calls.length).toBe(callsAfterFailure);
+    await makeSessionStale(session.sessionId);
+
     const second = await uploadsService.recoverStaleMergingSessions();
     expect(second).toBe(1);
     expect((await getSessionRow(session.sessionId)).status).toBe('COMPLETED');
@@ -1179,6 +1414,12 @@ describe('卡住 MERGING OSS 会话恢复（TODO 4.7）', () => {
       reason: 'list_parts_failed',
       ossCode: 'ECONNRESET',
     });
+
+    // 失败后进入退避，立即重试不重复请求 OSS；超过陈旧窗口后重试回退 ACTIVE。
+    const callsAfterFailure = ossFake.calls.length;
+    expect(await uploadsService.recoverStaleMergingSessions()).toBe(0);
+    expect(ossFake.calls.length).toBe(callsAfterFailure);
+    await makeSessionStale(session.sessionId);
 
     const second = await uploadsService.recoverStaleMergingSessions();
     expect(second).toBe(1);
@@ -1239,9 +1480,9 @@ describe('卡住 MERGING OSS 会话恢复（TODO 4.7）', () => {
     expect(deleteCalls()).toHaveLength(0);
   });
 
-  it('启动自检与启动钩子均可触发 OSS 恢复', async () => {
+  it('启动自检与启动钩子均可后台触发 OSS 恢复且不阻塞启动', async () => {
     const userId = await createUser('recover_startup');
-    // 1) 启动自检（StartupCheckService.assertReady）触发恢复：对象已存在 -> 直接落库。
+    // 1) 启动自检（StartupCheckService.assertReady）立即返回，后台恢复对象已存在会话 -> 直接落库。
     const assertReadySession = await seedSession(userId, {
       fileName: '启动自检恢复.pdf',
       totalSize: 10,
@@ -1250,21 +1491,32 @@ describe('卡住 MERGING OSS 会话恢复（TODO 4.7）', () => {
     seedMultipartForSession(assertReadySession);
     seedObjectForSession(assertReadySession);
 
+    const readyStartedAt = Date.now();
     await expect(startupCheckService.assertReady()).resolves.toBeUndefined();
-    const assertReadyRow = await getSessionRow(assertReadySession.sessionId);
-    expect(assertReadyRow.status).toBe('COMPLETED');
+    expect(Date.now() - readyStartedAt).toBeLessThan(1000);
+    await waitFor(
+      async () => (await getSessionRow(assertReadySession.sessionId)).status === 'COMPLETED',
+      '等待启动自检后台恢复完成',
+    );
     expect(await prisma.file.count()).toBe(1);
     expect(completeCalls()).toHaveLength(0);
 
-    // 2) 应用启动钩子（onApplicationBootstrap）触发恢复：另起应用实例，对象缺失且 uploadId 有效 -> ACTIVE。
+    // 2) 应用启动钩子（onApplicationBootstrap）立即返回，后台恢复对象缺失且 uploadId 有效 -> ACTIVE。
     const bootstrapSession = await seedSession(userId, {
       fileName: '启动钩子恢复.pdf',
       totalSize: 10,
       chunkSize: 4,
     });
     seedMultipartForSession(bootstrapSession);
+    const bootStartedAt = Date.now();
     const secondApp = await createRecoveryApp({ ossFake, stsFake, appConfig });
+    expect(Date.now() - bootStartedAt).toBeLessThan(1500);
+    const secondUploads = secondApp.get(UploadsService);
     try {
+      await waitFor(
+        async () => (await getSessionRow(bootstrapSession.sessionId)).status === 'ACTIVE',
+        '等待启动钩子后台恢复完成',
+      );
       const row = await prisma.uploadSession.findUniqueOrThrow({
         where: { id: bootstrapSession.sessionId },
       });
@@ -1272,7 +1524,201 @@ describe('卡住 MERGING OSS 会话恢复（TODO 4.7）', () => {
       expect(row.ossUploadId).toBe(bootstrapSession.uploadId);
       expect(row.ossObjectKey).toBe(bootstrapSession.objectKey);
     } finally {
+      await secondUploads.waitForStaleMergingRecoveryIdle();
       await secondApp.close();
+    }
+  });
+
+  it('启动自检触发恢复遇到挂起 OSS 时不阻塞登录与文件列表，后台完成后收敛', async () => {
+    const { userId, cookie } = await setupAuthUser('recover_slow_startup');
+    const session = await seedSession(userId, {
+      fileName: '启动慢恢复.pdf',
+      totalSize: 10,
+      chunkSize: 4,
+    });
+    seedMultipartForSession(session);
+    seedObjectForSession(session);
+
+    const originalHead = ossFake.headObject.bind(ossFake);
+    const headGate = createHeadGate();
+    const headSpy = jest.spyOn(ossFake, 'headObject').mockImplementation(async (input) => {
+      headGate.signalStarted();
+      await headGate.gate;
+      return originalHead(input);
+    });
+    const recoverSpy = jest.spyOn(uploadsService, 'recoverStaleMergingSessions');
+
+    try {
+      const readyStartedAt = Date.now();
+      await expect(startupCheckService.assertReady()).resolves.toBeUndefined();
+      expect(Date.now() - readyStartedAt).toBeLessThan(1000);
+      // 重复启动自检触发去重：后台恢复任务仍在执行时不重复启动第二次扫描。
+      await expect(startupCheckService.assertReady()).resolves.toBeUndefined();
+      await waitForPromise(headGate.started, '等待后台恢复发起 HeadObject');
+      expect(headGate.isReleased()).toBe(false);
+      expect(recoverSpy).toHaveBeenCalledTimes(1);
+
+      const startedAt = Date.now();
+      const [loginRes, listRes] = await Promise.all([
+        request(app.getHttpServer())
+          .post('/api/auth/login')
+          .send({ username: 'recover_slow_startup', password: 'TestPass1' }),
+        request(app.getHttpServer()).get('/api/files').set('Cookie', cookie),
+      ]);
+      const elapsedMs = Date.now() - startedAt;
+      // 慢 OSS HeadObject 仍被挂起；登录与文件列表已独立完成，未被阻塞。
+      expect(headGate.isReleased()).toBe(false);
+      expect(loginRes.status).toBe(200);
+      expect(listRes.status).toBe(200);
+      expect(elapsedMs).toBeLessThan(1000);
+
+      headGate.release();
+      await uploadsService.waitForStaleMergingRecoveryIdle();
+      expect((await getSessionRow(session.sessionId)).status).toBe('COMPLETED');
+      expect(await prisma.file.count()).toBe(1);
+      expect(completeCalls()).toHaveLength(0);
+      expect(deleteCalls()).toHaveLength(0);
+    } finally {
+      headGate.release();
+      await uploadsService.waitForStaleMergingRecoveryIdle();
+      headSpy.mockRestore();
+      recoverSpy.mockRestore();
+    }
+  });
+
+  it('后台启动恢复异常完整捕获并记录脱敏日志，会话保留待后续重试', async () => {
+    const { userId } = await setupAuthUser('recover_bg_error');
+    const session = await seedSession(userId, {
+      fileName: '后台异常.pdf',
+      totalSize: 10,
+      chunkSize: 4,
+    });
+    const sensitiveError =
+      `database failure AccessKeySecret=${PERMANENT_ACCESS_KEY_SECRET} ` +
+      'Signature=backgroundRecoverySignatureLeak';
+    const findSpy = jest
+      .spyOn(prisma.uploadSession, 'findMany')
+      .mockRejectedValueOnce(new Error(sensitiveError));
+    try {
+      await expect(startupCheckService.assertReady()).resolves.toBeUndefined();
+      await uploadsService.waitForStaleMergingRecoveryIdle();
+    } finally {
+      findSpy.mockRestore();
+    }
+
+    const failureLog = logFieldsList().find(
+      (fields) => fields.operation === 'recoverStaleMerging' && fields.outcome === 'failure',
+    );
+    expect(failureLog).toMatchObject({
+      operation: 'recoverStaleMerging',
+      source: 'startup_check',
+      outcome: 'failure',
+    });
+    expect(typeof failureLog?.err).toBe('string');
+    expect(serializedLogs()).not.toContain('backgroundRecoverySignatureLeak');
+    expect(serializedLogs()).not.toContain(PERMANENT_ACCESS_KEY_SECRET);
+    expect((await getSessionRow(session.sessionId)).status).toBe('MERGING');
+  });
+
+  it('应用启动监听遇到挂起 OSS 时不阻塞监听、登录与文件列表', async () => {
+    const { userId, cookie } = await setupAuthUser('recover_slow_bootstrap');
+    const session = await seedSession(userId, {
+      fileName: '监听慢恢复.pdf',
+      totalSize: 10,
+      chunkSize: 4,
+    });
+    seedMultipartForSession(session);
+    seedObjectForSession(session);
+
+    const originalHead = ossFake.headObject.bind(ossFake);
+    const headGate = createHeadGate();
+    const headSpy = jest.spyOn(ossFake, 'headObject').mockImplementation(async (input) => {
+      headGate.signalStarted();
+      await headGate.gate;
+      return originalHead(input);
+    });
+
+    let secondApp: NestExpressApplication | undefined;
+    try {
+      const listenStartedAt = Date.now();
+      secondApp = await createRecoveryApp({ ossFake, stsFake, appConfig }, 'listen');
+      expect(Date.now() - listenStartedAt).toBeLessThan(1500);
+      await waitForPromise(headGate.started, '等待启动钩子后台恢复发起 HeadObject');
+      expect(headGate.isReleased()).toBe(false);
+
+      const startedAt = Date.now();
+      const [loginRes, listRes] = await Promise.all([
+        request(secondApp.getHttpServer())
+          .post('/api/auth/login')
+          .send({ username: 'recover_slow_bootstrap', password: 'TestPass1' }),
+        request(secondApp.getHttpServer()).get('/api/files').set('Cookie', cookie),
+      ]);
+      const elapsedMs = Date.now() - startedAt;
+      expect(headGate.isReleased()).toBe(false);
+      expect(loginRes.status).toBe(200);
+      expect(listRes.status).toBe(200);
+      expect(elapsedMs).toBeLessThan(1000);
+
+      headGate.release();
+      await secondApp.get(UploadsService).waitForStaleMergingRecoveryIdle();
+      expect((await getSessionRow(session.sessionId)).status).toBe('COMPLETED');
+      expect(await prisma.file.count()).toBe(1);
+      expect(completeCalls()).toHaveLength(0);
+      expect(deleteCalls()).toHaveLength(0);
+    } finally {
+      headGate.release();
+      if (secondApp) {
+        await secondApp.get(UploadsService).waitForStaleMergingRecoveryIdle();
+        await secondApp.close();
+      }
+      headSpy.mockRestore();
+    }
+  });
+
+  it('后台启动恢复与清理恢复互斥：清理等待后台恢复结束且不重复调用 OSS', async () => {
+    const { userId } = await setupAuthUser('recover_cleanup_mutex');
+    const session = await seedSession(userId, {
+      fileName: '清理互斥恢复.pdf',
+      totalSize: 10,
+      chunkSize: 4,
+    });
+    seedMultipartForSession(session);
+    seedObjectForSession(session);
+
+    const originalHead = ossFake.headObject.bind(ossFake);
+    const headGate = createHeadGate();
+    const headSpy = jest.spyOn(ossFake, 'headObject').mockImplementation(async (input) => {
+      headGate.signalStarted();
+      await headGate.gate;
+      return originalHead(input);
+    });
+
+    try {
+      await startupCheckService.assertReady();
+      await waitForPromise(headGate.started, '等待后台恢复发起 HeadObject');
+
+      let cleanupSettled = false;
+      const cleanupPromise = cleanupService.runCleanup('manual').then((stats) => {
+        cleanupSettled = true;
+        return stats;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(cleanupSettled).toBe(false);
+      expect(headSpy.mock.calls).toHaveLength(1);
+
+      headGate.release();
+      const stats = await cleanupPromise;
+      await uploadsService.waitForStaleMergingRecoveryIdle();
+      expect(stats).not.toBeNull();
+      expect(stats!.failedSteps).toBe(0);
+      expect(stats!.recoveredMerging).toBe(0);
+      expect((await getSessionRow(session.sessionId)).status).toBe('COMPLETED');
+      expect(headSpy.mock.calls).toHaveLength(1);
+      expect(headCalls()).toHaveLength(1);
+    } finally {
+      headGate.release();
+      await uploadsService.waitForStaleMergingRecoveryIdle();
+      headSpy.mockRestore();
     }
   });
 

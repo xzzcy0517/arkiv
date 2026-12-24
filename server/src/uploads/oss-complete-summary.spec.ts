@@ -1897,6 +1897,11 @@ describe('OSS 完成合并全链路自动化测试汇总（TODO 4.8）', () => {
     }
     expect(logs).toContain('[REDACTED]');
 
+    // 失败后按当前时间退避：立即重试不会高频重复请求 OSS，超过陈旧窗口后重试成功。
+    const callsAfterFirst = ossFake.calls.length;
+    expect(await uploadsService.recoverStaleMergingSessions()).toBe(0);
+    expect(ossFake.calls.length).toBe(callsAfterFirst);
+    await prisma.$executeRaw`UPDATE upload_sessions SET updated_at = ${staleAt} WHERE id = ${transient.session.sessionId}`;
     const retried = await uploadsService.recoverStaleMergingSessions();
     expect(retried).toBe(1);
     expect(ossFake.calls.filter((call) => call.operation === 'headObject')).toHaveLength(2);

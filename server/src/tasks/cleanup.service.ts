@@ -23,6 +23,7 @@ import { UploadsService } from '../uploads/uploads.service';
 
 export type CleanupCounterKey =
   | 'expiredSessions'
+  | 'deferredExpiredSessions'
   | 'expiredOssSessions'
   | 'abortedOssSessions'
   | 'failedOssAborts'
@@ -68,6 +69,8 @@ export interface CleanupStats {
   startedAt: string;
   finishedAt?: string;
   expiredSessions: number;
+  /** 符合过期条件但受单次批量限制而留待下次清理的本地 ACTIVE 会话数。 */
+  deferredExpiredSessions: number;
   /** 本次标记为 EXPIRED 的 OSS 会话数（为 expiredSessions 的子集）。 */
   expiredOssSessions: number;
   /** 本次成功中止 OSS 分片上传任务的会话数（含 NoSuchUpload 视为成功）。 */
@@ -113,6 +116,7 @@ export interface CleanupStats {
 
 const CLEANUP_COUNTER_KEYS: readonly CleanupCounterKey[] = [
   'expiredSessions',
+  'deferredExpiredSessions',
   'expiredOssSessions',
   'abortedOssSessions',
   'failedOssAborts',
@@ -138,6 +142,7 @@ const CLEANUP_COUNTER_KEYS: readonly CleanupCounterKey[] = [
 function snapshotCounters(stats: CleanupStats): Record<CleanupCounterKey, number> {
   return {
     expiredSessions: stats.expiredSessions,
+    deferredExpiredSessions: stats.deferredExpiredSessions,
     expiredOssSessions: stats.expiredOssSessions,
     abortedOssSessions: stats.abortedOssSessions,
     failedOssAborts: stats.failedOssAborts,
@@ -189,6 +194,8 @@ const CLEANUP_JOB_NAME = 'arkiv-upload-cleanup';
 const SESSION_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ORPHAN_SCAN_LIMIT = 1000;
 const STALE_TEMP_DELETE_LIMIT = 1000;
+/** 单次清理最多处理的过期本地 ACTIVE 会话数，超出部分留待下次清理。 */
+export const LOCAL_EXPIRE_BATCH_LIMIT = 100;
 /** 单次清理最多处理的 OSS 会话数量（含过期活跃会话与待重试中止的已结束会话）。 */
 const OSS_CLEANUP_BATCH_LIMIT = 50;
 /** OSS ListMultipartUploads 单页数量（OSS 接口单页上限 1000）。 */
@@ -402,14 +409,24 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
   /** 清理过期本地 ACTIVE 会话（OSS 会话由 cleanupOssUploadSessions 单独处理，需额外中止分片任务）。 */
   private async expireUploadSessions(stats: CleanupStats): Promise<void> {
     const now = new Date();
-    const candidates = await this.prisma.uploadSession.findMany({
-      where: {
-        status: UploadSessionStatus.ACTIVE,
-        expiresAt: { lte: now },
-        storageType: StorageType.LOCAL,
-      },
+    const dueFilter: Prisma.UploadSessionWhereInput = {
+      status: UploadSessionStatus.ACTIVE,
+      expiresAt: { lte: now },
+      storageType: StorageType.LOCAL,
+    };
+    const batch = await this.prisma.uploadSession.findMany({
+      where: dueFilter,
       select: { id: true, storageType: true },
+      orderBy: [{ expiresAt: 'asc' }, { id: 'asc' }],
+      take: LOCAL_EXPIRE_BATCH_LIMIT + 1,
     });
+    const hasMore = batch.length > LOCAL_EXPIRE_BATCH_LIMIT;
+    const candidates = hasMore ? batch.slice(0, LOCAL_EXPIRE_BATCH_LIMIT) : batch;
+    if (hasMore) {
+      // 批量已满：统计当前剩余到期会话数，供运维观察积压（并发变化时允许近似）。
+      const totalDue = await this.prisma.uploadSession.count({ where: dueFilter });
+      stats.deferredExpiredSessions += Math.max(0, totalDue - candidates.length);
+    }
     for (const item of candidates) {
       const startedAt = Date.now();
       const updated = await this.prisma.uploadSession.updateMany({
@@ -1170,6 +1187,7 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
     return {
       startedAt: new Date().toISOString(),
       expiredSessions: 0,
+      deferredExpiredSessions: 0,
       expiredOssSessions: 0,
       abortedOssSessions: 0,
       failedOssAborts: 0,

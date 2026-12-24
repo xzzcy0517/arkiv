@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { UserRole } from '@prisma/client';
+import { Prisma, UserRole } from '@prisma/client';
 import { PinoLogger } from 'nestjs-pino';
 import { AppException } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
+import { PrismaService } from '../prisma/prisma.service';
 import { createTestApp, TestAppContext } from '../test-utils/app';
 import { resetTestDatabase } from '../test-utils/database';
 import {
@@ -405,35 +406,234 @@ describe('SystemSettingsService（storage.mode）', () => {
     }
   });
 
-  it('并发更新保持单行且 value 与 updated_by 对应同一次写入', async () => {
+  it('并发更新保持单行、结果自洽且最终状态与某次写入一致', async () => {
     const ossAdmin = await createUser(ctx.prisma, 'settings_admin_oss');
     const localAdmin = await createUser(ctx.prisma, 'settings_admin_local');
+    const targets = [
+      { mode: 'OSS' as const, updatedBy: ossAdmin.id },
+      { mode: 'LOCAL' as const, updatedBy: localAdmin.id },
+    ];
 
-    const updates: Array<Promise<StorageModeSetting>> = [];
-    for (let index = 0; index < 20; index += 1) {
-      updates.push(
-        index % 2 === 0
-          ? service.updateStorageMode('OSS', ossAdmin.id)
-          : service.updateStorageMode('LOCAL', localAdmin.id),
-      );
+    // 多轮并发，覆盖首次插入竞争与已有行并发更新两种路径
+    for (let round = 0; round < 3; round += 1) {
+      const startedAt = Date.now();
+      const updates: Array<Promise<StorageModeSetting>> = [];
+      for (let index = 0; index < 24; index += 1) {
+        const target = targets[(index + round) % targets.length];
+        updates.push(service.updateStorageMode(target.mode, target.updatedBy));
+      }
+      const results = await Promise.all(updates);
+      const finishedAt = Date.now();
+
+      expect(results).toHaveLength(24);
+      for (const result of results) {
+        expect(result.configured).toBe(true);
+        expect(isStorageMode(result.mode)).toBe(true);
+        const expectedTarget = targets.find((target) => target.mode === result.mode);
+        expect(expectedTarget).toBeDefined();
+        expect(result.updatedBy).toBe(expectedTarget?.updatedBy);
+        expect(result.updatedAt).toBeInstanceOf(Date);
+        const updatedAtMs = result.updatedAt?.getTime() ?? 0;
+        expect(updatedAtMs).toBeGreaterThanOrEqual(startedAt);
+        expect(updatedAtMs).toBeLessThanOrEqual(finishedAt + 1);
+      }
+
+      const rows = await ctx.prisma.systemSetting.findMany();
+      expect(rows).toHaveLength(1);
+      const row = rows[0];
+      expect(isStorageMode(row.value)).toBe(true);
+      const winningTarget = targets.find((target) => target.mode === row.value);
+      expect(winningTarget).toBeDefined();
+      expect(row.updatedBy).toBe(winningTarget?.updatedBy);
+      // 最终行必须精确对应某一次写入，value / updated_by / updated_at 不能交叉错配
+      expect(
+        results.some(
+          (result) =>
+            result.mode === row.value &&
+            result.updatedBy === row.updatedBy &&
+            result.updatedAt?.getTime() === row.updatedAt.getTime(),
+        ),
+      ).toBe(true);
+
+      expect(await service.getStorageModeSetting()).toEqual({
+        mode: row.value,
+        configured: true,
+        updatedBy: row.updatedBy,
+        updatedAt: row.updatedAt,
+      });
+      expect(await service.getStorageMode()).toBe(row.value);
     }
-    const results = await Promise.all(updates);
-    expect(results).toHaveLength(20);
+  });
 
-    const rows = await ctx.prisma.systemSetting.findMany();
-    expect(rows).toHaveLength(1);
-    const row = rows[0];
+  it('并发读取与更新期间始终观察到完整一致的设置状态，最终一致', async () => {
+    const ossAdmin = await createUser(ctx.prisma, 'settings_admin_oss_read');
+    const localAdmin = await createUser(ctx.prisma, 'settings_admin_local_read');
+
+    const operations: Array<Promise<StorageModeSetting>> = [];
+    for (let index = 0; index < 30; index += 1) {
+      if (index % 3 === 0) {
+        operations.push(service.getStorageModeSetting());
+      } else {
+        const useOss = index % 2 === 0;
+        operations.push(
+          service.updateStorageMode(useOss ? 'OSS' : 'LOCAL', useOss ? ossAdmin.id : localAdmin.id),
+        );
+      }
+    }
+    const results = await Promise.all(operations);
+    expect(results).toHaveLength(30);
+
+    for (const result of results) {
+      if (!result.configured) {
+        // 首次写入提交前可能读取到未配置状态
+        expect(result).toEqual({
+          mode: 'LOCAL',
+          configured: false,
+          updatedBy: null,
+          updatedAt: null,
+        });
+        continue;
+      }
+      expect(isStorageMode(result.mode)).toBe(true);
+      expect(result.updatedBy).toBe(result.mode === 'OSS' ? ossAdmin.id : localAdmin.id);
+      expect(result.updatedAt).toBeInstanceOf(Date);
+    }
+
+    const row = await ctx.prisma.systemSetting.findUniqueOrThrow({
+      where: { key: STORAGE_MODE_SETTING_KEY },
+    });
     expect(isStorageMode(row.value)).toBe(true);
-    if (row.value === 'OSS') {
-      expect(row.updatedBy).toBe(ossAdmin.id);
-    } else {
-      expect(row.updatedBy).toBe(localAdmin.id);
-    }
+    expect(row.updatedBy).toBe(row.value === 'OSS' ? ossAdmin.id : localAdmin.id);
     expect(await service.getStorageModeSetting()).toEqual({
       mode: row.value,
       configured: true,
       updatedBy: row.updatedBy,
       updatedAt: row.updatedAt,
     });
+  });
+});
+
+describe('SystemSettingsService（并发写入容错）', () => {
+  function createPrismaError(
+    code: string,
+    meta?: Record<string, unknown>,
+  ): Prisma.PrismaClientKnownRequestError {
+    return new Prisma.PrismaClientKnownRequestError(`模拟 Prisma 错误 ${code}`, {
+      code,
+      clientVersion: 'test',
+      meta,
+    });
+  }
+
+  function createServiceWithStub(options: {
+    transaction: jest.Mock;
+    executeRaw?: jest.Mock;
+    findUniqueOrThrow?: jest.Mock;
+  }): {
+    service: SystemSettingsService;
+    transaction: jest.Mock;
+    executeRaw: jest.Mock;
+    findUniqueOrThrow: jest.Mock;
+    logger: { info: jest.Mock; warn: jest.Mock };
+  } {
+    const executeRaw = options.executeRaw ?? jest.fn().mockResolvedValue(1);
+    const findUniqueOrThrow = options.findUniqueOrThrow ?? jest.fn().mockResolvedValue(null);
+    const logger = {
+      setContext: jest.fn(),
+      debug: jest.fn(),
+      info: jest.fn(),
+      warn: jest.fn(),
+    };
+    const prisma = {
+      $transaction: options.transaction,
+      $executeRaw: executeRaw,
+      systemSetting: { findUniqueOrThrow },
+    };
+    return {
+      service: new SystemSettingsService(
+        prisma as unknown as PrismaService,
+        logger as unknown as PinoLogger,
+      ),
+      transaction: options.transaction,
+      executeRaw,
+      findUniqueOrThrow,
+      logger,
+    };
+  }
+
+  it('使用参数化原子 SQL 写入，并在同一事务内读取本次写入结果', async () => {
+    const updatedAt = new Date('2026-12-24T00:00:00.000Z');
+    const row = { value: 'OSS', updatedBy: 7n, updatedAt };
+    const transaction = jest.fn().mockResolvedValue([1, row]);
+    const { service, executeRaw, findUniqueOrThrow, logger } = createServiceWithStub({
+      transaction,
+    });
+
+    const result = await service.updateStorageMode('OSS', 7n);
+
+    expect(result).toEqual({ mode: 'OSS', configured: true, updatedBy: 7n, updatedAt });
+    expect(transaction).toHaveBeenCalledTimes(1);
+    const transactionArgs = (transaction.mock.calls as unknown[][])[0];
+    expect(transactionArgs?.[0]).toHaveLength(2);
+    expect(executeRaw).toHaveBeenCalledTimes(1);
+    const [strings, ...values] = executeRaw.mock.calls[0] as [TemplateStringsArray, ...unknown[]];
+    const sql = strings.join('?');
+    expect(sql).toContain('INSERT INTO system_settings');
+    expect(sql).toContain('ON DUPLICATE KEY UPDATE');
+    expect(values).toEqual([
+      STORAGE_MODE_SETTING_KEY,
+      'OSS',
+      7n,
+      expect.any(Date),
+      'OSS',
+      7n,
+      expect.any(Date),
+    ]);
+    expect(values[3]).toBe(values[6]);
+    // 动态值全部通过模板参数绑定，不拼接到 SQL 文本中
+    expect(strings.join('')).not.toContain('OSS');
+    expect(strings.join('')).not.toContain(STORAGE_MODE_SETTING_KEY);
+    expect(findUniqueOrThrow).toHaveBeenCalledWith({
+      where: { key: STORAGE_MODE_SETTING_KEY },
+      select: { value: true, updatedBy: true, updatedAt: true },
+    });
+    expect(logger.info).toHaveBeenCalledTimes(1);
+  });
+
+  it('写入时 updated_by 外键冲突仍转换为登录失效异常', async () => {
+    const transaction = jest.fn().mockRejectedValue(
+      createPrismaError('P2010', {
+        code: '1452',
+        message: 'Cannot add or update a child row: a foreign key constraint fails',
+      }),
+    );
+    const { service, logger } = createServiceWithStub({ transaction });
+
+    const error = await service
+      .updateStorageMode('OSS', 987654321n)
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(AppException);
+    expect(error).toMatchObject({ code: ErrorCode.UNAUTHENTICATED });
+    expect((error as AppException).getStatus()).toBe(401);
+    expect(logger.info).not.toHaveBeenCalled();
+  });
+
+  it('其他数据库错误原样抛出，不误判为登录失效', async () => {
+    const rawError = createPrismaError('P2010', { code: '1062', message: 'Duplicate entry' });
+    const transaction = jest.fn().mockRejectedValue(rawError);
+    const { service, logger } = createServiceWithStub({ transaction });
+
+    await expect(service.updateStorageMode('OSS', 7n)).rejects.toBe(rawError);
+    expect(logger.info).not.toHaveBeenCalled();
+  });
+
+  it('非 Prisma 已知错误原样抛出', async () => {
+    const failure = new Error('数据库连接中断');
+    const transaction = jest.fn().mockRejectedValue(failure);
+    const { service, logger } = createServiceWithStub({ transaction });
+
+    await expect(service.updateStorageMode('OSS', 7n)).rejects.toBe(failure);
+    expect(logger.info).not.toHaveBeenCalled();
   });
 });

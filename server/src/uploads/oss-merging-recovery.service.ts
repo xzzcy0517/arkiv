@@ -105,7 +105,7 @@ function safeOssErrorDetails(error: unknown): SafeOssErrorDetails {
  * 卡住 `MERGING` OSS 会话恢复服务（TODO 4.7）：
  *
  * 调用入口：
- * - `UploadsService.recoverStaleMergingSessions()`（启动时 onApplicationBootstrap、启动自检与定时清理共用）；
+ * - `UploadsService.recoverStaleMergingSessions()`（启动时后台触发、启动自检后台触发与定时清理共用）；
  * - 每个会话由调用方通过进程内合并互斥（与正常 complete 相同）串行化后调用 `recoverSession`。
  *
  * 并发与幂等：

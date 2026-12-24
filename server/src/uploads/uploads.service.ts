@@ -166,6 +166,11 @@ export interface UploadSessionQueryResult {
 const HASH_PATTERN = /^[0-9a-f]{64}$/;
 const CHECKSUM_PATTERN = /^[0-9a-f]{32}$/;
 const STAT_CONCURRENCY = 32;
+/**
+ * 单次卡住 MERGING 恢复查询的批量上限（LOCAL 与 OSS 各自最多处理该数量）。
+ * 超出部分留待下次启动自检/定时清理继续处理，避免存量过多时单轮串行拖慢启动或占用事件循环。
+ */
+export const STALE_MERGING_RECOVERY_BATCH_LIMIT = 50;
 /** 与 upload_sessions.oss_upload_id VARCHAR(255) 对齐。 */
 const OSS_UPLOAD_ID_MAX_LENGTH = 255;
 const CHUNK_INDEX_PATTERN = /^\d{1,15}$/;
@@ -257,6 +262,10 @@ export class UploadsService implements OnApplicationBootstrap {
   private readonly activeMerges = new Set<string>();
   /** 同一会话正在进行中的后台 Abort 重试，避免重复取消/并发触发重复调用 OSS。 */
   private readonly abortRetriesInFlight = new Set<string>();
+  /** 串行化卡住 MERGING 恢复（启动后台触发、清理任务与直接调用互斥，避免并发重复扫描/认领）。 */
+  private readonly staleMergingRecoveryLock = new KeyedMutex();
+  /** 启动阶段后台恢复任务：用于启动自检与启动钩子去重，并支持测试/诊断等待其完成。 */
+  private staleMergingRecoveryTask: Promise<void> | undefined;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -273,17 +282,86 @@ export class UploadsService implements OnApplicationBootstrap {
     this.logger.setContext(UploadsService.name);
   }
 
-  async onApplicationBootstrap(): Promise<void> {
+  onApplicationBootstrap(): void {
+    // 仅后台调度恢复：慢/失败的 OSS 请求不得阻塞应用初始化与端口监听（TODO 9.3）。
+    this.scheduleStaleMergingRecovery('startup_hook');
+  }
+
+  /**
+   * 后台异步调度卡住 MERGING 会话恢复（TODO 4.7/9.3）：
+   * - 使用 setImmediate 延后到当前启动流程之后执行，不阻塞应用初始化、监听与请求处理；
+   * - 启动自检与启动钩子重复触发时去重，只保留一个后台任务；
+   * - 与清理任务/直接调用共用串行锁；任何异常（含日志异常）均完整捕获并脱敏，不产生未处理 rejection。
+   */
+  scheduleStaleMergingRecovery(source: 'startup_hook' | 'startup_check'): void {
+    if (this.staleMergingRecoveryTask) {
+      this.logger.info(
+        {
+          operation: 'scheduleStaleMergingRecovery',
+          source,
+          outcome: 'skipped',
+          reason: 'already_scheduled',
+        },
+        '后台合并会话恢复已调度，跳过重复触发',
+      );
+      return;
+    }
+    const task = new Promise<void>((resolve) => {
+      setImmediate(() => {
+        void this.runBackgroundStaleMergingRecovery(source)
+          .catch(() => undefined)
+          .finally(resolve);
+      });
+    });
+    this.staleMergingRecoveryTask = task;
+    void task.finally(() => {
+      if (this.staleMergingRecoveryTask === task) {
+        this.staleMergingRecoveryTask = undefined;
+      }
+    });
+  }
+
+  /** 等待后台启动恢复任务结束（供测试/诊断使用；不会触发新的恢复）。 */
+  async waitForStaleMergingRecoveryIdle(): Promise<void> {
+    const task = this.staleMergingRecoveryTask;
+    if (task) {
+      await task;
+    }
+  }
+
+  private async runBackgroundStaleMergingRecovery(
+    source: 'startup_hook' | 'startup_check',
+  ): Promise<void> {
+    const startedAt = Date.now();
     try {
       const recovered = await this.recoverStaleMergingSessions();
       if (recovered > 0) {
-        this.logger.warn({ recovered, outcome: 'recovered' }, '启动时恢复了卡在合并中的上传会话');
+        this.logger.warn(
+          {
+            operation: 'recoverStaleMerging',
+            source,
+            recovered,
+            outcome: 'recovered',
+            durationMs: Date.now() - startedAt,
+          },
+          '后台恢复了卡在合并中的上传会话',
+        );
       }
     } catch (error) {
-      this.logger.error(
-        { outcome: 'failure', err: sanitizeLogErrorReason(error) },
-        '启动恢复合并会话失败',
-      );
+      try {
+        this.logger.error(
+          {
+            operation: 'recoverStaleMerging',
+            source,
+            outcome: 'failure',
+            err: sanitizeLogErrorReason(error),
+            durationMs: Date.now() - startedAt,
+          },
+          '后台恢复合并会话失败',
+        );
+      } catch {
+        // 日志异常也不得逃逸为未处理 rejection
+      }
     }
   }
 
@@ -2471,12 +2549,14 @@ export class UploadsService implements OnApplicationBootstrap {
    * `options.includeOss=false` 时仅恢复本地会话（OSS 配置未就绪的清理任务安全跳过 OSS 部分）。
    */
   async recoverStaleMergingSessions(options: { includeOss?: boolean } = {}): Promise<number> {
-    const localRecovered = await this.recoverStaleLocalMergingSessions();
-    if (options.includeOss === false) {
-      return localRecovered;
-    }
-    const ossRecovered = await this.recoverStaleOssMergingSessions();
-    return localRecovered + ossRecovered;
+    return this.staleMergingRecoveryLock.runExclusive('stale-merging-recovery', async () => {
+      const localRecovered = await this.recoverStaleLocalMergingSessions();
+      if (options.includeOss === false) {
+        return localRecovered;
+      }
+      const ossRecovered = await this.recoverStaleOssMergingSessions();
+      return localRecovered + ossRecovered;
+    });
   }
 
   /** 本地 stale MERGING 恢复（既有逻辑保持）：仅处理 LOCAL 会话，回退 ACTIVE 并清理临时合并文件。 */
@@ -2489,6 +2569,8 @@ export class UploadsService implements OnApplicationBootstrap {
         updatedAt: { lte: cutoff },
       },
       select: { id: true },
+      orderBy: [{ updatedAt: 'asc' }, { id: 'asc' }],
+      take: STALE_MERGING_RECOVERY_BATCH_LIMIT,
     });
     let recovered = 0;
     for (const item of stale) {
@@ -2539,6 +2621,7 @@ export class UploadsService implements OnApplicationBootstrap {
       },
       select: { id: true, ossObjectKey: true },
       orderBy: [{ updatedAt: 'asc' }, { id: 'asc' }],
+      take: STALE_MERGING_RECOVERY_BATCH_LIMIT,
     });
     let recovered = 0;
     for (const item of stale) {
@@ -2577,15 +2660,16 @@ export class UploadsService implements OnApplicationBootstrap {
           },
           '恢复卡住的 OSS 合并会话异常',
         );
-        await this.markOssSessionStaleForRetry(item.id, cutoff, item.ossObjectKey ?? undefined);
+        await this.markOssSessionRetryBackoff(item.id, item.ossObjectKey ?? undefined);
         continue;
       }
       if (result.recovered) {
         recovered += 1;
       }
       if (result.outcome === 'kept_merging' || result.outcome === 'storage_not_configured') {
-        // 未收敛且仍为 MERGING：恢复其陈旧标记，使下次启动/清理可立即重试，避免因认领刷新 updatedAt 而等待额外阈值。
-        await this.markOssSessionStaleForRetry(item.id, cutoff, item.ossObjectKey ?? undefined);
+        // 未收敛且仍为 MERGING：刷新 updatedAt 使其等待完整陈旧窗口后再重试，
+        // 避免按 updatedAt 升序批量查询时前 50 个持续失败会话永久饿死后续会话或无限高频重试。
+        await this.markOssSessionRetryBackoff(item.id, item.ossObjectKey ?? undefined);
       }
       if (result.stopBatch) {
         break;
@@ -2594,20 +2678,17 @@ export class UploadsService implements OnApplicationBootstrap {
     return recovered;
   }
 
-  private async markOssSessionStaleForRetry(
-    sessionId: string,
-    cutoff: Date,
-    objectKey?: string,
-  ): Promise<void> {
+  private async markOssSessionRetryBackoff(sessionId: string, objectKey?: string): Promise<void> {
     const startedAt = Date.now();
     try {
+      // 置为当前时间作为退避：超过 MERGE_STALE_MINUTES 后才会再次命中陈旧查询。
       await this.prisma.uploadSession.updateMany({
         where: {
           id: sessionId,
           storageType: StorageType.OSS,
           status: UploadSessionStatus.MERGING,
         },
-        data: { updatedAt: new Date(cutoff.getTime() - 1) },
+        data: { updatedAt: new Date() },
       });
     } catch (error) {
       this.logger.warn(
@@ -2621,7 +2702,7 @@ export class UploadsService implements OnApplicationBootstrap {
           err: sanitizeLogErrorReason(error),
           durationMs: Date.now() - startedAt,
         },
-        '恢复卡住的 OSS 合并会话：重置陈旧标记失败，等待下个阈值周期重试',
+        '恢复卡住的 OSS 合并会话：重置重试退避时间失败，等待下个阈值周期重试',
       );
     }
   }

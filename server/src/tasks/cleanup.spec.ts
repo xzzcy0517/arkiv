@@ -14,7 +14,7 @@ import { createTestUser } from '../test-utils/auth';
 import { resetTestDatabase } from '../test-utils/database';
 import { OssFakeClient } from '../test-utils/oss-fake.client';
 import { getTestDataDir, resetTestStorage } from '../test-utils/storage';
-import { CleanupService } from './cleanup.service';
+import { CleanupService, LOCAL_EXPIRE_BATCH_LIMIT } from './cleanup.service';
 
 function md5(data: Buffer): string {
   return createHash('md5').update(data).digest('hex');
@@ -411,6 +411,44 @@ describe('过期清理与服务重启恢复', () => {
     expect(finalFields?.stats?.steps).toHaveLength(10);
     infoSpy.mockRestore();
     errorSpy.mockRestore();
+  });
+
+  it('过期本地 ACTIVE 会话清理按批量上限处理，超出部分计入 deferred 并留待下次清理', async () => {
+    const user = await createTestUser(prisma, { username: 'cleanup_local_batch_user' });
+    const now = new Date();
+    const total = LOCAL_EXPIRE_BATCH_LIMIT + 1;
+    for (let index = 0; index < total; index += 1) {
+      await seedSession(user.id, {
+        status: 'ACTIVE',
+        expiresAt: new Date(now.getTime() - 60_000 - index),
+      });
+    }
+
+    const first = await cleanupService.runCleanup('manual');
+    expect(first).not.toBeNull();
+    expect(first?.expiredSessions).toBe(LOCAL_EXPIRE_BATCH_LIMIT);
+    expect(first?.deferredExpiredSessions).toBe(1);
+    expect(first?.steps.find((step) => step.step === 'expireUploadSessions')).toMatchObject({
+      outcome: 'success',
+      stats: {
+        expiredSessions: LOCAL_EXPIRE_BATCH_LIMIT,
+        deferredExpiredSessions: 1,
+      },
+    });
+    expect(await prisma.uploadSession.count({ where: { status: 'ACTIVE' } })).toBe(1);
+    expect(await prisma.uploadSession.count({ where: { status: 'EXPIRED' } })).toBe(
+      LOCAL_EXPIRE_BATCH_LIMIT,
+    );
+
+    const second = await cleanupService.runCleanup('manual');
+    expect(second?.expiredSessions).toBe(1);
+    expect(second?.deferredExpiredSessions).toBe(0);
+    expect(second?.steps.find((step) => step.step === 'expireUploadSessions')).toMatchObject({
+      outcome: 'success',
+      stats: { expiredSessions: 1 },
+    });
+    expect(await prisma.uploadSession.count({ where: { status: 'ACTIVE' } })).toBe(0);
+    expect(await prisma.uploadSession.count({ where: { status: 'EXPIRED' } })).toBe(total);
   });
 
   it('已注册清理定时任务（CronJob）', () => {

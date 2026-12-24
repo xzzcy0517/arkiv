@@ -1062,4 +1062,58 @@ describe('OSS SVG 服务端代理（安全头与 Range）', () => {
     expect(ossFake.calls).toHaveLength(0);
     expect(stsFake.calls).toHaveLength(0);
   });
+
+  it('单个慢 OSS 请求不阻塞登录、文件列表等其他接口', async () => {
+    const cookie = await setupUser('svg_proxy_slow_oss_user');
+    const { file, content } = await seedOssSvg({ content: svgContent('慢请求隔离') });
+    const originalHead = ossFake.headObject.bind(ossFake);
+    let releaseHead!: () => void;
+    const headGate = new Promise<void>((resolve) => {
+      releaseHead = resolve;
+    });
+    let signalHeadStarted!: () => void;
+    const headStarted = new Promise<void>((resolve) => {
+      signalHeadStarted = resolve;
+    });
+    let released = false;
+    const headSpy = jest.spyOn(ossFake, 'headObject').mockImplementation(async (input) => {
+      signalHeadStarted();
+      await headGate;
+      return originalHead(input);
+    });
+
+    try {
+      const server = app.getHttpServer();
+      const svgPromise = request(server)
+        .get(`/api/files/${file.id.toString()}/content`)
+        .set('Cookie', cookie)
+        .then((res) => res);
+      await headStarted;
+
+      const startedAt = Date.now();
+      const [loginRes, listRes] = await Promise.all([
+        request(server)
+          .post('/api/auth/login')
+          .send({ username: 'svg_proxy_slow_oss_user', password: 'TestPass1' }),
+        request(server).get('/api/files').set('Cookie', cookie),
+      ]);
+      const elapsedMs = Date.now() - startedAt;
+      // 慢 OSS 请求仍被卡在 headObject；登录与列表在此前已独立完成，未被阻塞。
+      expect(released).toBe(false);
+      expect(loginRes.status).toBe(200);
+      expect(listRes.status).toBe(200);
+      expect((listRes.body as { items: unknown[] }).items).toHaveLength(1);
+      expect(elapsedMs).toBeLessThan(800);
+
+      released = true;
+      releaseHead();
+      const svgRes = await svgPromise;
+      expect(svgRes.status).toBe(200);
+      expect(Buffer.from(svgRes.body as Buffer).equals(content)).toBe(true);
+    } finally {
+      released = true;
+      releaseHead();
+      headSpy.mockRestore();
+    }
+  });
 });
