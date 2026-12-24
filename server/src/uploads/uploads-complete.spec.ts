@@ -169,6 +169,7 @@ describe('合并完成接口', () => {
       size: content.length,
       uploaderId: user.id.toString(),
       uploaderUsername: 'complete_user',
+      storageType: 'LOCAL',
     });
     expect(typeof fileItem.id).toBe('string');
     expect(typeof fileItem.uploadedAt).toBe('string');
@@ -181,6 +182,7 @@ describe('合并完成接口', () => {
       'mimeType',
       'originalName',
       'size',
+      'storageType',
       'uploadedAt',
       'uploaderId',
       'uploaderUsername',
@@ -207,7 +209,8 @@ describe('合并完成接口', () => {
     // 幂等：再次 complete 返回同一文件记录
     const again = await completeRequest(cookie, sessionId);
     expect(again.status).toBe(200);
-    expect((again.body as { id: string }).id).toBe(fileItem.id);
+    expect((again.body as { id: string; storageType: string }).id).toBe(fileItem.id);
+    expect((again.body as { storageType: string }).storageType).toBe('LOCAL');
     expect(await ctx.prisma.file.count()).toBe(1);
   });
 

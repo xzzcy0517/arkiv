@@ -6,6 +6,7 @@ import { createTestUser, loginTestUser } from '../test-utils/auth';
 import { resetTestDatabase } from '../test-utils/database';
 import { resetTestStorage } from '../test-utils/storage';
 import { StorageService } from '../storage/storage.types';
+import { UploadsService } from './uploads.service';
 
 const CHUNK_SIZE = 5 * 1024 * 1024;
 
@@ -95,6 +96,34 @@ describe('上传会话创建与恢复接口', () => {
     expect(tooLargeBody.message ?? '').toContain('超过限制');
   });
 
+  it('拒绝客户端指定对象键/存储类型/上传任务等内部字段，不创建会话', async () => {
+    const { cookie } = await setupUserAndCookie('init_internal_fields');
+    const server = ctx.app.getHttpServer();
+    const res = await request(server)
+      .post('/api/uploads/init')
+      .set('Cookie', cookie)
+      .send({
+        ...metadata(),
+        storageType: 'OSS',
+        objectKey: 'dev/files/attacker/object.pdf',
+        ossObjectKey: 'dev/files/attacker/oss-object.pdf',
+        uploadId: 'attacker-upload-id',
+        chunkSize: 1024,
+      });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toMatchObject({
+      code: 'VALIDATION_ERROR',
+      message: '请求参数校验失败',
+    });
+    const details = (res.body as { details?: Array<{ field: string; message: string }> }).details;
+    expect(Array.isArray(details)).toBe(true);
+    for (const field of ['storageType', 'objectKey', 'ossObjectKey', 'uploadId', 'chunkSize']) {
+      expect(details?.some((item) => item.field === field)).toBe(true);
+    }
+    expect(await ctx.prisma.uploadSession.count()).toBe(0);
+  });
+
   it('创建新会话：服务端决定 chunkSize/totalChunks，返回完整元数据并落库', async () => {
     const { user, cookie } = await setupUserAndCookie();
     const body = metadata({ totalSize: CHUNK_SIZE + 1 });
@@ -104,6 +133,7 @@ describe('上传会话创建与恢复接口', () => {
       .send(body);
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({
+      storageType: 'LOCAL',
       chunkSize: CHUNK_SIZE,
       totalChunks: 2,
       uploadedChunks: [],
@@ -126,6 +156,8 @@ describe('上传会话创建与恢复接口', () => {
     expect(session.chunkSize).toBe(CHUNK_SIZE);
     expect(session.totalChunks).toBe(2);
     expect(session.fileHash).toBe(body.fileHash.toLowerCase());
+    expect(session.fileCrc64).toBeNull();
+    expect(session.storageType).toBe('LOCAL');
     expect(session.status).toBe('ACTIVE');
     expect(session.expiresAt.toISOString()).toBe(response.expiresAt);
     const ttlDays = (session.expiresAt.getTime() - Date.now()) / (24 * 60 * 60 * 1000);
@@ -157,6 +189,144 @@ describe('上传会话创建与恢复接口', () => {
       missingChunks: [],
       status: 'created',
     });
+  });
+
+  it('fileCrc64 合法值写入 file_crc64（含空文件 0 与大值边界），响应结构保持兼容', async () => {
+    const { cookie } = await setupUserAndCookie();
+    const server = ctx.app.getHttpServer();
+    const cases = [
+      { fileName: '普通文件.bin', totalSize: 10, content: '0123456789', fileCrc64: '123456789' },
+      { fileName: '空文件.txt', totalSize: 0, content: '', fileCrc64: '0' },
+      {
+        fileName: '边界文件.bin',
+        totalSize: 10,
+        content: '1234567890',
+        fileCrc64: '18446744073709551615',
+      },
+    ];
+    for (const item of cases) {
+      const fileHash = createHash('sha256').update(item.content).digest('hex');
+      const body = metadata({ fileName: item.fileName, totalSize: item.totalSize, fileHash });
+      const res = await request(server)
+        .post('/api/uploads/init')
+        .set('Cookie', cookie)
+        .send({ ...body, fileCrc64: item.fileCrc64 });
+      expect(res.status).toBe(200);
+      const response = res.body as Record<string, unknown>;
+      expect(Object.keys(response).sort()).toEqual([
+        'chunkSize',
+        'expiresAt',
+        'missingChunks',
+        'sessionId',
+        'status',
+        'storageType',
+        'totalChunks',
+        'uploadedChunks',
+      ]);
+      expect(response.storageType).toBe('LOCAL');
+      const session = await ctx.prisma.uploadSession.findUniqueOrThrow({
+        where: { id: response.sessionId as string },
+      });
+      expect(session.fileCrc64).toBe(item.fileCrc64);
+      expect(session.storageType).toBe('LOCAL');
+    }
+    expect(await ctx.prisma.uploadSession.count()).toBe(3);
+  });
+
+  it('非法 fileCrc64 返回 VALIDATION_ERROR 且不创建会话', async () => {
+    const { cookie } = await setupUserAndCookie();
+    const server = ctx.app.getHttpServer();
+    const body = metadata();
+    const invalidValues: unknown[] = [
+      '',
+      ' ',
+      ' 123',
+      '123 ',
+      '-1',
+      '+1',
+      'abc',
+      '12a',
+      '01',
+      '00',
+      '18446744073709551616',
+      '99999999999999999999',
+      '100000000000000000000',
+      0,
+      null,
+      true,
+      [],
+    ];
+    for (const fileCrc64 of invalidValues) {
+      const res = await request(server)
+        .post('/api/uploads/init')
+        .set('Cookie', cookie)
+        .send({ ...body, fileCrc64 });
+      expect(res.status).toBe(400);
+      expect(res.body).toMatchObject({ code: 'VALIDATION_ERROR', message: '请求参数校验失败' });
+      const details = (res.body as { details: Array<{ field: string; message: string }> }).details;
+      const issue = details.find((item) => item.field === 'fileCrc64');
+      expect(issue).toBeDefined();
+      expect(issue?.message).toMatch(/[\u4e00-\u9fff]/);
+    }
+    expect(await ctx.prisma.uploadSession.count()).toBe(0);
+  });
+
+  it('服务层直接调用同样拒绝非法 fileCrc64 且不创建会话', async () => {
+    const { user } = await setupUserAndCookie();
+    const uploads = ctx.app.get(UploadsService);
+    const body = metadata();
+    const error = await uploads
+      .init(user.id, { ...body, fileCrc64: '01' })
+      .then(() => null)
+      .catch((caught: unknown) => caught);
+    expect(error).toMatchObject({
+      code: 'VALIDATION_ERROR',
+      details: [{ field: 'fileCrc64', message: expect.stringContaining('前导零') as string }],
+    });
+    expect(await ctx.prisma.uploadSession.count()).toBe(0);
+  });
+
+  it('本地续传兼容不传 fileCrc64；后续传入可补齐并保留已有值', async () => {
+    const { cookie } = await setupUserAndCookie();
+    const server = ctx.app.getHttpServer();
+    const body = metadata();
+    const first = await request(server).post('/api/uploads/init').set('Cookie', cookie).send(body);
+    expect(first.status).toBe(200);
+    const sessionId = (first.body as { sessionId: string }).sessionId;
+    const readCrc64 = async (): Promise<string | null> =>
+      (await ctx.prisma.uploadSession.findUniqueOrThrow({ where: { id: sessionId } })).fileCrc64;
+    expect(await readCrc64()).toBeNull();
+
+    const resumedOld = await request(server)
+      .post('/api/uploads/init')
+      .set('Cookie', cookie)
+      .send(body);
+    expect(resumedOld.status).toBe(200);
+    expect(resumedOld.body).toMatchObject({ sessionId, status: 'resumed' });
+    expect(await readCrc64()).toBeNull();
+
+    const resumedBackfill = await request(server)
+      .post('/api/uploads/init')
+      .set('Cookie', cookie)
+      .send({ ...body, fileCrc64: '123456789' });
+    expect(resumedBackfill.status).toBe(200);
+    expect(resumedBackfill.body).toMatchObject({ sessionId, status: 'resumed' });
+    expect(await readCrc64()).toBe('123456789');
+
+    const resumedSameValue = await request(server)
+      .post('/api/uploads/init')
+      .set('Cookie', cookie)
+      .send({ ...body, fileCrc64: '123456789' });
+    expect(resumedSameValue.status).toBe(200);
+    expect(await readCrc64()).toBe('123456789');
+
+    const resumedWithout = await request(server)
+      .post('/api/uploads/init')
+      .set('Cookie', cookie)
+      .send(body);
+    expect(resumedWithout.status).toBe(200);
+    expect(await readCrc64()).toBe('123456789');
+    expect(await ctx.prisma.uploadSession.count()).toBe(1);
   });
 
   it('恢复会话：返回实际存在的分片并刷新 expiresAt；磁盘缺失/损坏分片视为缺失', async () => {
@@ -265,12 +435,12 @@ describe('上传会话创建与恢复接口', () => {
     expect(await ctx.prisma.uploadSession.count()).toBe(1);
   });
 
-  it('已完成/已取消/已过期会话不复用，过期会话顺手标记 EXPIRED', async () => {
+  it('已完成/已取消/已失败/已过期会话不复用，过期会话顺手标记 EXPIRED', async () => {
     const { cookie } = await setupUserAndCookie();
     const body = metadata();
     const server = ctx.app.getHttpServer();
 
-    for (const status of ['COMPLETED', 'CANCELED'] as const) {
+    for (const status of ['COMPLETED', 'CANCELED', 'FAILED'] as const) {
       const created = await request(server)
         .post('/api/uploads/init')
         .set('Cookie', cookie)

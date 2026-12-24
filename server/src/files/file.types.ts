@@ -1,7 +1,10 @@
-import { FileCategory } from '@prisma/client';
+import { FileCategory, StorageType } from '@prisma/client';
 import { bigIntToId, bigIntToNumber } from '../common/bigint';
 
-/** 对外返回的文件元数据（不含磁盘存储路径）。 */
+/**
+ * 对外返回的文件元数据（不含对象键、Bucket、磁盘存储路径等内部字段）。
+ * storageType 为创建时固化的存储类型：LOCAL 本地磁盘 / OSS 阿里云 OSS。
+ */
 export interface FileItem {
   id: string;
   originalName: string;
@@ -9,6 +12,7 @@ export interface FileItem {
   category: FileCategory;
   mimeType: string;
   size: number;
+  storageType: StorageType;
   uploaderId: string | null;
   uploaderUsername: string;
   uploadedAt: string;
@@ -22,6 +26,7 @@ export function toFileItem(file: {
   category: FileCategory;
   mimeType: string;
   size: bigint;
+  storageType: StorageType;
   uploaderId: bigint | null;
   uploaderUsername: string;
   uploadedAt: Date;
@@ -34,6 +39,7 @@ export function toFileItem(file: {
     category: file.category,
     mimeType: file.mimeType,
     size: bigIntToNumber(file.size),
+    storageType: file.storageType,
     uploaderId: file.uploaderId === null ? null : bigIntToId(file.uploaderId),
     uploaderUsername: file.uploaderUsername,
     uploadedAt: file.uploadedAt.toISOString(),

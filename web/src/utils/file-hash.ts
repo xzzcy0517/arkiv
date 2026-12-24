@@ -1,6 +1,38 @@
 import { createAbortError } from './abort';
 import type { FileHashResult } from '../workers/hash-core';
-import type { HashWorkerRequest, HashWorkerResponse } from '../workers/hash-protocol';
+import type {
+  HashFileResponse,
+  HashWorkerRequest,
+  HashWorkerResponse,
+} from '../workers/hash-protocol';
+
+export type { FileHashResult } from '../workers/hash-core';
+
+const CRC64_DECIMAL_PATTERN = /^(0|[1-9][0-9]*)$/;
+const CRC64_MAX = 18446744073709551615n;
+
+/** 校验 Worker 返回的 CRC64-ECMA 无符号 64 位十进制字符串（与后端校验口径一致）。 */
+function isValidFileCrc64Decimal(value: unknown): value is string {
+  if (typeof value !== 'string' || !CRC64_DECIMAL_PATTERN.test(value) || value.length > 20) {
+    return false;
+  }
+  return BigInt(value) <= CRC64_MAX;
+}
+
+function parseFileHashResponse(message: HashFileResponse): FileHashResult {
+  if (
+    typeof message.fileHash !== 'string' ||
+    typeof message.fingerprint !== 'string' ||
+    !isValidFileCrc64Decimal(message.fileCrc64)
+  ) {
+    throw new Error('哈希计算线程返回了无效的结果');
+  }
+  return {
+    fileHash: message.fileHash,
+    fingerprint: message.fingerprint,
+    fileCrc64: message.fileCrc64,
+  };
+}
 
 export interface HashOptions {
   signal?: AbortSignal;
@@ -31,10 +63,18 @@ function handleMessage(event: MessageEvent<HashWorkerResponse>): void {
   pendingJobs.delete(message.id);
   job.cleanup();
   if (message.type === 'file-hash') {
-    job.resolve({ fileHash: message.fileHash, fingerprint: message.fingerprint });
+    try {
+      job.resolve(parseFileHashResponse(message));
+    } catch (error) {
+      job.reject(error);
+    }
     return;
   }
   if (message.type === 'md5') {
+    if (typeof message.checksum !== 'string') {
+      job.reject(new Error('哈希计算线程返回了无效的结果'));
+      return;
+    }
     job.resolve(message.checksum);
     return;
   }
@@ -52,8 +92,12 @@ function rejectAll(error: Error): void {
   }
   pendingJobs.clear();
   if (worker) {
-    worker.terminate();
+    const staleWorker = worker;
     worker = null;
+    staleWorker.onmessage = null;
+    staleWorker.onerror = null;
+    staleWorker.onmessageerror = null;
+    staleWorker.terminate();
   }
 }
 
@@ -111,11 +155,20 @@ function submitJob<T extends FileHashResult | string>(
       onProgress: options?.onProgress,
       cleanup,
     });
-    targetWorker.postMessage(createRequest(id));
+    try {
+      targetWorker.postMessage(createRequest(id));
+    } catch (error) {
+      const pending = pendingJobs.get(id);
+      if (pending) {
+        pendingJobs.delete(id);
+        pending.cleanup();
+      }
+      reject(error instanceof Error ? error : new Error('哈希计算请求发送失败'));
+    }
   });
 }
 
-/** 在 Web Worker 中增量计算整文件 SHA-256 与指纹。 */
+/** 在 Web Worker 中增量计算整文件 SHA-256、指纹与 CRC64-ECMA。 */
 export function computeFileFingerprint(file: File, options?: HashOptions): Promise<FileHashResult> {
   return submitJob<FileHashResult>(
     (id) => ({ type: 'hash-file', id, file }),

@@ -12,7 +12,15 @@ const userStore = useUserStore();
 
 const passwordDialogVisible = ref(false);
 
-const activeMenu = computed(() => (route.path.startsWith('/admins') ? '/admins' : '/files'));
+const activeMenu = computed(() => {
+  if (route.path.startsWith('/admins')) {
+    return '/admins';
+  }
+  if (route.path.startsWith('/settings')) {
+    return '/settings/storage';
+  }
+  return '/files';
+});
 
 const displayName = computed(() => {
   const user = userStore.user;
@@ -54,6 +62,9 @@ function handleCommand(command: string | number | object): void {
         >
           <el-menu-item index="/files">文件管理</el-menu-item>
           <el-menu-item v-if="userStore.isSuperAdmin" index="/admins">管理员管理</el-menu-item>
+          <el-menu-item v-if="userStore.isSuperAdmin" index="/settings/storage"
+            >系统设置</el-menu-item
+          >
         </el-menu>
       </div>
       <div class="header-right">

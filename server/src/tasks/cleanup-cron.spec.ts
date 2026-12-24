@@ -3,15 +3,21 @@ import { Test } from '@nestjs/testing';
 import { createHash } from 'node:crypto';
 import { configureApplication } from '../app.setup';
 import { PrismaService } from '../prisma/prisma.service';
+import { OSS_CLIENT } from '../storage/oss/oss-client.types';
 import { StorageService } from '../storage/storage.types';
 import { resetTestDatabase } from '../test-utils/database';
+import { OssFakeClient } from '../test-utils/oss-fake.client';
 import { resetTestStorage } from '../test-utils/storage';
 
 describe('清理定时任务自动执行', () => {
   it('按 CLEANUP_CRON 周期自动清理过期上传会话与登录会话', async () => {
     process.env.CLEANUP_CRON = '*/1 * * * * *';
     const { AppModule } = await import('../app.module');
-    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    const ossFake = new OssFakeClient({ bucket: 'arkiv-cleanup-cron-test-bucket' });
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(OSS_CLIENT)
+      .useValue(ossFake)
+      .compile();
     const app = moduleRef.createNestApplication<NestExpressApplication>();
     configureApplication(app);
     await app.init();

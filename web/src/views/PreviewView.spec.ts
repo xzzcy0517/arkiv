@@ -2,27 +2,35 @@
 import { createPinia, setActivePinia } from 'pinia';
 import { createMemoryHistory, createRouter, Router } from 'vue-router';
 import { flushPromises, shallowMount } from '@vue/test-utils';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FileItem } from '../types';
 
 const mocks = vi.hoisted(() => ({
   getFile: vi.fn(),
   deleteFile: vi.fn(),
+  getFileSignedUrl: vi.fn(),
   confirmDeleteFile: vi.fn(),
+  downloadFile: vi.fn(),
 }));
 
 vi.mock('../api/files', () => ({
   getFile: (...args: unknown[]) => mocks.getFile(...args),
   deleteFile: (...args: unknown[]) => mocks.deleteFile(...args),
+  getFileContentUrl: (id: string) => `/api/files/${encodeURIComponent(id)}/content`,
+  getFileSignedUrl: (...args: unknown[]) => mocks.getFileSignedUrl(...args),
 }));
 vi.mock('../utils/confirm', () => ({
   confirmDeleteFile: (...args: unknown[]) => mocks.confirmDeleteFile(...args),
+}));
+vi.mock('../utils/download', () => ({
+  downloadFile: (...args: unknown[]) => mocks.downloadFile(...args),
 }));
 vi.mock('element-plus', () => ({
   ElMessage: { success: vi.fn() },
 }));
 
 import { ApiError } from '../api/http';
+import { formatDateTime } from '../utils/date';
 import PreviewView from './PreviewView.vue';
 import PdfPreview from '../components/PdfPreview.vue';
 import ImagePreview from '../components/ImagePreview.vue';
@@ -37,6 +45,7 @@ function makeFile(overrides: Partial<FileItem> = {}): FileItem {
     category: 'PDF',
     mimeType: 'application/pdf',
     size: 1024,
+    storageType: 'LOCAL',
     uploaderId: '1',
     uploaderUsername: 'admin',
     uploadedAt: '2026-12-14T13:00:00.000Z',
@@ -54,6 +63,7 @@ const buttonStub = {
 
 async function mountPreview(
   path = '/files/12/preview',
+  options: { backPath?: string } = {},
 ): Promise<{ wrapper: ReturnType<typeof shallowMount>; router: Router }> {
   setActivePinia(createPinia());
   const router = createRouter({
@@ -67,6 +77,10 @@ async function mountPreview(
       },
     ],
   });
+  if (options.backPath) {
+    await router.push(options.backPath);
+    window.history.replaceState({ back: options.backPath }, '');
+  }
   await router.push(path);
   await router.isReady();
   const wrapper = shallowMount(PreviewView, {
@@ -97,13 +111,82 @@ describe('预览页面', () => {
     vi.clearAllMocks();
   });
 
-  it('按分类渲染对应预览组件并展示文件信息', async () => {
-    mocks.getFile.mockResolvedValue(makeFile());
+  afterEach(() => {
+    window.history.replaceState(null, '');
+  });
+
+  it('按分类渲染对应预览组件并展示文件名、大小、上传人、上传时间、类型与存储位置', async () => {
+    const file = makeFile();
+    mocks.getFile.mockResolvedValue(file);
     const { wrapper } = await mountPreview();
     expect(mocks.getFile).toHaveBeenCalledWith('12');
-    expect(wrapper.text()).toContain('示例文件.pdf');
-    expect(wrapper.text()).toContain('admin');
+    expect(wrapper.find('.preview-file-name').text()).toBe('示例文件.pdf');
+    expect(wrapper.find('.preview-size').text()).toBe('大小：1 KB');
+    expect(wrapper.find('.preview-uploader').text()).toBe('上传人：admin');
+    expect(wrapper.find('.preview-uploaded-at').text()).toBe(
+      `上传时间：${formatDateTime(file.uploadedAt)}`,
+    );
+    expect(wrapper.find('.preview-category').text()).toBe('类型：PDF');
+    expect(wrapper.find('.preview-storage').text()).toBe('存储位置：本地');
     expect(wrapper.findComponent(PdfPreview).exists()).toBe(true);
+    expect(mocks.getFileSignedUrl).not.toHaveBeenCalled();
+  });
+
+  it('OSS 文件在信息区展示存储位置「阿里云 OSS」，下载与删除入口保持不变', async () => {
+    const file = makeFile({
+      storageType: 'OSS',
+      originalName: '年度报告.pdf',
+      size: 2 * 1024 * 1024,
+    });
+    mocks.getFile.mockResolvedValue(file);
+    const { wrapper } = await mountPreview();
+    expect(wrapper.find('.preview-file-name').text()).toBe('年度报告.pdf');
+    expect(wrapper.find('.preview-size').text()).toBe('大小：2 MB');
+    expect(wrapper.find('.preview-storage').text()).toBe('存储位置：阿里云 OSS');
+    expect(wrapper.find('.preview-category').text()).toBe('类型：PDF');
+
+    const buttons = wrapper.findAll('button');
+    expect(buttons.some((button) => button.text() === '下载源文件')).toBe(true);
+    expect(buttons.some((button) => button.text() === '删除')).toBe(true);
+
+    const downloadButton = buttons.find((button) => button.text() === '下载源文件');
+    await downloadButton?.trigger('click');
+    expect(mocks.downloadFile).toHaveBeenCalledWith('12');
+  });
+
+  it('本地文件下载入口与 OSS 一致调用统一下载流程', async () => {
+    mocks.getFile.mockResolvedValue(
+      makeFile({ id: '7', originalName: '本地 报告(终稿).pdf', storageType: 'LOCAL' }),
+    );
+    const { wrapper } = await mountPreview('/files/7/preview');
+    const downloadButton = wrapper
+      .findAll('button')
+      .find((button) => button.text() === '下载源文件');
+    expect(downloadButton).toBeDefined();
+    await downloadButton?.trigger('click');
+    expect(mocks.downloadFile).toHaveBeenCalledWith('7');
+  });
+
+  it('返回文件列表时使用历史现场，保留筛选 URL query', async () => {
+    const backPath = `/files?keyword=${encodeURIComponent('年度报告')}&category=PDF&storageType=OSS&cursor=cursor-2&cursors=,cursor-2`;
+    mocks.getFile.mockResolvedValue(makeFile({ storageType: 'OSS' }));
+    const { wrapper, router } = await mountPreview('/files/12/preview', { backPath });
+
+    const backButton = wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('返回文件列表'));
+    expect(backButton).toBeDefined();
+    await backButton?.trigger('click');
+    await flushPromises();
+
+    expect(router.currentRoute.value.fullPath).toBe(backPath);
+    expect(router.currentRoute.value.query).toMatchObject({
+      keyword: '年度报告',
+      category: 'PDF',
+      storageType: 'OSS',
+      cursor: 'cursor-2',
+      cursors: ',cursor-2',
+    });
   });
 
   it.each([

@@ -122,6 +122,36 @@ describe('路由守卫', () => {
     expect(mocks.warning).toHaveBeenCalledWith('没有权限访问该页面');
   });
 
+  it('超级管理员可进入系统设置路由', async () => {
+    mocks.fetchSetupStatus.mockResolvedValue({ initialized: true });
+    mocks.fetchMe.mockResolvedValue(superAdmin);
+    const router = await createGuardRouter();
+    await router.push('/settings/storage');
+    expect(router.currentRoute.value.path).toBe('/settings/storage');
+    expect(router.currentRoute.value.name).toBe('settings-storage');
+    expect(mocks.warning).not.toHaveBeenCalled();
+    expect(mocks.error).not.toHaveBeenCalled();
+  });
+
+  it('子管理员访问 /settings/storage 被重定向到 /files 并提示无权限', async () => {
+    mocks.fetchSetupStatus.mockResolvedValue({ initialized: true });
+    mocks.fetchMe.mockResolvedValue(subAdmin);
+    const router = await createGuardRouter();
+    expect(router.currentRoute.value.path).toBe('/files');
+    await router.push('/settings/storage');
+    expect(router.currentRoute.value.path).toBe('/files');
+    expect(mocks.warning).toHaveBeenCalledWith('没有权限访问该页面');
+  });
+
+  it('未登录访问 /settings/storage 跳转登录页并携带 redirect', async () => {
+    mocks.fetchSetupStatus.mockResolvedValue({ initialized: true });
+    mocks.fetchMe.mockRejectedValue(new ApiError('UNAUTHENTICATED', '请先登录', 401));
+    const router = await createGuardRouter();
+    await router.push('/settings/storage');
+    expect(router.currentRoute.value.path).toBe('/login');
+    expect(router.currentRoute.value.query.redirect).toBe('/settings/storage');
+  });
+
   it('未登录访问未知路径显示 404 页面', async () => {
     mocks.fetchSetupStatus.mockResolvedValue({ initialized: true });
     mocks.fetchMe.mockRejectedValue(new ApiError('UNAUTHENTICATED', '请先登录', 401));

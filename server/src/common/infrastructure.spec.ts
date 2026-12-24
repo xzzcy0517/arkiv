@@ -3,6 +3,7 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
 import { AppModule } from '../app.module';
 import { configureApplication } from '../app.setup';
+import { PrismaService } from '../prisma/prisma.service';
 
 describe('后端基础设施集成', () => {
   let app: NestExpressApplication;
@@ -18,6 +19,11 @@ describe('后端基础设施集成', () => {
     await app.close();
   });
 
+  beforeEach(async () => {
+    // 健康检查依赖 system_settings 中的当前存储模式，重置为未配置（默认 LOCAL）以保持用例独立
+    await app.get(PrismaService).systemSetting.deleteMany();
+  });
+
   it('GET /api/health 返回 200 与检查结果，带安全头与 requestId', async () => {
     const res = await request(app.getHttpServer())
       .get('/api/health')
@@ -26,6 +32,7 @@ describe('后端基础设施集成', () => {
     expect(res.body).toMatchObject({
       status: 'ok',
       checks: { database: 'ok', storage: 'ok' },
+      storage: { mode: 'LOCAL', ready: true },
     });
     expect(res.headers['x-request-id']).toBe('test-req-123');
     expect(res.headers['cache-control']).toBe('no-store');

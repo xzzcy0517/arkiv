@@ -35,6 +35,12 @@ export const routes: RouteRecordRaw[] = [
         component: () => import('../views/AdminsView.vue'),
         meta: { requiresSuperAdmin: true },
       },
+      {
+        path: 'settings/storage',
+        name: 'settings-storage',
+        component: () => import('../views/StorageSettingsView.vue'),
+        meta: { requiresSuperAdmin: true },
+      },
     ],
   },
   {

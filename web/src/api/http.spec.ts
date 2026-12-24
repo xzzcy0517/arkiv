@@ -7,7 +7,7 @@ vi.mock('element-plus', () => ({
   ElMessage: (options: unknown) => messageMock(options),
 }));
 
-import { ApiError, get, http, setUnauthorizedHandler } from './http';
+import { ApiError, get, http, notifyUnauthorized, setUnauthorizedHandler } from './http';
 
 function failureResponse(
   config: InternalAxiosRequestConfig,
@@ -85,6 +85,15 @@ describe('HTTP 请求层', () => {
     ).rejects.toMatchObject({ code: 'UNAUTHENTICATED' });
     expect(messageMock).not.toHaveBeenCalled();
     expect(unauthorized).not.toHaveBeenCalled();
+  });
+
+  it('notifyUnauthorized 主动触发已注册的登录失效处理', () => {
+    notifyUnauthorized();
+    expect(unauthorized).toHaveBeenCalledTimes(1);
+
+    setUnauthorizedHandler(null);
+    expect(() => notifyUnauthorized()).not.toThrow();
+    expect(unauthorized).toHaveBeenCalledTimes(1);
   });
 
   it('网络异常与超时返回中文提示', async () => {

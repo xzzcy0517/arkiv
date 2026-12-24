@@ -20,6 +20,11 @@ enum UserStatus {
   DISABLED
 }
 
+enum StorageType {
+  LOCAL
+  OSS
+}
+
 enum FileCategory {
   PDF
   WORD
@@ -51,9 +56,10 @@ model User {
   createdAt    DateTime   @default(now()) @map("created_at") @db.DateTime(3)
   updatedAt    DateTime   @updatedAt @map("updated_at") @db.DateTime(3)
 
-  authSessions   AuthSession[]
-  uploadedFiles  File[]
-  uploadSessions UploadSession[]
+  authSessions          AuthSession[]
+  uploadedFiles         File[]
+  uploadSessions        UploadSession[]
+  updatedSystemSettings SystemSetting[] @relation("SystemSettingUpdatedBy")
 
   @@map("users")
 }
@@ -78,6 +84,7 @@ model AuthSession {
 model File {
   id               BigInt       @id @default(autoincrement()) @db.UnsignedBigInt
   originalName     String       @unique @map("original_name") @db.VarChar(255)
+  storageType      StorageType  @default(LOCAL) @map("storage_type")
   storageKey       String       @unique @map("storage_key") @db.VarChar(255)
   extension        String       @db.VarChar(32)
   category         FileCategory
@@ -95,6 +102,7 @@ model File {
 
   @@index([uploadedAt, id])
   @@index([category, uploadedAt, id])
+  @@index([storageType, uploadedAt, id])
   @@index([uploaderId])
   @@map("files")
 }
@@ -109,6 +117,11 @@ model UploadSession {
   chunkSize       Int                 @map("chunk_size")
   totalChunks     Int                 @map("total_chunks")
   fileHash        String              @map("file_hash") @db.Char(64)
+  storageType     StorageType         @default(LOCAL) @map("storage_type")
+  ossUploadId     String?             @map("oss_upload_id") @db.VarChar(255)
+  ossObjectKey    String?             @map("oss_object_key") @db.VarChar(512)
+  ossBucket       String?             @map("oss_bucket") @db.VarChar(64)
+  fileCrc64       String?             @map("file_crc64") @db.VarChar(20)
   status          UploadSessionStatus @default(ACTIVE)
   expiresAt       DateTime            @map("expires_at") @db.DateTime(3)
   completedFileId BigInt?             @map("completed_file_id") @db.UnsignedBigInt
@@ -121,6 +134,7 @@ model UploadSession {
 
   @@index([userId, fingerprint, status, expiresAt])
   @@index([status, expiresAt])
+  @@index([storageType, status, expiresAt])
   @@index([completedFileId])
   @@map("upload_sessions")
 }
@@ -132,6 +146,7 @@ model UploadChunk {
   chunkIndex Int      @map("chunk_index")
   chunkSize  Int      @map("chunk_size")
   checksum   String   @db.Char(32)
+  etag       String?  @db.VarChar(128)
   storageKey String   @map("storage_key") @db.VarChar(255)
   createdAt  DateTime @default(now()) @map("created_at") @db.DateTime(3)
 
@@ -145,5 +160,34 @@ model UploadChunk {
 /// 初始化并发锁表（固定单行 id=1，1.2 setup 事务内 FOR UPDATE 串行化）
 model SetupState {
   id Int @id
+
   @@map("setup_state")
+}
+
+/// 系统键值设置（如 storage.mode；不存储任何 OSS 密钥或临时凭证）
+model SystemSetting {
+  key       String   @id @db.VarChar(64)
+  value     String   @db.VarChar(255)
+  updatedBy BigInt?  @map("updated_by") @db.UnsignedBigInt
+  updatedAt DateTime @updatedAt @map("updated_at") @db.DateTime(3)
+
+  updater User? @relation("SystemSettingUpdatedBy", fields: [updatedBy], references: [id], onDelete: SetNull)
+
+  @@map("system_settings")
+}
+
+/// OSS 对象删除待办任务（删除记录后重试 DeleteObject，避免丢失待清理对象）
+model StorageDeletionTask {
+  id          BigInt      @id @default(autoincrement()) @db.UnsignedBigInt
+  storageType StorageType @map("storage_type")
+  storageKey  String      @map("storage_key") @db.VarChar(512)
+  attempts    Int         @default(0)
+  lastError   String?     @map("last_error") @db.VarChar(512)
+  nextRetryAt DateTime?   @map("next_retry_at") @db.DateTime(3)
+  createdAt   DateTime    @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt   DateTime    @updatedAt @map("updated_at") @db.DateTime(3)
+
+  @@unique([storageType, storageKey])
+  @@index([nextRetryAt])
+  @@map("storage_deletion_tasks")
 }

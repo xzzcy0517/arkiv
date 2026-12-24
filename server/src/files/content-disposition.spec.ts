@@ -27,4 +27,20 @@ describe('Content-Disposition 文件名编码', () => {
     const header = buildContentDisposition('inline', 'bad\r\nname.txt');
     expect(header).not.toMatch(/[\r\n]/);
   });
+
+  it('CRLF 与引号/反斜杠在响应头和 OSS 解码参数中均不可注入', () => {
+    const header = buildContentDisposition('attachment', '恶意\r\nX-Injected: 1"\\;报告.txt');
+    // 头部只允许单行 ASCII；控制字符需在编码前删除（不能以 %0D/%0A 留给 OSS 解码）
+    expect(header).not.toMatch(/[\r\n]/);
+    expect(header).not.toMatch(/%0D|%0A/i);
+    expect(header).not.toMatch(/[^\x20-\x7e]/);
+    const match = /^attachment; filename="([^"]*)"; filename\*=UTF-8''(\S+)$/.exec(header);
+    expect(match).not.toBeNull();
+    const [, fallback, encoded] = match as unknown as [string, string, string];
+    expect(fallback).not.toMatch(/["\\\r\n]/);
+    expect(encoded).not.toMatch(/%0D|%0A/i);
+    expect(encoded).toContain('%E6%8A%A5%E5%91%8A');
+    expect(encoded).toContain('X-Injected%3A%201');
+    expect(encoded).not.toContain('X-Injected: 1');
+  });
 });

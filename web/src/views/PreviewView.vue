@@ -12,7 +12,7 @@ import type { FileItem } from '../types';
 import { confirmDeleteFile } from '../utils/confirm';
 import { formatDateTime } from '../utils/date';
 import { downloadFile } from '../utils/download';
-import { getCategoryLabel } from '../utils/file';
+import { formatFileSize, getCategoryLabel, getStorageLabel } from '../utils/file';
 
 const route = useRoute();
 const router = useRouter();
@@ -64,7 +64,7 @@ function goBackToList(): void {
 
 function handleDownload(): void {
   if (file.value) {
-    downloadFile(file.value.id);
+    void downloadFile(file.value.id);
   }
 }
 
@@ -128,9 +128,11 @@ onMounted(() => {
           </div>
           <h2 class="preview-file-name" :title="file.originalName">{{ file.originalName }}</h2>
           <div class="preview-meta">
-            <span>上传人：{{ file.uploaderUsername }}</span>
-            <span>上传时间：{{ formatDateTime(file.uploadedAt) }}</span>
-            <span>类型：{{ getCategoryLabel(file.category) }}</span>
+            <span class="preview-size">大小：{{ formatFileSize(file.size) }}</span>
+            <span class="preview-uploader">上传人：{{ file.uploaderUsername }}</span>
+            <span class="preview-uploaded-at">上传时间：{{ formatDateTime(file.uploadedAt) }}</span>
+            <span class="preview-category">类型：{{ getCategoryLabel(file.category) }}</span>
+            <span class="preview-storage">存储位置：{{ getStorageLabel(file.storageType) }}</span>
           </div>
         </div>
         <div class="preview-actions">

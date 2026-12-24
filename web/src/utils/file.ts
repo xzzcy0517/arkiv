@@ -1,4 +1,4 @@
-import type { FileCategory } from '../types';
+import type { FileCategory, StorageType } from '../types';
 
 export const FILE_CATEGORY_LABELS: Record<FileCategory, string> = {
   PDF: 'PDF',
@@ -33,6 +33,18 @@ export const FILE_CATEGORY_OPTIONS: Array<{ label: string; value: FileCategory }
   { label: '其他', value: 'OTHER' },
 ];
 
+/** 文件列表与预览信息区展示的存储位置文案（与类型标签风格一致）。 */
+export const FILE_STORAGE_LABELS: Record<StorageType, string> = {
+  LOCAL: '本地',
+  OSS: '阿里云 OSS',
+};
+
+/** 存储类型筛选项（不含「全部」空值项，由页面按场景提供）。 */
+export const FILE_STORAGE_OPTIONS: Array<{ label: string; value: StorageType }> = [
+  { label: FILE_STORAGE_LABELS.LOCAL, value: 'LOCAL' },
+  { label: FILE_STORAGE_LABELS.OSS, value: 'OSS' },
+];
+
 const SIZE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB'] as const;
 
 /**
@@ -57,6 +69,10 @@ export function formatFileSize(bytes: number): string {
 
 export function getCategoryLabel(category: FileCategory): string {
   return FILE_CATEGORY_LABELS[category] ?? '其他';
+}
+
+export function getStorageLabel(storageType: StorageType): string {
+  return FILE_STORAGE_LABELS[storageType] ?? '—';
 }
 
 const EXTENSION_CATEGORY_MAP: Record<string, FileCategory> = {
@@ -105,4 +121,37 @@ export function extractExtension(fileName: string): string {
 /** 根据文件名推断展示用文件分类（仅前端图标/标签使用）。 */
 export function categoryFromFileName(fileName: string): FileCategory {
   return EXTENSION_CATEGORY_MAP[extractExtension(fileName)] ?? 'OTHER';
+}
+
+function normalizeExtensionValue(raw: unknown): string {
+  if (typeof raw !== 'string') {
+    return '';
+  }
+  return raw.trim().replace(/^\.+/, '').toLowerCase();
+}
+
+function normalizeMimeEssence(raw: unknown): string {
+  if (typeof raw !== 'string') {
+    return '';
+  }
+  return (raw.split(';', 1)[0] ?? '').trim().toLowerCase();
+}
+
+/**
+ * 是否为 SVG 主动内容：与后端 file-preview-policy 判定保持一致。
+ * 识别扩展名/原始文件名扩展名为 svg（不区分大小写），或 MIME 为 image/svg+xml（含 svgz 映射）。
+ * OSS SVG 必须走 /content 服务端代理，不能申请签名 URL 直连。
+ */
+export function isSvgFile(file: {
+  extension?: string | null;
+  originalName?: string | null;
+  mimeType?: string | null;
+}): boolean {
+  if (normalizeExtensionValue(file.extension) === 'svg') {
+    return true;
+  }
+  if (extractExtension(file.originalName ?? '') === 'svg') {
+    return true;
+  }
+  return normalizeMimeEssence(file.mimeType) === 'image/svg+xml';
 }

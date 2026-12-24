@@ -78,4 +78,64 @@ describe('AllExceptionsFilter', () => {
     filter.catch(new Error('boom'), host);
     expect(res.destroy).toHaveBeenCalled();
   });
+
+  it('内部错误码 OSS_DELETE_FAILED 不直接暴露给调用方', () => {
+    const filter = new AllExceptionsFilter(logger);
+    const { host, res } = createHost();
+    filter.catch(
+      new AppException(
+        ErrorCode.OSS_DELETE_FAILED,
+        '删除失败 Authorization: OSS LTAI5tMockAccessKeyId123456:mockSig',
+        409,
+      ),
+      host,
+    );
+    expect(res.statusCode).toBe(500);
+    expect(res.body).toEqual({
+      code: 'INTERNAL_ERROR',
+      message: '服务器内部错误，请稍后重试',
+    });
+    expect(JSON.stringify(res.body)).not.toContain('OSS_DELETE_FAILED');
+    const serializedLog = JSON.stringify(errorLogger.mock.calls);
+    expect(serializedLog).toContain('OSS_DELETE_FAILED');
+    expect(serializedLog).not.toContain('LTAI5tMockAccessKeyId123456');
+    expect(serializedLog).not.toContain('mockSig');
+  });
+
+  it('未预期异常含 OSS 凭证/签名/Authorization 时响应与日志均脱敏', () => {
+    const filter = new AllExceptionsFilter(logger);
+    const { host, res } = createHost(
+      '/api/upload?Signature=mockQuerySig&OSSAccessKeyId=LTAI5tMockAccessKeyId123456',
+    );
+    const rawError = new Error(
+      [
+        'OSS failed AccessKeyId=LTAI5tMockAccessKeyId123456',
+        'AccessKeySecret=mockAccessKeySecretValue1234567890',
+        'SecurityToken=CAISmockSecurityTokenValue',
+        'url=https://oss.iwujiang.cc/arkiv/x?OSSAccessKeyId=LTAI5tMockAccessKeyId123456&Signature=mockSignatureValue',
+        'Authorization: OSS LTAI5tMockAccessKeyId123456:mockAuthorizationSignature',
+        'Cookie: arkiv_session=mockCookieValue',
+      ].join('\n'),
+    );
+    filter.catch(rawError, host);
+
+    expect(res.statusCode).toBe(500);
+    expect(res.body).toEqual({
+      code: 'INTERNAL_ERROR',
+      message: '服务器内部错误，请稍后重试',
+    });
+    const serializedLog = JSON.stringify(errorLogger.mock.calls);
+    for (const secret of [
+      'LTAI5tMockAccessKeyId123456',
+      'mockAccessKeySecretValue1234567890',
+      'CAISmockSecurityTokenValue',
+      'mockSignatureValue',
+      'mockAuthorizationSignature',
+      'mockCookieValue',
+      'mockQuerySig',
+    ]) {
+      expect(serializedLog).not.toContain(secret);
+    }
+    expect(serializedLog).toContain('/api/upload?Signature=[REDACTED]');
+  });
 });

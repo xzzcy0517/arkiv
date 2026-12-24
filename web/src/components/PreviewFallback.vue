@@ -1,17 +1,41 @@
 <script setup lang="ts">
 import { downloadFile } from '../utils/download';
 
-const props = defineProps<{
-  fileId: string;
-  message: string;
+const props = withDefaults(
+  defineProps<{
+    fileId: string;
+    message: string;
+    /** 仅 OSS 预览失败时展示重试入口（本地保持原兜底行为）。 */
+    showRetry?: boolean;
+    retryLabel?: string;
+  }>(),
+  {
+    showRetry: false,
+    retryLabel: '重试',
+  },
+);
+
+const emit = defineEmits<{
+  (event: 'retry'): void;
 }>();
+
+function handleRetry(): void {
+  emit('retry');
+}
 </script>
 
 <template>
   <div class="preview-fallback">
     <div class="fallback-icon">!</div>
     <p class="fallback-message">{{ props.message }}</p>
-    <el-button type="primary" @click="downloadFile(props.fileId)">下载源文件</el-button>
+    <div class="fallback-actions">
+      <el-button v-if="props.showRetry" class="fallback-retry" @click="handleRetry">
+        {{ props.retryLabel }}
+      </el-button>
+      <el-button type="primary" class="fallback-download" @click="downloadFile(props.fileId)">
+        下载源文件
+      </el-button>
+    </div>
   </div>
 </template>
 
@@ -45,5 +69,13 @@ const props = defineProps<{
   font-size: 15px;
   color: #303133;
   text-align: center;
+}
+
+.fallback-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
 }
 </style>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
-import { getFileContentUrl } from '../api/files';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { FileItem } from '../types';
+import { usePreviewResourceUrl } from '../utils/preview-resource';
 import PreviewFallback from './PreviewFallback.vue';
 
 const props = defineProps<{ file: FileItem }>();
@@ -9,10 +9,18 @@ const props = defineProps<{ file: FileItem }>();
 const containerRef = ref<HTMLElement | null>(null);
 const scale = ref(1);
 const loaded = ref(false);
-const failed = ref(false);
+const mediaFailed = ref(false);
 const fullscreen = ref(false);
+const attempt = ref(0);
 
-const contentUrl = computed(() => getFileContentUrl(props.file.id));
+const {
+  url,
+  errorMessage: urlError,
+  usingSignedUrl,
+  resolveUrl,
+} = usePreviewResourceUrl(() => props.file);
+
+const isOss = computed(() => props.file.storageType === 'OSS');
 
 const imageStyle = computed(() => {
   if (scale.value === 1) {
@@ -24,6 +32,45 @@ const imageStyle = computed(() => {
     width: `${Math.round(scale.value * 100)}%`,
   };
 });
+
+const fallbackMessage = computed(() => {
+  if (urlError.value) {
+    return urlError.value;
+  }
+  if (!mediaFailed.value) {
+    return '';
+  }
+  if (usingSignedUrl.value) {
+    return '图片加载失败，可能是签名地址已过期或文件不可用，无法预览，请下载查看';
+  }
+  return '图片加载失败，无法预览，请下载查看';
+});
+
+const failed = computed(() => Boolean(fallbackMessage.value));
+
+async function startLoad(): Promise<void> {
+  attempt.value += 1;
+  loaded.value = false;
+  mediaFailed.value = false;
+  await resolveUrl();
+}
+
+function handleLoad(): void {
+  loaded.value = true;
+  mediaFailed.value = false;
+}
+
+function handleError(): void {
+  loaded.value = false;
+  mediaFailed.value = true;
+}
+
+function handleRetry(): void {
+  if (!isOss.value) {
+    return;
+  }
+  void startLoad();
+}
 
 function zoomIn(): void {
   scale.value = Math.min(5, Math.round((scale.value + 0.25) * 100) / 100);
@@ -51,8 +98,16 @@ function handleFullscreenChange(): void {
   fullscreen.value = document.fullscreenElement === containerRef.value;
 }
 
+watch(
+  () => [props.file.id, props.file.storageType] as const,
+  () => {
+    void startLoad();
+  },
+);
+
 onMounted(() => {
   document.addEventListener('fullscreenchange', handleFullscreenChange);
+  void startLoad();
 });
 
 onBeforeUnmount(() => {
@@ -73,17 +128,24 @@ onBeforeUnmount(() => {
       </el-button-group>
       <span class="zoom-indicator">{{ Math.round(scale * 100) }}%</span>
     </div>
-    <div v-if="failed" class="preview-body">
-      <PreviewFallback :file-id="props.file.id" message="图片加载失败，无法预览，请下载查看" />
+    <div v-if="fallbackMessage" class="preview-body">
+      <PreviewFallback
+        :file-id="props.file.id"
+        :message="fallbackMessage"
+        :show-retry="isOss"
+        @retry="handleRetry"
+      />
     </div>
     <div v-else class="preview-body image-stage" v-loading="!loaded">
       <img
-        :src="contentUrl"
+        v-if="url"
+        :key="attempt"
+        :src="url"
         :alt="props.file.originalName"
         :style="imageStyle"
         class="preview-image"
-        @load="loaded = true"
-        @error="failed = true"
+        @load="handleLoad"
+        @error="handleError"
       />
     </div>
   </div>

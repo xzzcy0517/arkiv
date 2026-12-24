@@ -168,6 +168,84 @@ describe('下载与内联内容接口', () => {
     expect(head.text ?? '').toBe('');
   });
 
+  it('历史/异常原始文件名含 CR/LF 与引号：下载响应头编码清洗，不发生响应头注入', async () => {
+    const content = Buffer.from('legacy-malformed-name');
+    const originalName = '恶意\r\nX-Injected: 1"\\;报告.txt';
+    const file = await seedFile(
+      originalName,
+      content,
+      FileCategory.OTHER,
+      'txt',
+      'application/octet-stream',
+    );
+
+    const res = await request(ctx.app.getHttpServer())
+      .get(`/api/files/${file.id.toString()}/download`)
+      .set('Cookie', cookie);
+    expect(res.status).toBe(200);
+    expect(res.headers['x-injected']).toBeUndefined();
+    const disposition = String(res.headers['content-disposition'] ?? '');
+    expect(disposition).not.toMatch(/[\r\n]/);
+    expect(disposition).not.toMatch(/%0D|%0A/i);
+    const match = /^attachment; filename="([^"]*)"; filename\*=UTF-8''(\S+)$/.exec(disposition);
+    expect(match).not.toBeNull();
+    const [, fallback, encoded] = match as unknown as [string, string, string];
+    expect(fallback).not.toMatch(/["\\\r\n]/);
+    expect(encoded).toContain('X-Injected%3A%201');
+    expect(encoded).not.toContain('X-Injected: 1');
+  });
+
+  it('本地下载/预览 Range 回归：后缀 Range 206、非法 Range 416 且附件/内联文件名保持不变', async () => {
+    const content = Buffer.from('0123456789ABCDEF');
+    const originalName = 'Range 回归(1).bin';
+    const file = await seedFile(
+      originalName,
+      content,
+      FileCategory.OTHER,
+      'bin',
+      'application/octet-stream',
+    );
+    const server = ctx.app.getHttpServer();
+    const downloadUrl = `/api/files/${file.id.toString()}/download`;
+    const contentUrl = `/api/files/${file.id.toString()}/content`;
+
+    const downloadSuffix = await request(server)
+      .get(downloadUrl)
+      .set('Cookie', cookie)
+      .set('Range', 'bytes=-4');
+    expect(downloadSuffix.status).toBe(206);
+    expect(downloadSuffix.headers['content-range']).toBe('bytes 12-15/16');
+    expect(downloadSuffix.headers['content-length']).toBe('4');
+    expect(downloadSuffix.headers['content-disposition']).toMatch(/^attachment; filename="/);
+    expect(Buffer.from(downloadSuffix.body as Buffer).toString()).toBe('CDEF');
+
+    const downloadInvalid = await request(server)
+      .get(downloadUrl)
+      .set('Cookie', cookie)
+      .set('Range', 'bytes=16-20');
+    expect(downloadInvalid.status).toBe(416);
+    expect(downloadInvalid.headers['content-range']).toBe('bytes */16');
+    expect(downloadInvalid.body).toMatchObject({ code: 'RANGE_NOT_SATISFIABLE' });
+
+    const previewSuffix = await request(server)
+      .get(contentUrl)
+      .set('Cookie', cookie)
+      .set('Range', 'bytes=2-5');
+    expect(previewSuffix.status).toBe(206);
+    expect(previewSuffix.headers['content-range']).toBe('bytes 2-5/16');
+    // 非内联类型 /content 仍按附件语义返回，Range 与文件名规则与下载一致
+    expect(previewSuffix.headers['content-disposition']).toMatch(/^attachment; filename="/);
+    expect(previewSuffix.headers['content-disposition']).toContain("filename*=UTF-8''");
+    expect(Buffer.from(previewSuffix.body as Buffer).toString()).toBe('2345');
+
+    const previewInvalid = await request(server)
+      .get(contentUrl)
+      .set('Cookie', cookie)
+      .set('Range', 'bytes=99-');
+    expect(previewInvalid.status).toBe(416);
+    expect(previewInvalid.headers['content-range']).toBe('bytes */16');
+  });
+
   it('较大文件（2MB）流式下载与 Range/HEAD 读取一致', async () => {
     const size = 2 * 1024 * 1024;
     const content = Buffer.alloc(size);

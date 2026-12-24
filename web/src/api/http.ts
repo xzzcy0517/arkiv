@@ -46,6 +46,11 @@ export function setUnauthorizedHandler(handler: (() => void) | null): void {
   unauthorizedHandler = handler;
 }
 
+/** 主动触发已注册的登录失效处理（供 fetch 等非 axios 请求复用统一跳转）。 */
+export function notifyUnauthorized(): void {
+  unauthorizedHandler?.();
+}
+
 export const http = axios.create({
   baseURL: '/api',
   withCredentials: true,
@@ -96,7 +101,7 @@ http.interceptors.response.use(
       });
     }
     if (apiError.status === 401 && !config.skipAuthRedirect) {
-      unauthorizedHandler?.();
+      notifyUnauthorized();
     }
     return Promise.reject(apiError);
   },

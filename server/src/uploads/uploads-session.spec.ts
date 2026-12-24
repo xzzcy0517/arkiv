@@ -120,6 +120,7 @@ describe('上传会话查询与取消接口', () => {
     expect(res.status).toBe(200);
     expect(res.body).toEqual({
       sessionId: init.sessionId,
+      storageType: 'LOCAL',
       status: 'ACTIVE',
       originalName: '查询.bin',
       totalSize: 10,

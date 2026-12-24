@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import { useUploadStore, UploadTask, UploadTaskStatus } from '../stores/upload';
 import { formatDateTime } from '../utils/date';
 import { FILE_CATEGORY_BADGES, categoryFromFileName, formatFileSize } from '../utils/file';
+import { STORAGE_TYPE_LABELS, formatUploadDuration, formatUploadSpeed } from '../utils/upload';
+import UploadTargetInfo from './UploadTargetInfo.vue';
 
 const uploadStore = useUploadStore();
 const drawerVisible = ref(false);
@@ -57,6 +59,26 @@ function displayFileName(task: UploadTask): string {
   }
   return task.fileName;
 }
+
+function handleBeforeUnload(event: BeforeUnloadEvent): void {
+  if (!uploadStore.hasUnfinishedTasks) {
+    return;
+  }
+  event.preventDefault();
+  event.returnValue = '';
+}
+
+onMounted(() => {
+  if (typeof window !== 'undefined') {
+    window.addEventListener('beforeunload', handleBeforeUnload);
+  }
+});
+
+onBeforeUnmount(() => {
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('beforeunload', handleBeforeUnload);
+  }
+});
 
 const previousStatuses = new Map<string, UploadTaskStatus>();
 
@@ -134,6 +156,9 @@ watch(
           </el-button>
         </div>
       </template>
+      <div class="drawer-target-bar">
+        <UploadTargetInfo />
+      </div>
       <template v-if="uploadStore.tasks.length > 0">
         <div class="task-list">
           <div v-for="task in uploadStore.tasks" :key="task.id" class="task-item">
@@ -142,8 +167,19 @@ watch(
                 {{ FILE_CATEGORY_BADGES[category(task)] }}
               </span>
               <div class="task-main">
-                <div class="task-name" :title="displayFileName(task)">
-                  {{ displayFileName(task) }}
+                <div class="task-name-row">
+                  <div class="task-name" :title="displayFileName(task)">
+                    {{ displayFileName(task) }}
+                  </div>
+                  <el-tag
+                    v-if="task.storageType"
+                    size="small"
+                    :type="task.storageType === 'OSS' ? 'warning' : 'success'"
+                    effect="plain"
+                    class="task-storage-tag"
+                  >
+                    {{ STORAGE_TYPE_LABELS[task.storageType] }}
+                  </el-tag>
                 </div>
                 <div class="task-meta">
                   <span>{{ formatFileSize(task.size) }}</span>
@@ -269,6 +305,20 @@ watch(
                 已跳过 {{ task.resumedSkipped }} 个已完成分片
               </span>
             </div>
+            <div v-if="task.status === 'success' && task.durationMs !== null" class="task-stats">
+              <span class="task-duration"> 耗时 {{ formatUploadDuration(task.durationMs) }} </span>
+              <span class="task-stats-sep" aria-hidden="true">·</span>
+              <span class="task-speed">
+                平均速度 {{ formatUploadSpeed(task.averageBytesPerSecond) }}
+              </span>
+            </div>
+            <div
+              v-if="task.resumeNotice && task.status !== 'success'"
+              class="task-resume-notice"
+              role="status"
+            >
+              {{ task.resumeNotice }}
+            </div>
             <div
               v-if="task.status === 'success' && task.finalName && task.finalName !== task.fileName"
               class="task-renamed"
@@ -306,6 +356,12 @@ watch(
   color: #303133;
 }
 
+.drawer-target-bar {
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #ebeef5;
+}
+
 .task-list {
   display: flex;
   flex-direction: column;
@@ -331,12 +387,25 @@ watch(
   flex: 1;
 }
 
+.task-name-row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
+
 .task-name {
+  min-width: 0;
+  flex: 1;
   overflow: hidden;
   color: #303133;
   font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.task-storage-tag {
+  flex-shrink: 0;
 }
 
 .task-meta {
@@ -372,6 +441,30 @@ watch(
 
 .task-resumed {
   color: #409eff;
+}
+
+.task-stats {
+  display: flex;
+  flex-wrap: wrap;
+  margin-top: 4px;
+  align-items: center;
+  color: #606266;
+  font-size: 12px;
+  gap: 6px;
+}
+
+.task-stats-sep {
+  color: #c0c4cc;
+}
+
+.task-resume-notice {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: #fdf6ec;
+  color: #b88230;
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .task-renamed,

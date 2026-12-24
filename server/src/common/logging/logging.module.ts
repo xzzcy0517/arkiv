@@ -6,6 +6,14 @@ import { Request, Response } from 'express';
 import { AppConfigService } from '../../config/app-config.service';
 import { AppConfigModule } from '../../config/app-config.module';
 import { RequestWithId, resolveRequestId } from '../middleware/request-id.middleware';
+import {
+  LOG_REDACT_PATHS,
+  redactLogLine,
+  redactLogMessage,
+  redactLogRecord,
+  serializeLogErrorForPino,
+} from './log-redaction';
+import { REDACTED_VALUE, redactSensitiveText, redactSensitiveUrl } from './redact';
 
 function mapLogLevel(level: string): string {
   return level === 'verbose' ? 'trace' : level;
@@ -31,37 +39,34 @@ export function buildPinoHttpOptions(
         const request = req as IncomingMessage & {
           id?: string;
           originalUrl?: string;
+          headers?: Record<string, string | string[] | undefined>;
         };
+        const rawUrl = request.originalUrl ?? request.url ?? '';
+        const headers = request.headers ?? {};
+        const rawUserAgent = headers['user-agent'];
+        const userAgent = Array.isArray(rawUserAgent) ? rawUserAgent.join(' ') : rawUserAgent;
         return {
           id: request.id,
           method: request.method,
-          url: request.originalUrl ?? request.url,
-          userAgent: request.headers['user-agent'],
+          url: redactSensitiveUrl(typeof rawUrl === 'string' ? rawUrl : ''),
+          ...(typeof userAgent === 'string' ? { userAgent: redactSensitiveText(userAgent) } : {}),
         };
       },
       res: (res: ServerResponse) => ({ statusCode: res.statusCode }),
+      err: (err: unknown) => serializeLogErrorForPino(err),
+      msg: (msg: unknown) => redactLogMessage(msg),
+    },
+    formatters: {
+      log: (object) => redactLogRecord(object),
+      // 根 bindings 防御性脱敏；child logger bindings 由 hooks.streamWrite 最终兜底。
+      bindings: (bindings) => redactLogRecord(bindings),
+    },
+    hooks: {
+      streamWrite: (line) => redactLogLine(line),
     },
     redact: {
-      paths: [
-        'req.headers.cookie',
-        'req.headers.authorization',
-        'res.headers["set-cookie"]',
-        'password',
-        '*.password',
-        'oldPassword',
-        '*.oldPassword',
-        'newPassword',
-        '*.newPassword',
-        'initialPassword',
-        '*.initialPassword',
-        'token',
-        '*.token',
-        'tokenHash',
-        '*.tokenHash',
-        'cookie',
-        '*.cookie',
-      ],
-      censor: '[REDACTED]',
+      paths: [...LOG_REDACT_PATHS],
+      censor: REDACTED_VALUE,
     },
   };
 }
