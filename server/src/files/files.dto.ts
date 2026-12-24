@@ -1,4 +1,4 @@
-import { FileCategory } from '@prisma/client';
+import { FileCategory, StorageType } from '@prisma/client';
 import { Transform, Type } from 'class-transformer';
 import { IsEnum, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
 
@@ -12,6 +12,10 @@ export class ListFilesQueryDto {
   @IsOptional()
   @IsEnum(FileCategory, { message: '文件类型筛选值不合法' })
   category?: FileCategory;
+
+  @IsOptional()
+  @IsEnum(StorageType, { message: '存储类型筛选值不合法' })
+  storageType?: StorageType;
 
   @IsOptional()
   @IsString({ message: '游标必须为字符串' })

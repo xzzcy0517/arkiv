@@ -712,13 +712,14 @@
 - **依赖**：6.1、0.2
 - **功能目标**：`GET /api/files` 支持 `storageType=LOCAL|OSS` 筛选，并与关键字、类型筛选、游标分页组合，使用索引保持性能。
 - **实现清单**：
-  - [ ] 查询 DTO 增加 `storageType` 枚举校验（非法值返回中文校验错误）；参数化 SQL/ORM 查询加入存储类型条件
-  - [ ] 与 `keyword`、`category`、`cursor`、`pageSize` 组合生效；排序保持 `uploaded_at DESC, id DESC`；游标稳定无重复无遗漏
-  - [ ] 使用新增 `(storage_type, uploaded_at, id)` 索引；`EXPLAIN` 验证存储类型筛选及组合查询走索引
-  - [ ] 文件列表不因判断存储类型产生额外 OSS 请求
+  - [x] 查询 DTO 增加 `storageType` 枚举校验（非法值返回中文校验错误）；参数化 SQL/ORM 查询加入存储类型条件
+  - [x] 与 `keyword`、`category`、`cursor`、`pageSize` 组合生效；排序保持 `uploaded_at DESC, id DESC`；游标稳定无重复无遗漏
+  - [x] 使用新增 `(storage_type, uploaded_at, id)` 索引；`EXPLAIN` 验证存储类型筛选及组合查询走索引
+  - [x] 文件列表不因判断存储类型产生额外 OSS 请求
 - **独立交付测试 / 完成标准**：
-  - [ ] 集成测试：混合 LOCAL/OSS 数据按存储类型筛选、组合搜索/分类/分页正确；非法 `storageType` 400 中文错误
-  - [ ] `EXPLAIN` 记录使用索引；万级数据组合查询 P95 保持 ≤ 500ms（记录实测）
+  - [x] 集成测试：混合 LOCAL/OSS 数据按存储类型筛选、组合搜索/分类/分页正确；非法 `storageType` 400 中文错误
+  - [x] `EXPLAIN` 记录使用索引；万级数据组合查询 P95 保持 ≤ 500ms（记录实测）
+- **交付记录（2026-12-24）**：更新 `files/files.dto.ts`（StorageType 枚举校验、非法/重复 400 中文错误）、`files/files.service.ts`（参数化 SQL 增加 storage_type 条件），新增 `files-storage-filter.spec.ts`；与 keyword/category/cursor/pageSize 组合正确，排序/游标无重复遗漏，无 OSS/STS 调用。EXPLAIN：纯存储筛选走 `files_storage_type_uploaded_at_id_idx`（Backward index scan），category+storage 组合走 `files_category_uploaded_at_id_idx`，均无 filesort；10k 混合数据（LOCAL 5000/OSS 5000，macOS arm64/Node 24.20/MySQL 8.0.46）40 次实测各场景 P95 2.49–8.38ms（组合筛选 3.97ms），≤500ms，测后清理。server 90 套件 790 用例、web 23 套件 271 用例、lint、typecheck、format:check 通过。低风险备注：游标元组条件未形成 range seek（既有实现），深页约 2ms 不阻断。交接见 `docs/handoffs/6.2-storage-filter.md`。
 
 ### 6.3 文件列表存储列/标签与存储筛选（前端）
 - **依赖**：6.1、6.2

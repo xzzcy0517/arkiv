@@ -60,6 +60,9 @@ export class FilesService {
     if (query.category) {
       conditions.push(Prisma.sql`f.category = ${query.category}`);
     }
+    if (query.storageType) {
+      conditions.push(Prisma.sql`f.storage_type = ${query.storageType}`);
+    }
     if (keyword && keyword.length > 0) {
       conditions.push(
         Prisma.sql`f.original_name LIKE ${`%${escapeLikePattern(keyword)}%`} ESCAPE '!'`,
