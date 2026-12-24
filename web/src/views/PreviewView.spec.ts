@@ -2,7 +2,7 @@
 import { createPinia, setActivePinia } from 'pinia';
 import { createMemoryHistory, createRouter, Router } from 'vue-router';
 import { flushPromises, shallowMount } from '@vue/test-utils';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FileItem } from '../types';
 
 const mocks = vi.hoisted(() => ({
@@ -55,6 +55,7 @@ const buttonStub = {
 
 async function mountPreview(
   path = '/files/12/preview',
+  options: { backPath?: string } = {},
 ): Promise<{ wrapper: ReturnType<typeof shallowMount>; router: Router }> {
   setActivePinia(createPinia());
   const router = createRouter({
@@ -68,6 +69,10 @@ async function mountPreview(
       },
     ],
   });
+  if (options.backPath) {
+    await router.push(options.backPath);
+    window.history.replaceState({ back: options.backPath }, '');
+  }
   await router.push(path);
   await router.isReady();
   const wrapper = shallowMount(PreviewView, {
@@ -98,13 +103,47 @@ describe('预览页面', () => {
     vi.clearAllMocks();
   });
 
+  afterEach(() => {
+    window.history.replaceState(null, '');
+  });
+
   it('按分类渲染对应预览组件并展示文件信息', async () => {
     mocks.getFile.mockResolvedValue(makeFile());
     const { wrapper } = await mountPreview();
     expect(mocks.getFile).toHaveBeenCalledWith('12');
     expect(wrapper.text()).toContain('示例文件.pdf');
     expect(wrapper.text()).toContain('admin');
+    expect(wrapper.find('.preview-storage').text()).toBe('存储位置：本地');
     expect(wrapper.findComponent(PdfPreview).exists()).toBe(true);
+  });
+
+  it('OSS 文件在信息区展示存储位置「阿里云 OSS」', async () => {
+    mocks.getFile.mockResolvedValue(makeFile({ storageType: 'OSS' }));
+    const { wrapper } = await mountPreview();
+    expect(wrapper.find('.preview-storage').text()).toBe('存储位置：阿里云 OSS');
+    expect(wrapper.text()).toContain('类型：PDF');
+  });
+
+  it('返回文件列表时使用历史现场，保留筛选 URL query', async () => {
+    const backPath = `/files?keyword=${encodeURIComponent('年度报告')}&category=PDF&storageType=OSS&cursor=cursor-2&cursors=,cursor-2`;
+    mocks.getFile.mockResolvedValue(makeFile({ storageType: 'OSS' }));
+    const { wrapper, router } = await mountPreview('/files/12/preview', { backPath });
+
+    const backButton = wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('返回文件列表'));
+    expect(backButton).toBeDefined();
+    await backButton?.trigger('click');
+    await flushPromises();
+
+    expect(router.currentRoute.value.fullPath).toBe(backPath);
+    expect(router.currentRoute.value.query).toMatchObject({
+      keyword: '年度报告',
+      category: 'PDF',
+      storageType: 'OSS',
+      cursor: 'cursor-2',
+      cursors: ',cursor-2',
+    });
   });
 
   it.each([

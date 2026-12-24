@@ -12,7 +12,7 @@ import type { FileItem } from '../types';
 import { confirmDeleteFile } from '../utils/confirm';
 import { formatDateTime } from '../utils/date';
 import { downloadFile } from '../utils/download';
-import { getCategoryLabel } from '../utils/file';
+import { getCategoryLabel, getStorageLabel } from '../utils/file';
 
 const route = useRoute();
 const router = useRouter();
@@ -131,6 +131,7 @@ onMounted(() => {
             <span>上传人：{{ file.uploaderUsername }}</span>
             <span>上传时间：{{ formatDateTime(file.uploadedAt) }}</span>
             <span>类型：{{ getCategoryLabel(file.category) }}</span>
+            <span class="preview-storage">存储位置：{{ getStorageLabel(file.storageType) }}</span>
           </div>
         </div>
         <div class="preview-actions">

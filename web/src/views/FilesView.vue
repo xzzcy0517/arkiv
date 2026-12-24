@@ -6,7 +6,7 @@ import { deleteFile, listFiles } from '../api/files';
 import { getErrorMessage } from '../api/http';
 import { useConfigStore } from '../stores/config';
 import { useUploadStore } from '../stores/upload';
-import type { FileCategory, FileItem } from '../types';
+import type { FileCategory, FileItem, StorageType } from '../types';
 import UploadDropZone from '../components/UploadDropZone.vue';
 import { confirmDeleteFile } from '../utils/confirm';
 import { downloadFile } from '../utils/download';
@@ -14,8 +14,10 @@ import { formatDateTime } from '../utils/date';
 import {
   FILE_CATEGORY_BADGES,
   FILE_CATEGORY_OPTIONS,
+  FILE_STORAGE_OPTIONS,
   formatFileSize,
   getCategoryLabel,
+  getStorageLabel,
 } from '../utils/file';
 
 const router = useRouter();
@@ -31,13 +33,16 @@ const cursorStack = ref<string[]>(['']);
 const keywordInput = ref('');
 const keyword = ref('');
 const category = ref<FileCategory | ''>('');
+const storageType = ref<StorageType | ''>('');
 const deletingId = ref<string | null>(null);
 
 let requestSeq = 0;
 let debounceTimer: ReturnType<typeof setTimeout> | undefined;
 
 const currentPage = computed(() => cursorStack.value.length);
-const hasActiveFilter = computed(() => keyword.value.trim().length > 0 || category.value !== '');
+const hasActiveFilter = computed(
+  () => keyword.value.trim().length > 0 || category.value !== '' || storageType.value !== '',
+);
 const pageSize = computed(() => configStore.config?.pageSize ?? 20);
 
 function currentCursor(): string {
@@ -51,6 +56,9 @@ function buildQuery(): LocationQueryRaw {
   }
   if (category.value) {
     query.category = category.value;
+  }
+  if (storageType.value) {
+    query.storageType = storageType.value;
   }
   const cursor = currentCursor();
   if (cursor) {
@@ -74,6 +82,7 @@ async function loadFiles(): Promise<void> {
     const result = await listFiles({
       keyword: keyword.value.trim() || undefined,
       category: category.value || undefined,
+      storageType: storageType.value || undefined,
       cursor: currentCursor() || undefined,
       pageSize: pageSize.value,
     });
@@ -126,6 +135,7 @@ function clearFilters(): void {
   keywordInput.value = '';
   keyword.value = '';
   category.value = '';
+  storageType.value = '';
   void applyFilters();
 }
 
@@ -165,6 +175,10 @@ function parseStateFromRoute(): void {
   const rawCategory = typeof query.category === 'string' ? query.category : '';
   category.value = FILE_CATEGORY_OPTIONS.some((item) => item.value === rawCategory)
     ? (rawCategory as FileCategory)
+    : '';
+  const rawStorageType = typeof query.storageType === 'string' ? query.storageType : '';
+  storageType.value = FILE_STORAGE_OPTIONS.some((item) => item.value === rawStorageType)
+    ? (rawStorageType as StorageType)
     : '';
   const cursor = typeof query.cursor === 'string' ? query.cursor : '';
   const cursors = typeof query.cursors === 'string' ? query.cursors : '';
@@ -254,6 +268,20 @@ onBeforeUnmount(() => {
             :value="option.value"
           />
         </el-select>
+        <el-select
+          v-model="storageType"
+          class="storage-select"
+          placeholder="全部存储"
+          @change="applyFilters"
+        >
+          <el-option label="全部" value="" />
+          <el-option
+            v-for="option in FILE_STORAGE_OPTIONS"
+            :key="option.value"
+            :label="option.label"
+            :value="option.value"
+          />
+        </el-select>
         <el-button
           v-if="hasActiveFilter"
           link
@@ -304,6 +332,18 @@ onBeforeUnmount(() => {
         <el-table-column label="类型" width="100">
           <template #default="{ row }: { row: FileItem }">
             <el-tag size="small" effect="plain">{{ getCategoryLabel(row.category) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="存储" width="120">
+          <template #default="{ row }: { row: FileItem }">
+            <el-tag
+              size="small"
+              effect="plain"
+              :type="row.storageType === 'OSS' ? 'warning' : 'success'"
+              class="storage-tag"
+            >
+              {{ getStorageLabel(row.storageType) }}
+            </el-tag>
           </template>
         </el-table-column>
         <el-table-column label="大小" width="120">
@@ -375,6 +415,7 @@ onBeforeUnmount(() => {
 
 .filter-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   margin-bottom: 16px;
   gap: 12px;
@@ -384,7 +425,8 @@ onBeforeUnmount(() => {
   width: 300px;
 }
 
-.category-select {
+.category-select,
+.storage-select {
   width: 160px;
 }
 

@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   FILE_CATEGORY_OPTIONS,
+  FILE_STORAGE_LABELS,
+  FILE_STORAGE_OPTIONS,
   categoryFromFileName,
   extractExtension,
   formatFileSize,
   getCategoryLabel,
+  getStorageLabel,
 } from './file';
 
 describe('文件大小与类型工具', () => {
@@ -41,5 +44,16 @@ describe('文件大小与类型工具', () => {
       'AUDIO',
       'OTHER',
     ]);
+  });
+
+  it('存储类型标签与筛选项', () => {
+    expect(FILE_STORAGE_LABELS).toEqual({ LOCAL: '本地', OSS: '阿里云 OSS' });
+    expect(FILE_STORAGE_OPTIONS).toEqual([
+      { label: '本地', value: 'LOCAL' },
+      { label: '阿里云 OSS', value: 'OSS' },
+    ]);
+    expect(getStorageLabel('LOCAL')).toBe('本地');
+    expect(getStorageLabel('OSS')).toBe('阿里云 OSS');
+    expect(getStorageLabel('UNKNOWN' as never)).toBe('—');
   });
 });

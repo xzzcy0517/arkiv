@@ -1,9 +1,10 @@
-import type { FileCategory, FileItem, FileListResponse } from '../types';
+import type { FileCategory, FileItem, FileListResponse, StorageType } from '../types';
 import { del, get } from './http';
 
 export interface ListFilesParams {
   keyword?: string;
   category?: FileCategory;
+  storageType?: StorageType;
   cursor?: string;
   pageSize?: number;
 }
@@ -15,6 +16,9 @@ export function listFiles(params: ListFilesParams = {}): Promise<FileListRespons
   }
   if (params.category) {
     query.category = params.category;
+  }
+  if (params.storageType) {
+    query.storageType = params.storageType;
   }
   if (params.cursor) {
     query.cursor = params.cursor;
