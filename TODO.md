@@ -986,7 +986,7 @@
 - **独立交付测试 / 完成标准**：
   - [x] 交付清单完整，用户可按文档与 TODO 逐项复验
   - [x] 无未记录的阻塞项或敏感信息残留
-- **交付记录（2026-12-24，部分完成/按实际状态交付）**：`.gitignore` 覆盖 `.env`/`.env.*`（不含 `.env.example`）、`data/`、`dist/`、`logs/`、`*.log`、`coverage/`、`*.tsbuildinfo`、`node_modules/`；`git ls-files` 427 个跟踪文件、dist 与 git 历史均无真实 AK/SK、`.env`、`data/`、构建产物、临时文件；工作区提交前仅含应提交文档改动，无未跟踪文件；`git diff --check` 通过。清理 `/tmp` 测试残留与 9.6 遗留 Safari automation 进程；3000/3105 无监听；开发库 `arkiv` 仍仅旧 2 迁移，本机构建/启动前需 `npm run db:migrate`（未擅自迁移）。**进度统计（75 项）**：完成 69 项；部分完成 3 项（9.5 完成 6/9、9.6 完成 2/5、9.9 完成 4/6）；阶段 10（10.1/10.2）未开始；`docs/handoffs/` 覆盖 0.1–9.10 每任务独立文件。**关键决策/遗留**：CRC64 已真实验证一致无需降级；外部前置：RAM 角色补 `oss:GetObject`、3000 CORS（或固定 5173）、Safari/Firefox 复验、生命周期规则控制台确认、AccessKey 轮换/CSV 清理/证书 2027-03-22/预算提醒、`response-content-type` 偏差确认、真实短 TTL 长上传续期手工复现、Prisma CLI dev 依赖 audit 残余；详见各任务交接。本机验收/测试阶段无敏感信息残留。交接见 `docs/handoffs/9.10-final-check.md`。
+- **交付记录（2026-12-24，部分完成/按实际状态交付）**：`.gitignore` 覆盖 `.env`/`.env.*`（不含 `.env.example`）、`data/`、`dist/`、`logs/`、`*.log`、`coverage/`、`*.tsbuildinfo`、`node_modules/`；`git ls-files` 427 个跟踪文件、dist 与 git 历史均无真实 AK/SK、`.env`、`data/`、构建产物、临时文件；工作区提交前仅含应提交文档改动，无未跟踪文件；`git diff --check` 通过。清理 `/tmp` 测试残留与 9.6 遗留 Safari automation 进程；3000/3105 无监听；开发库 `arkiv` 仍仅旧 2 迁移，本机构建/启动前需 `npm run db:migrate`（未擅自迁移）。**进度统计（75 项）**：完成 70 项（阶段 0–8、9.1–9.4、9.7、9.8、9.10）；部分完成 3 项（9.5 完成 6/9、9.6 完成 2/5、9.9 完成 4/6）；阶段 10（10.1/10.2）未开始；`docs/handoffs/` 覆盖 0.1–9.10 每任务独立文件。**关键决策/遗留**：CRC64 已真实验证一致无需降级；外部前置：RAM 角色补 `oss:GetObject`、3000 CORS（或固定 5173）、Safari/Firefox 复验、生命周期规则控制台确认、AccessKey 轮换/CSV 清理/证书 2027-03-22/预算提醒、`response-content-type` 偏差确认、真实短 TTL 长上传续期手工复现、Prisma CLI dev 依赖 audit 残余；详见各任务交接。本机验收/测试阶段无敏感信息残留。交接见 `docs/handoffs/9.10-final-check.md`。
 
 ---
 
