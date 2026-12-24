@@ -847,12 +847,13 @@
 - **依赖**：3.13、3.14、4.7、8.2、现有 CleanupService
 - **功能目标**：将全部 OSS 清理步骤纳入现有定时清理任务，保持单飞、失败隔离、批量限制与统计日志，本地清理步骤不受影响。
 - **实现清单**：
-  - [ ] 清理任务新增/扩展步骤：① 过期 OSS 会话 Abort 重试；② 待删除 OSS 文件任务重试 DeleteObject；③ 孤儿未完成分片任务清理（ListMultipartUploads）；④ 卡住 MERGING OSS 会话恢复；⑤ 现有本地清理步骤（过期本地会话、孤儿本地分片/临时/最终文件、过期登录会话）保持不变且只处理本地数据
-  - [ ] 单飞防重叠执行、每步失败隔离不中断其他步骤、单次批量/分页限制、优雅退出停止；输出每步统计（成功/失败数量、耗时）与脱敏日志
-  - [ ] 清理顺序保证：已结束 OSS 会话在确认 abort 成功/无需 abort 前不被删除记录；清理失败项可在下次继续重试
+  - [x] 清理任务新增/扩展步骤：① 过期 OSS 会话 Abort 重试；② 待删除 OSS 文件任务重试 DeleteObject；③ 孤儿未完成分片任务清理（ListMultipartUploads）；④ 卡住 MERGING OSS 会话恢复；⑤ 现有本地清理步骤（过期本地会话、孤儿本地分片/临时/最终文件、过期登录会话）保持不变且只处理本地数据
+  - [x] 单飞防重叠执行、每步失败隔离不中断其他步骤、单次批量/分页限制、优雅退出停止；输出每步统计（成功/失败数量、耗时）与脱敏日志
+  - [x] 清理顺序保证：已结束 OSS 会话在确认 abort 成功/无需 abort 前不被删除记录；清理失败项可在下次继续重试
 - **独立交付测试 / 完成标准**：
-  - [ ] 集成测试：各 OSS 步骤被调用且独立失败不影响其他步骤；单飞有效；批量限制生效；统计日志正确
-  - [ ] 现有本地清理测试全部通过；断言本地清理不发起 OSS 对象扫描请求
+  - [x] 集成测试：各 OSS 步骤被调用且独立失败不影响其他步骤；单飞有效；批量限制生效；统计日志正确
+  - [x] 现有本地清理测试全部通过；断言本地清理不发起 OSS 对象扫描请求
+- **交付记录（2026-12-24）**：收口 `tasks/cleanup.service.ts`（统一 `runStep` 失败隔离、`isRunning()`/`waitForIdle()`、组级耗时/成功失败统计与脱敏汇总日志）、`uploads/uploads.service.ts`（`recoverStaleMerging` 增加 `includeOss`，OSS 未配置仍恢复本地）、更新 `cleanup.spec.ts` 并新增 `cleanup-integration.spec.ts`；五步顺序为过期会话 Abort 重试→待删除任务→孤儿分片→MERGING 恢复→本地清理，OSS 未配置安全跳过纯 OSS 步骤且零 OSS 调用，结束会话在 abort 确认前保留，单飞/批量限制/优雅退出/失败下次重试保持。整合测试 11 用例（3 次）、cleanup 6 套件 43 用例（3 次）、server 98 套件 874 用例、lint、typecheck、format:check 通过。低风险备注：MERGING 恢复查询无批量上限（4.7 遗留）；recoverStaleMerging 在 OSS 未配置时日志记 skipped 但步骤结果 success 且不计 skippedSteps。交接见 `docs/handoffs/8.3-cleanup-integration.md`。
 
 ---
 

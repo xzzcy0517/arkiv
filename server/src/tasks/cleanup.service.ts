@@ -44,14 +44,24 @@ export type CleanupCounterKey =
   | 'staleTempFiles'
   | 'expiredAuthSessions';
 
+/** 清理步骤分组：OSS 步骤依赖 OSS 客户端/配置，本地步骤只处理本地磁盘与数据库数据。 */
+export type CleanupStepCategory = 'OSS' | 'LOCAL';
+
 export interface CleanupStepResult {
   step: string;
-  outcome: 'success' | 'failure';
+  category: CleanupStepCategory;
+  outcome: 'success' | 'failure' | 'skipped';
   durationMs: number;
   /** 该步骤实际变更的统计计数（只包含非零变更项）。 */
   stats: Partial<Record<CleanupCounterKey, number>>;
   /** 失败原因（已脱敏并截断）；成功时不出现。 */
   err?: string;
+  /** OSS 客户端异常的安全分类字段；仅步骤因 OSS 请求失败时出现。 */
+  ossCode?: string;
+  requestId?: string;
+  retryable?: boolean;
+  /** 跳过原因（如 OSS 配置未就绪）；仅 skipped 时出现。 */
+  reason?: string;
 }
 
 export interface CleanupStats {
@@ -93,6 +103,10 @@ export interface CleanupStats {
   staleTempFiles: number;
   expiredAuthSessions: number;
   failedSteps: number;
+  /** 因 OSS 配置未就绪而安全跳过的步骤数。 */
+  skippedSteps: number;
+  /** 服务优雅退出时为避免新步骤启动而提前停止本轮清理。 */
+  stoppedEarly: boolean;
   /** 各清理步骤的结果、耗时与计数，便于运维排查与验收。 */
   steps: CleanupStepResult[];
 }
@@ -157,6 +171,18 @@ function diffCounters(
     if (delta !== 0) diff[key] = delta;
   }
   return diff;
+}
+
+/**
+ * 清理步骤定义：显式声明顺序、分组与 OSS 依赖，
+ * 便于单飞/失败隔离/优雅退出在统一执行器中处理并输出每步统计与脱敏日志。
+ */
+interface CleanupStepDefinition {
+  name: string;
+  category: CleanupStepCategory;
+  /** 仅 OSS 步骤：OSS 配置未就绪时安全跳过，不影响本地清理。 */
+  requiresOss: boolean;
+  run: (context: { ossConfigured: boolean }) => Promise<void>;
 }
 
 const CLEANUP_JOB_NAME = 'arkiv-upload-cleanup';
@@ -229,6 +255,10 @@ async function forEachWithConcurrency<T>(
 @Injectable()
 export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
   private running = false;
+  /** 服务开始优雅退出后置为 true：不再接受新触发，也不再启动后续清理步骤。 */
+  private stopping = false;
+  /** 当前正在执行的清理任务，供优雅退出等待当前步骤结束。 */
+  private activeRun: Promise<CleanupStats> | undefined;
   private cronJob: CronJob | undefined;
 
   constructor(
@@ -245,7 +275,7 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
   }
 
   onApplicationBootstrap(): void {
-    if (this.cronJob) {
+    if (this.cronJob || this.stopping) {
       return;
     }
     const job = CronJob.from({
@@ -265,6 +295,9 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
   }
 
   async onModuleDestroy(): Promise<void> {
+    // 先标记停止，防止定时器/并发触发启动新清理或启动后续步骤；
+    // 随后停止定时任务并等待当前步骤结束，避免数据库连接在清理中途被关闭。
+    this.stopping = true;
     const job = this.cronJob;
     this.cronJob = undefined;
     if (job) {
@@ -282,19 +315,52 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
         // 已不存在时忽略
       }
     }
+    const active = this.activeRun;
+    if (active) {
+      this.logger.info(
+        { outcome: 'shutting_down', reason: 'shutdown_requested' },
+        '服务正在退出，等待当前清理步骤结束（不再启动后续步骤）',
+      );
+      try {
+        await active;
+      } catch (error) {
+        this.logger.warn(
+          { outcome: 'failure', err: sanitizeLogErrorReason(error) },
+          '等待正在执行的清理任务结束失败',
+        );
+      }
+    }
+  }
+
+  /** 判断 OSS 配置是否完整合法；未配置时安全跳过 OSS 步骤而不影响本地清理。 */
+  private isOssConfigured(): boolean {
+    return this.config.ossConfigValidation.complete;
+  }
+
+  private stepLogFields(step: { name: string; category: CleanupStepCategory }): {
+    step: string;
+    category: CleanupStepCategory;
+    storageType?: StorageType;
+  } {
+    return {
+      step: step.name,
+      category: step.category,
+      ...(step.category === 'OSS' ? { storageType: StorageType.OSS } : {}),
+    };
   }
 
   private async runStep(
     stats: CleanupStats,
-    stepName: string,
-    step: () => Promise<void>,
+    step: CleanupStepDefinition,
+    context: { ossConfigured: boolean },
   ): Promise<void> {
     const startedAt = Date.now();
     const before = snapshotCounters(stats);
+    const baseFields = this.stepLogFields(step);
     try {
-      await step();
+      await step.run(context);
       const stepResult: CleanupStepResult = {
-        step: stepName,
+        ...baseFields,
         outcome: 'success',
         durationMs: Date.now() - startedAt,
         stats: diffCounters(before, snapshotCounters(stats)),
@@ -303,8 +369,12 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
       this.logger.info({ ...stepResult }, '清理步骤完成');
     } catch (error) {
       stats.failedSteps += 1;
+      const ossInfo = getOssClientErrorInfo(error);
       const stepResult: CleanupStepResult = {
-        step: stepName,
+        ...baseFields,
+        ...(ossInfo?.ossCode ? { ossCode: ossInfo.ossCode } : {}),
+        ...(ossInfo?.requestId ? { requestId: ossInfo.requestId } : {}),
+        ...(ossInfo !== undefined ? { retryable: ossInfo.retryable } : {}),
         outcome: 'failure',
         durationMs: Date.now() - startedAt,
         stats: diffCounters(before, snapshotCounters(stats)),
@@ -313,6 +383,20 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
       stats.steps.push(stepResult);
       this.logger.error({ ...stepResult }, '清理步骤失败');
     }
+  }
+
+  /** 记录因 OSS 配置未就绪而安全跳过的步骤（不计入失败，不触发任何 OSS 调用）。 */
+  private recordSkippedStep(stats: CleanupStats, step: CleanupStepDefinition): void {
+    stats.skippedSteps += 1;
+    const stepResult: CleanupStepResult = {
+      ...this.stepLogFields(step),
+      outcome: 'skipped',
+      durationMs: 0,
+      stats: {},
+      reason: 'oss_not_configured',
+    };
+    stats.steps.push(stepResult);
+    this.logger.info({ ...stepResult }, '清理步骤跳过');
   }
 
   /** 清理过期本地 ACTIVE 会话（OSS 会话由 cleanupOssUploadSessions 单独处理，需额外中止分片任务）。 */
@@ -957,20 +1041,101 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
   }
 
   /**
-   * 执行一次清理任务（单飞：正在执行时直接跳过并返回 null）。
-   * 各步骤独立捕获异常，单项失败不影响其他步骤。
+   * 清理步骤顺序（OSS 步骤在前、本地清理步骤在后）：
+   * 1. 过期 OSS 会话 Abort 重试（含已结束会话待重试 Abort）；
+   * 2. 待删除 OSS 文件任务重试 DeleteObject；
+   * 3. 孤儿未完成分片上传任务清理（ListMultipartUploads）；
+   * 4. 卡住 MERGING 会话恢复（OSS 配置未就绪时仅恢复本地会话）；
+   * 5. 本地清理步骤（过期本地会话、已结束会话按保留期删除、孤儿本地分片/最终文件、
+   *    临时文件、过期登录会话），保持不变且只处理本地数据。
+   *
+   * 前 4 步在 OSS 配置未就绪时安全跳过 / 仅处理本地部分，不触发任何 OSS 请求；
+   * 已结束 OSS 会话的保留期删除依赖第 1、4 步清空待中止信息或确认无需中止。
    */
-  async runCleanup(trigger = 'manual'): Promise<CleanupStats | null> {
-    if (this.running) {
-      this.logger.warn(
-        { trigger, outcome: 'skipped', durationMs: 0 },
-        '清理任务正在执行，跳过本次触发',
-      );
-      return null;
-    }
-    this.running = true;
-    const startedAt = Date.now();
-    const stats: CleanupStats = {
+  private buildCleanupSteps(stats: CleanupStats): CleanupStepDefinition[] {
+    return [
+      {
+        name: 'cleanupOssUploadSessions',
+        category: 'OSS',
+        requiresOss: true,
+        run: () => this.cleanupOssUploadSessions(stats),
+      },
+      {
+        name: 'cleanupStorageDeletionTasks',
+        category: 'OSS',
+        requiresOss: true,
+        run: () => this.cleanupStorageDeletionTasks(stats),
+      },
+      {
+        name: 'cleanupOrphanOssUploads',
+        category: 'OSS',
+        requiresOss: true,
+        run: () => this.cleanupOrphanOssUploads(stats),
+      },
+      {
+        name: 'recoverStaleMerging',
+        category: 'OSS',
+        requiresOss: false,
+        run: async ({ ossConfigured }) => {
+          if (!ossConfigured) {
+            this.logger.info(
+              {
+                step: 'recoverStaleMerging',
+                category: 'OSS',
+                storageType: StorageType.OSS,
+                outcome: 'skipped',
+                reason: 'oss_not_configured',
+                durationMs: 0,
+              },
+              'OSS 配置未就绪，跳过卡住的 OSS MERGING 会话恢复',
+            );
+          }
+          stats.recoveredMerging += await this.uploadsService.recoverStaleMergingSessions({
+            includeOss: ossConfigured,
+          });
+        },
+      },
+      {
+        name: 'expireUploadSessions',
+        category: 'LOCAL',
+        requiresOss: false,
+        run: () => this.expireUploadSessions(stats),
+      },
+      {
+        name: 'cleanupEndedSessions',
+        category: 'LOCAL',
+        requiresOss: false,
+        run: () => this.cleanupEndedSessions(stats),
+      },
+      {
+        name: 'cleanupOrphanChunkDirs',
+        category: 'LOCAL',
+        requiresOss: false,
+        run: () => this.cleanupOrphanChunkDirs(stats),
+      },
+      {
+        name: 'cleanupOrphanFiles',
+        category: 'LOCAL',
+        requiresOss: false,
+        run: () => this.cleanupOrphanFiles(stats),
+      },
+      {
+        name: 'cleanupStaleTempFiles',
+        category: 'LOCAL',
+        requiresOss: false,
+        run: () => this.cleanupStaleTempFiles(stats),
+      },
+      {
+        name: 'cleanupExpiredAuthSessions',
+        category: 'LOCAL',
+        requiresOss: false,
+        run: () => this.cleanupExpiredAuthSessions(stats),
+      },
+    ];
+  }
+
+  private createCleanupStats(): CleanupStats {
+    return {
       startedAt: new Date().toISOString(),
       expiredSessions: 0,
       expiredOssSessions: 0,
@@ -994,31 +1159,67 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
       staleTempFiles: 0,
       expiredAuthSessions: 0,
       failedSteps: 0,
+      skippedSteps: 0,
+      stoppedEarly: false,
       steps: [],
     };
-    try {
-      await this.runStep(stats, 'expireUploadSessions', () => this.expireUploadSessions(stats));
-      await this.runStep(stats, 'cleanupOssUploadSessions', () =>
-        this.cleanupOssUploadSessions(stats),
+  }
+
+  /**
+   * 执行一次清理任务（单飞：正在执行或服务正在退出时直接跳过并返回 null）。
+   * 各步骤独立捕获异常，单项失败不影响其他步骤；优雅退出时在当前步骤结束后停止启动新步骤。
+   */
+  async runCleanup(trigger = 'manual'): Promise<CleanupStats | null> {
+    if (this.stopping) {
+      this.logger.warn(
+        { trigger, outcome: 'skipped', reason: 'shutting_down', durationMs: 0 },
+        '服务正在退出，跳过本次清理触发',
       );
-      await this.runStep(stats, 'cleanupStorageDeletionTasks', () =>
-        this.cleanupStorageDeletionTasks(stats),
+      return null;
+    }
+    if (this.running) {
+      this.logger.warn(
+        { trigger, outcome: 'skipped', durationMs: 0 },
+        '清理任务正在执行，跳过本次触发',
       );
-      await this.runStep(stats, 'cleanupOrphanOssUploads', () =>
-        this.cleanupOrphanOssUploads(stats),
-      );
-      await this.runStep(stats, 'recoverStaleMerging', async () => {
-        stats.recoveredMerging = await this.uploadsService.recoverStaleMergingSessions();
-      });
-      await this.runStep(stats, 'cleanupEndedSessions', () => this.cleanupEndedSessions(stats));
-      await this.runStep(stats, 'cleanupOrphanChunkDirs', () => this.cleanupOrphanChunkDirs(stats));
-      await this.runStep(stats, 'cleanupOrphanFiles', () => this.cleanupOrphanFiles(stats));
-      await this.runStep(stats, 'cleanupStaleTempFiles', () => this.cleanupStaleTempFiles(stats));
-      await this.runStep(stats, 'cleanupExpiredAuthSessions', () =>
-        this.cleanupExpiredAuthSessions(stats),
-      );
-    } finally {
+      return null;
+    }
+    this.running = true;
+    const run = this.executeCleanup(trigger).finally(() => {
       this.running = false;
+      this.activeRun = undefined;
+    });
+    this.activeRun = run;
+    return run;
+  }
+
+  private async executeCleanup(trigger: string): Promise<CleanupStats> {
+    const startedAt = Date.now();
+    const stats = this.createCleanupStats();
+    const ossConfigured = this.isOssConfigured();
+    try {
+      for (const step of this.buildCleanupSteps(stats)) {
+        if (this.stopping) {
+          stats.stoppedEarly = true;
+          this.logger.warn(
+            {
+              trigger,
+              outcome: 'stopped',
+              reason: 'shutting_down',
+              step: step.name,
+              completedSteps: stats.steps.length,
+            },
+            '服务正在退出，停止启动后续清理步骤',
+          );
+          break;
+        }
+        if (step.requiresOss && !ossConfigured) {
+          this.recordSkippedStep(stats, step);
+          continue;
+        }
+        await this.runStep(stats, step, { ossConfigured });
+      }
+    } finally {
       stats.finishedAt = new Date().toISOString();
       this.logger.info(
         {

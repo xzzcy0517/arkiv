@@ -2405,9 +2405,13 @@ export class UploadsService implements OnApplicationBootstrap {
    * - OSS：按 4.7 四分支恢复（对象存在校验落库/补全已有文件、对象缺失按 uploadId 有效性
    *   回退 ACTIVE 或终止清理），与正常 complete 共享进程内合并互斥，跨进程由条件更新认领。
    * 返回值统计本次成功推进/收敛状态的会话数（含本地与 OSS），供调用方记录日志与清理统计。
+   * `options.includeOss=false` 时仅恢复本地会话（OSS 配置未就绪的清理任务安全跳过 OSS 部分）。
    */
-  async recoverStaleMergingSessions(): Promise<number> {
+  async recoverStaleMergingSessions(options: { includeOss?: boolean } = {}): Promise<number> {
     const localRecovered = await this.recoverStaleLocalMergingSessions();
+    if (options.includeOss === false) {
+      return localRecovered;
+    }
     const ossRecovered = await this.recoverStaleOssMergingSessions();
     return localRecovered + ossRecovered;
   }

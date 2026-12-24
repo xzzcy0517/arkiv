@@ -337,11 +337,11 @@ describe('过期清理与服务重启恢复', () => {
     expect(stats!.failedSteps).toBe(1);
     expect(stats!.steps).toHaveLength(10);
     expect(stats!.steps.map((step) => step.step)).toEqual([
-      'expireUploadSessions',
       'cleanupOssUploadSessions',
       'cleanupStorageDeletionTasks',
       'cleanupOrphanOssUploads',
       'recoverStaleMerging',
+      'expireUploadSessions',
       'cleanupEndedSessions',
       'cleanupOrphanChunkDirs',
       'cleanupOrphanFiles',
