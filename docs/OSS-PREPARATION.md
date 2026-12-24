@@ -2,16 +2,16 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 文档版本 | v3.6 |
+| 文档版本 | v3.7 |
 | 编写日期 | 2026-12-24 |
-| 本次更新 | 根据 2026-12-24 角色「新增授权」完成页截图：确认 `arkiv-oss-upload-policy` 已绑定到角色 `arkiv-oss-upload-role`（1/1 成功、0 失败；账号级别；自定义策略）；**所有阿里云前期准备与 RAM/STS 配置完成**；下一步：关闭弹窗刷新确认权限列表 → 完成第 9/17 章最终核对 → 开始编码 |
-| 上一版更新 | 域名统一为 `oss.iwujiang.cc`；新增本地 localhost 直传 CORS、公开链接/第三方嵌入/防盗链、免费证书 90 天续期教程、录屏暴露 AccessKey 的删除与重新生成流程 |
+| 本次更新 | 2026-12-24（实现后同步）：补充 RAM 角色 `arkiv-oss-upload-role` 需最小 `oss:GetObject`（预览/下载签名 URL 使用 STS 临时凭证）；同步生产对象前缀 `arkiv/` 与上线前控制台核对项（生命周期保存、AccessKey 轮换/CSV 清理、证书到期提醒）；控制台准备操作仍以本文为准，部署与运维细则见 `docs/DEPLOYMENT.md` 第 13 章 |
+| 上一版更新 | 根据 2026-12-24 角色「新增授权」完成页截图：确认 `arkiv-oss-upload-policy` 已绑定到角色 `arkiv-oss-upload-role`（1/1 成功、0 失败；账号级别；自定义策略）；所有阿里云前期准备与 RAM/STS 配置完成 |
 | 适用项目 | arkiv（文档资源管理系统） |
-| 目标 | 在阿里云控制台完成 OSS 开通与前置配置，供后续「本地上传 / OSS 上传双存储」功能开发展示与使用 |
+| 目标 | 在阿里云控制台完成 OSS 开通与前置配置，供「本地上传 / OSS 上传双存储」功能使用与运维核对 |
 | 当前项目地址 | <https://arkiv.iwujiang.cc>（阿里云华南 1 深圳 ECS，公网 IP `120.76.43.51`） |
 | 建议 Bucket 地域 | 华南 1（深圳）`oss-cn-shenzhen` |
 | 自定义域名 | `oss.iwujiang.cc`（**已生效**；已绑定到 `arkiv-files-prod-7k2m`，CNAME → `arkiv-files-prod-7k2m.cn-shenzhen.taihangrda.cn`） |
-| 当前状态 | **阿里云 OSS 前期准备全部完成**（2026-12-24 截图：角色 `arkiv-oss-upload-role` 已绑定自定义策略 `arkiv-oss-upload-policy`，1/1 成功、0 失败；RAM 用户已绑定 `arkiv-oss-app-policy`；`.env` 已写入 OSS 配置并 gitignore）；**下一步：关闭弹窗刷新角色权限列表确认 → 按第 9/17 章做最终核对（生命周期、证书提醒、预算、清理 CSV 等）→ 开始编码；CDN 暂不配置（见 5.6）** |
+| 当前状态 | OSS 控制台前期准备已完成（Bucket/域名/HTTPS/CORS/RAM 用户与角色策略）；本地 / OSS 双存储已实现并完成 `dev/` 前缀真实联调（上传/续传/完成/删除/清理/本地回归）。**上线前外部核对/操作**：① 在 RAM 控制台为角色 `arkiv-oss-upload-role` 补充最小 `oss:GetObject`（当前缺失会导致真实预览/下载 403，见 8.3 实现后注记）；② 确认生命周期规则「文件执行策略不启用、碎片 7 天」已保存；③ 按 8.5 轮换曾暴露的 AccessKey 并删除含明文密钥 CSV；④ 设置证书到期提醒（2027-03-22 前按 5.5 续期）；⑤ 生产使用 `arkiv/` 前缀，CDN 不配置（见 5.6）。 |
 | 适用范围 | 教程录屏演示、后续 OSS 双存储开发前的账号与资源准备 |
 
 > 说明：本文依据阿里云 2026-12 现行文档整理。控制台菜单名称可能随阿里云界面更新略有调整，遇到差异时以控制台实际显示为准。文中涉及 AccessKey Secret、账号 ID 等敏感信息的位置，录屏时建议打码或暂停录制；如果不想打码，仅可暴露 RAM 用户 AccessKey，并务必在录完/发布前按 8.5 节删除旧密钥、重新生成新密钥（绝不能暴露主账号 AccessKey）。
@@ -33,7 +33,7 @@
 9. **验收**：验证 HTTPS、私有 Bucket 签名访问、CORS 预检（生产 + 本地来源）、证书与解析状态。
 10. **记录参数**：把 Bucket、Endpoint、域名、AccessKey、Role ARN 等交给后续 AI 开发使用。
 
-> **当前进度（2026-12-24）**：Bucket `arkiv-files-prod-7k2m` 已创建成功；自定义域名 `oss.iwujiang.cc` 已生效；免费证书已签发并上传托管成功（证书 `cert-aia78`，DigiCert，到期 **2027-03-22 23:59**）；CORS 规则已保存并经 curl 实测通过（生产 + 本地来源均 200）；RAM 用户 `arkiv-oss-app` 已创建、AK 及配置写入本地 `.env`、自定义策略 `arkiv-oss-app-policy` 已绑定；RAM 角色 `arkiv-oss-upload-role` 已创建并绑定 `arkiv-oss-upload-policy`（1/1 成功、0 失败）。**阿里云前期准备完成**。**下一步**：关闭弹窗刷新角色权限列表确认 `arkiv-oss-upload-policy` 在列表中 → 完成第 9/17 章最终核对（生命周期保存状态、证书到期提醒、预算提醒、删除 CSV、可选签名 URL 测试）→ 开始编码；CDN 本阶段不配置（见 5.6）。
+> **当前进度（2026-12-24）**：Bucket `arkiv-files-prod-7k2m` 已创建成功；自定义域名 `oss.iwujiang.cc` 已生效；免费证书已签发并上传托管成功（证书 `cert-aia78`，DigiCert，到期 **2027-03-22 23:59**）；CORS 规则已保存并经 curl 实测通过（生产 + 本地来源均 200）；RAM 用户 `arkiv-oss-app` 已创建、AK 及配置写入本地 `.env`、自定义策略 `arkiv-oss-app-policy` 已绑定；RAM 角色 `arkiv-oss-upload-role` 已创建并绑定 `arkiv-oss-upload-policy`（1/1 成功、0 失败）。**阿里云前期准备完成**。**实现后状态**：本地 / OSS 双存储已实现并通过 `dev/` 前缀联调（上传/续传/完成/删除/清理/本地回归）；真实 OSS 预览/下载需角色补 `oss:GetObject` 后复验（见 8.3 实现后注记与 `TODO.md` 9.5/9.6）；上线前请完成第 9/17 章最终核对（生命周期保存状态、证书提醒、预算提醒、删除 CSV/轮换 AK）并确认角色权限；CDN 本阶段不配置（见 5.6）。
 >
 > 本文还包含几个专题：**本地 localhost 直传 OSS 的配置**（6.3）、**免费证书 90 天到期后的续期教程**（5.5）、**图片公开链接 / 嵌入第三方网站 / 防盗链**（第 14 节）、**录屏暴露 AccessKey 后的删除与重新生成**（8.5）。
 
@@ -717,9 +717,9 @@ Access-Control-Max-Age: 600
 
 ---
 
-## 7. 第 6 步：配置生命周期规则（自动清理未完成分片）（当前下一步）
+## 7. 第 6 步：配置生命周期规则（自动清理未完成分片）
 
-> **当前进度（2026-12-23）**：CORS 已完成并通过预检验证；**当前在「创建生命周期规则」弹窗**：按 7.1 核对结果，把上方文件执行策略改为「不启用」、下方碎片规则由 30 天改为 **7 天**，点击确定保存；保存后进入第 8 章 RAM 用户/AccessKey 与 RAM 角色/STS。
+> **当前进度（2026-12-24 实现后同步）**：CORS 已完成并通过预检验证；生命周期规则弹窗已按 7.1 填写（规则名/整个 Bucket/对象标签与文件大小关闭/排除部分对象与允许前缀重叠关闭），**上线前需在 OSS 控制台最终确认已把文件执行策略设为「不启用」、碎片规则改为 7 天并点击确定保存**（应用凭据无法核验保存状态）；保存后按第 8 章核对 RAM 用户/AccessKey 与 RAM 角色/STS 权限（角色需补最小 `oss:GetObject`，见 8.3 实现后补充）。
 
 分片上传中断后，已上传到 OSS 的分片会以「碎片（Part）」形式保留并**持续产生存储费用**。虽然后续应用会在取消/过期时调用 `AbortMultipartUpload`，但网络异常、服务崩溃等场景仍可能遗留碎片，因此用 Bucket 生命周期规则做兜底。
 
@@ -899,7 +899,7 @@ Access-Control-Max-Age: 600
 **为什么浏览器不直接用这把永久 AK：**
 
 - 这把 RAM 用户的永久 AK 只放在服务端 `.env` 里，用于调用 STS AssumeRole 和生成签名/访问对象；
-- 浏览器拿到的是 STS 临时凭证，而且角色 `arkiv-oss-upload-role` 的策略更窄（只有 `PutObject`、`AbortMultipartUpload`、`ListParts`，见 8.3），**不能读取、不能删除已有文件**；服务端还会在 AssumeRole 时用 Session Policy 把临时凭证进一步限制到单个上传会话前缀（如 `uploads/<sessionId>/*`）。
+- 浏览器上传拿到的是 STS 临时凭证，Session Policy 仅允许单个上传会话对象键的 `oss:PutObject`（见 8.3 与实现后注记），不能读取/删除已有文件；角色 `arkiv-oss-upload-role` 另需最小 `oss:GetObject`，仅用于服务端以 STS 临时凭证生成预览/下载签名 URL（签名 Session Policy 仍仅限单对象 `oss:GetObject`）；删除文件仍由服务端 RAM 用户 `DeleteObject` 执行。
 
 **录屏口播可以直接这么说：**
 
@@ -985,6 +985,7 @@ Access-Control-Max-Age: 600
       "Effect": "Allow",
       "Action": [
         "oss:PutObject",
+        "oss:GetObject",
         "oss:AbortMultipartUpload",
         "oss:ListParts"
       ],
@@ -994,11 +995,13 @@ Access-Control-Max-Age: 600
 }
 ```
 
+> **实现后补充（2026-12-24，必读）**：当前实现的预览/下载签名 URL 由服务端通过 STS `AssumeRole` 获取仅限单对象 `oss:GetObject` 的临时凭证并签名（Session Policy 仅 `oss:GetObject`），不再使用 RAM 用户永久 AK 直接生成签名。Session Policy 只能收窄、不能放大角色自身权限，因此角色 `arkiv-oss-upload-role` **必须自身具备最小 `oss:GetObject`**（建议资源限定到 `arkiv-files-prod-7k2m/arkiv/*`；上线前请在 RAM 控制台为角色补充/确认，当前若未补充，`/signed-url` 可能返回 200 但 OSS 实际返回 403 `AccessDenied`）。上传 Session Policy 仍仅授予当前会话对象键的 `oss:PutObject`，签名 URL Session Policy 仍仅授予单对象 `oss:GetObject`，两者不可混用或放宽；不要给角色 `oss:DeleteObject`、`oss:ListObjects`、`oss:ListBuckets` 或 Bucket 管理权限。若仅做上传、暂不复验预览/下载，仍建议上线前一次性补齐并验证。
+
 6. 回到角色 `arkiv-oss-upload-role` 的 **权限管理** 页签，点击 **「新增授权」**：
    - 资源范围：**账号级别**；
    - 授权主体：确认是角色 `arkiv-oss-upload-role`；
    - 权限策略：筛选「自定义策略」，只勾选 **`arkiv-oss-upload-policy`**；
-   - **不要勾选 `arkiv-oss-app-policy`**（那是给 RAM 用户服务端用的，权限更大，包含读/删/AssumeRole）；角色只需要上传/取消/查分片策略；
+   - **不要勾选 `arkiv-oss-app-policy`**（那是给 RAM 用户服务端用的，权限更大，包含删除对象/ListMultipartUploads/AssumeRole）；角色只使用 `arkiv-oss-upload-policy`（上传/取消/查分片 + 最小 `oss:GetObject` 签名所需，见上方实现后补充）；
    - 点击「确认新增授权」，执行结果应为 1/1 成功、0 失败；刷新角色权限管理列表应能看到 `arkiv-oss-upload-policy`。
 
 7. 记录角色 ARN：`acs:ram::1740059966927647:role/arkiv-oss-upload-role`，与本地 `.env` 中的 `OSS_ROLE_ARN` 核对一致。
@@ -1010,26 +1013,27 @@ Access-Control-Max-Age: 600
 - 点击弹窗左下角 **「关闭」**，刷新角色 `arkiv-oss-upload-role` 的「权限管理」页签，确认列表中出现 `arkiv-oss-upload-policy`。
 - 至此，RAM 用户、RAM 角色、两个自定义策略与 STS 授权链路全部配置完成。
 
-**角色策略为什么只有这三项（录屏口播用）：**
+**角色策略动作说明（录屏口播用，已按 2026-12-24 实现同步）：**
 
-浏览器拿到的临时凭证会被限制在这三条权限内：
+服务端在 `AssumeRole` 时会用 Session Policy 把临时凭证分别限制到精确对象键：
 
 | Action | 作用 |
 | --- | --- |
-| `oss:PutObject` | 浏览器直传分片、完成分片合并（`InitiateMultipartUpload` / `UploadPart` / `CompleteMultipartUpload` 都归它） |
+| `oss:PutObject` | 浏览器直传分片、完成分片合并（`InitiateMultipartUpload` / `UploadPart` / `CompleteMultipartUpload` 都归它）；上传 Session Policy 仅授予当前会话对象键的 `oss:PutObject` |
+| `oss:GetObject` | 服务端用 STS 临时凭证生成预览/下载签名 URL；签名 Session Policy 仅授予单对象 `oss:GetObject`，且角色自身必须具备该最小权限（见上方实现后补充） |
 | `oss:AbortMultipartUpload` | 用户取消上传时清理已上传的分片 |
 | `oss:ListParts` | 断点续传时查询已上传的分片，跳过已完成分片 |
 
-- 没有 `oss:GetObject` / `oss:DeleteObject`：即使临时凭证泄露，也**读不到、删不掉** Bucket 里已有的文件；
-- 下载、预览仍由服务端鉴权后用 RAM 用户的 `GetObject` 生成签名 URL，删除文件由服务端用 RAM 用户的 `DeleteObject` 执行，浏览器临时凭证没有这些权限；
+- 没有 `oss:DeleteObject` / `oss:ListObjects` / `oss:ListBuckets`：即使临时凭证泄露，也**删不掉或列举不了** Bucket 里已有的文件；下载/预览的临时签名凭证仅限单对象读取，上传临时凭证仅限单对象写入；
+- 删除文件由服务端用 RAM 用户的 `DeleteObject` 执行，浏览器临时凭证没有该权限；
 - 角色只信任当前阿里云账号，其他账号不能扮演；
-- 服务端在 `AssumeRole` 时还会传 Session Policy，把临时凭证进一步限制到单次上传会话前缀（如 `uploads/<sessionId>/*`）。
+- 服务端在 `AssumeRole` 时还会传 Session Policy，把临时凭证进一步限制到精确的单个对象键（`oss:PutObject` 或 `oss:GetObject`）。
 
 > 安全说明：
-> - 角色只授予上传/取消/列举分片权限，不给读取、删除其他文件的权限；
-> - 后续服务端在 `AssumeRole` 时会再传一个 Session Policy，把本次临时凭证限制到 `uploads/<sessionId>/*` 之类的单个前缀；
+> - 角色仅授予上传/取消/列举分片与签名 URL 所需的最小 `oss:GetObject`，不授予 `DeleteObject`/`ListObjects`/`ListBuckets`/Bucket 管理权限；
+> - 服务端在 `AssumeRole` 时按用途传 Session Policy，把临时凭证限制到单个对象键（上传 `oss:PutObject`；签名 URL `oss:GetObject`）；
 > - 不要把 `arkiv-oss-app` 的永久 AccessKey 下发给浏览器或写进前端代码；
-> - STS 临时凭证默认有效期 3600 秒（范围 3600–43200，取决于角色最大会话时间）；后续实现会在过期前刷新或为长视频上传设置合理时长。
+> - STS 临时凭证默认有效期 3600 秒（范围 900–3600，取决于配置与角色最大会话时间）；前端在凭证过期前自动续期（不延长上传会话有效期）。
 
 ### 8.4 记录 RAM 信息
 
@@ -1092,7 +1096,7 @@ Access-Control-Max-Age: 600
 - [ ] **跨域设置**：存在规则，来源包含 `https://arkiv.iwujiang.cc` 及本地测试来源（`http://localhost:5173`、`http://127.0.0.1:5173` 等），允许 Methods 包含 PUT/GET/HEAD/POST/DELETE，暴露 Headers 包含 `ETag`、`Content-Range`、`Accept-Ranges`、`Content-Length`、`Content-Disposition`、`x-oss-request-id`，已勾选 `Vary: Origin`。
 - [ ] **本地 CORS 预检**：使用 `Origin: http://localhost:5173` 请求返回对应的 `Access-Control-Allow-Origin`（见 6.2 / 6.3）。
 - [ ] **生命周期**：存在规则 `arkiv-incomplete-multipart-cleanup`，碎片过期 7 天，文件过期策略未启用。
-- [ ] **RAM**：用户 `arkiv-oss-app` 已绑定自定义策略 `arkiv-oss-app-policy`（含 scoped `sts:AssumeRole`，无需 `AliyunSTSAssumeRoleAccess`）；角色 `arkiv-oss-upload-role` 有 `arkiv-oss-upload-policy`；Web 直传角色可信主体为当前账号。
+- [ ] **RAM**：用户 `arkiv-oss-app` 已绑定自定义策略 `arkiv-oss-app-policy`（含 scoped `sts:AssumeRole`，无需 `AliyunSTSAssumeRoleAccess`）；角色 `arkiv-oss-upload-role` 有 `arkiv-oss-upload-policy` 且包含最小 `oss:GetObject`（当前上线前需补充确认，见 8.3 实现后补充）；Web 直传角色可信主体为当前账号。
 - [ ] **费用**：已领取新用户免费试用（如有）；已设置预算提醒；OSS 控制台首页用量正常。
 
 ### 9.2 功能验证：私有 Bucket + 签名 URL + HTTPS
@@ -1107,12 +1111,13 @@ Access-Control-Max-Age: 600
 
 > 说明：控制台生成的签名 URL 有效期较短，仅用于验收；后续应用会由服务端按需生成短期签名 URL 或 STS 凭证，不暴露永久 AK。
 
-### 9.3 可选：检查 STS/角色权限是否配置正确
+### 9.3 检查 STS/角色权限是否配置正确（实现后核对）
 
-由于此时尚未写代码，可以先在控制台核对策略与角色关系。后续 AI 实现时会用服务端 SDK 调用 `AssumeRole` 并执行一次分片直传联调；如果届时出现 `AccessDenied`，优先检查：
+实现阶段已使用服务端 SDK 调用 `AssumeRole` 并完成 `dev/` 前缀分片直传联调。上线前/复验预览下载时如出现 `AccessDenied`，优先检查：
 
 - Bucket 名称是否与策略中的 `Resource` 完全一致；
 - RAM 用户是否绑定了包含 `sts:AssumeRole` 的策略（当前自定义策略 `arkiv-oss-app-policy` 已包含且限定到目标角色；如果用的是不含 sts 语句的简化方案，则检查是否绑定了 `AliyunSTSAssumeRoleAccess`）；
+- 角色 `arkiv-oss-upload-role` 是否绑定了 `arkiv-oss-upload-policy`，且该策略包含最小 `oss:GetObject`（签名 URL 预览/下载必需，见 8.3 实现后补充）；
 - 角色 ARN 是否拼写正确、账号 ID 是否正确；
 - 临时凭证是否同时带上 `SecurityToken`；
 - 是否误用了主账号 AK 调用 AssumeRole（主账号 AK 不能调用）。
@@ -1130,22 +1135,24 @@ Access-Control-Max-Age: 600
 | `OSS_ENDPOINT` | `https://oss-cn-shenzhen.aliyuncs.com` | 服务端访问外网 Endpoint |
 | `OSS_INTERNAL_ENDPOINT` | `https://oss-cn-shenzhen-internal.aliyuncs.com` | ECS 同地域内网访问，免流量费、低延迟（仅服务端可用） |
 | `OSS_CUSTOM_DOMAIN` | `https://oss.iwujiang.cc` | 浏览器直传、下载、预览使用的自定义域名 |
-| `OSS_ACCESS_KEY_ID` | RAM 用户 `arkiv-oss-app` 的 AccessKey ID（**已写入本地根目录 `.env`**） | 服务端调用 STS / 生成签名 |
+| `OSS_ACCESS_KEY_ID` | RAM 用户 `arkiv-oss-app` 的 AccessKey ID（**已写入本地根目录 `.env`**） | 服务端调用 STS AssumeRole 与 OSS 元数据/清理操作（不直接用于签名 URL） |
 | `OSS_ACCESS_KEY_SECRET` | 对应 AccessKey Secret（**已写入本地根目录 `.env`，权限 600，gitignored**） | 仅服务端保存，禁止下发前端/提交 Git |
-| `OSS_ROLE_ARN` | `acs:ram::<账号ID>:role/arkiv-oss-upload-role`（**本地 `.env` 已预填，角色创建后核对**） | 服务端调用 STS AssumeRole |
-| `OSS_UPLOAD_PREFIX`（后续可定） | 本地 `.env` 已设 `dev/`；生产建议 `objects/` 或 `arkiv/` | 对象键前缀，便于区分与环境隔离 |
+| `OSS_ROLE_ARN` | `acs:ram::<账号ID>:role/arkiv-oss-upload-role`（**本地 `.env` 已预填，角色创建后核对**） | 服务端调用 STS AssumeRole；角色需最小 `oss:GetObject`（签名 URL） |
+| `OSS_UPLOAD_PREFIX` | 本地 `.env` 已设 `dev/`；**生产已确认 `arkiv/`**（`NODE_ENV=production` 强制） | 对象键前缀，本地与生产隔离 |
 
 > 提醒：
-> - 本地开发环境（根目录 `.env`）和服务器生产环境（`/opt/arkiv/.env`）都需要配置；`/opt/arkiv/.env` 建议保持 `root:arkiv 640` 权限（与现有部署文档一致）。
+> - 本地开发环境（根目录 `.env`）和服务器生产环境（`/opt/arkiv/.env`）都需要配置；本地单用户 `.env` 可保持 600，服务器生产 `/opt/arkiv/.env` 统一保持 `root:arkiv 640`（systemd 服务用户/组 `arkiv` 只读，见 `docs/DEPLOYMENT.md` 4.2）。
 > - `.env.example` 中只写占位符和说明，不写真实值。
-> - 浏览器端只能拿到服务端下发的 STS 临时凭证或短期签名 URL；永久 AccessKey 不能出现在前端构建产物、网络响应或日志里。
-> - 若后续本地开发也要直传测试，注意生产/本地使用同一 Bucket 时可能互相看到测试对象；可约定对象前缀（如本地 `OSS_UPLOAD_PREFIX=dev/`、生产 `objects/`）或在本地使用独立 Bucket。
+> - 浏览器端只能拿到服务端下发的 STS 临时凭证或短期签名 URL；永久 AccessKey 不能出现在前端构建产物、网络响应或日志里。签名 URL 使用 STS 临时凭证（`oss:GetObject` Session Policy），因此角色需最小 `oss:GetObject`。
+> - 本地开发/联调统一使用 `dev/` 前缀，验收后清理测试对象并确认 `dev/` 无残留；不要触碰生产 `arkiv/` 前缀下的对象。
 > - 若录屏暴露了 AccessKey，按 8.5 节在录制完成后禁用/删除旧 AK 并重新生成，再更新本地与服务器 `.env`。
 > - 若后续要做「复制链接分享」：签名 URL 的最长有效期与实现方式有关（V4 + 永久 AK 最长 7 天 604800 秒；STS 凭证生成的签名 URL 最长 12 小时 43200 秒）；若要长期公开链接，需要按第 14 节改用公开前缀/公开 Bucket + 防盗链，属于产品范围决策，当前准备阶段先保持 Bucket 私有。
 
 ---
 
 ## 11. 后续实现思路（供 AI 与教程衔接，不在本次动手）
+
+> 注（2026-12-24 实现后同步）：本节为编码前的设想记录，实际实现以 `需求文档.md` v0.6、`TODO.md` 与代码为准：`InitiateMultipartUpload` 与 `CompleteMultipartUpload` 由服务端调用，浏览器仅用 STS 临时凭证直传 `UploadPart` 并上报分片；签名 URL 使用 STS 临时凭证（角色需最小 `oss:GetObject`）；整文件 CRC64-ECMA 校验、SVG 服务端代理、`response-content-type` 实际限制等见 `docs/DEPLOYMENT.md` 第 13 章。
 
 本节只说明前期配置如何支撑后续功能，避免准备项遗漏：
 
@@ -1486,6 +1493,7 @@ OSS 自定义域名直连不会自动把 HTTP 跳转到 HTTPS。演示阶段所�
 - [x] 第 7 步（绑定策略）：已绑定到 `arkiv-oss-app`（2026-12-24 新增授权完成页：1/1 成功、0 失败；账号级别；只绑定自定义策略即可，无需 `AliyunSTSAssumeRoleAccess`）
 - [x] 第 8 步（创建角色）：`arkiv-oss-upload-role` 已创建成功（普通角色，最大会话 1 小时；ARN `acs:ram::1740059966927647:role/arkiv-oss-upload-role` 与 `.env` 一致，2026-12-24 截图确认）
 - [x] 第 8 步（绑定角色策略）：`arkiv-oss-upload-policy` 已创建并在角色页「新增授权」绑定成功（2026-12-24 截图：1/1 成功、0 失败；账号级别；只绑自定义策略，未绑 `arkiv-oss-app-policy`）
+- [ ] 上线前（实现后同步）：在 RAM 控制台为角色 `arkiv-oss-upload-role` 补充/确认最小 `oss:GetObject`（用于 STS 签名 URL 预览/下载；见 8.3 实现后补充），并用真实 OSS 预览/下载复验
 - [ ] 第 9 步：私有 Bucket 签名访问、HTTPS、CORS 验证通过
 - [ ] 第 10 步：配置信息表已填入 `.env` / 已准备交给 AI，密钥未提交 Git
 - [ ] 证书到期日已记录并设置提醒：**2027-02-20 申请新证书 / 2027-03-15 前完成托管**（续期步骤见 5.5）
@@ -1507,11 +1515,11 @@ OSS 自定义域名直连不会自动把 HTTP 跳转到 HTTPS。演示阶段所�
 - [x] 自定义域名 `oss.iwujiang.cc` 已绑定并生效（CNAME → `arkiv-files-prod-7k2m.cn-shenzhen.taihangrda.cn`）
 - [x] 免费证书已签发并完成 OSS 证书托管，HTTPS 实测有效（`cert-aia78`，到期 **2027-03-22 23:59**）
 - [x] CORS 规则已保存并生效验证：生产来源 `https://arkiv.iwujiang.cc` + 本地来源 `http://localhost:5173` / `http://127.0.0.1:5173`；Methods 全选；允许 Headers `*`；暴露 Headers 每行一个：`ETag`、`x-oss-request-id`、`Content-Range`、`Accept-Ranges`、`Content-Length`、`Content-Disposition`；缓存 600 秒；`OPTIONS` 预检实测两个来源均 200 并返回正确响应头（`Vary: Origin` 已生效）
-- [ ] 生命周期规则已保存：`arkiv-incomplete-multipart-cleanup`，生效范围整个 Bucket，对象标签/文件大小关闭，文件执行策略「不启用」，碎片执行策略「指定天数 7 天」（不是 30 天）
+- [ ] 生命周期规则已保存：`arkiv-incomplete-multipart-cleanup`，生效范围整个 Bucket，对象标签/文件大小关闭，文件执行策略「不启用」，碎片执行策略「指定天数 7 天」（不是 30 天）（上线前必须在控制台确认已保存；应用凭据无法核验）
 - [x] RAM 用户 `arkiv-oss-app` 已创建并生成 AccessKey（仅编程访问，不勾选控制台访问；显示名称 `arkiv OSS 应用`；安全手机/邮箱为空）；AccessKey 与 OSS 配置已写入本地根目录 `.env`（已确认 `.gitignore` 忽略、权限 600），`.env.example` 仅有占位符
 - [x] 已创建自定义策略 `arkiv-oss-app-policy`（Bucket 名已填 `arkiv-files-prod-7k2m`，`YOUR_ACCOUNT_ID` 已替换为主账号账号 ID `1740059966927647`，资源 ARN 为 `acs:ram::1740059966927647:role/arkiv-oss-upload-role`；已包含限定角色的 `sts:AssumeRole`，**无需** `AliyunSTSAssumeRoleAccess`），并已在用户 `arkiv-oss-app` 的「新增授权」中以账号级别成功绑定（2026-12-24：1/1 成功，0 失败）
 - [x] RAM 角色 `arkiv-oss-upload-role` 已创建（普通角色，信任主体：云账号 → 当前云账号；最大会话 1 小时；Role ARN `acs:ram::1740059966927647:role/arkiv-oss-upload-role` 与本地 `.env` 的 `OSS_ROLE_ARN` 一致）
-- [x] 角色 `arkiv-oss-upload-role` 已绑定 `arkiv-oss-upload-policy`（2026-12-24 新增授权完成页：1/1 成功、0 失败；未绑定 `arkiv-oss-app-policy`）
+- [x] 角色 `arkiv-oss-upload-role` 已绑定 `arkiv-oss-upload-policy`（2026-12-24 新增授权完成页：1/1 成功、0 失败；未绑定 `arkiv-oss-app-policy`）；[ ] 上线前需按 8.3 实现后补充为角色补充/确认最小 `oss:GetObject`（签名 URL 预览/下载必需）
 - [x] 配置信息表（第 10 节）已写入本地根目录 `.env`：`OSS_REGION`、`OSS_BUCKET`、`OSS_ENDPOINT`、`OSS_INTERNAL_ENDPOINT`、`OSS_CUSTOM_DOMAIN`、`OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET`、`OSS_ROLE_ARN`（已与角色 ARN 核对一致）、`OSS_UPLOAD_PREFIX=dev/`；`.env` 已 gitignore 且权限 600，`.env.example` 只有占位符（生产 `/opt/arkiv/.env` 部署阶段另填）
 - [ ] 证书到期提醒已设置：2027-02-20 申请新证书 / 2027-03-15 前完成托管（续期步骤见 5.5）
 - [ ] 安全：未使用主账号 AccessKey；如果录屏直接暴露了 RAM 用户 AK，已按 8.5 在录完/发布前禁用并删除旧 AK、重新生成新 AK、更新 `.env` 并验证旧 AK 失效

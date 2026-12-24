@@ -955,12 +955,13 @@
 - **依赖**：9.7、功能实现完成后
 - **功能目标**：同步生产部署文档与 Agent 协作说明，使生产 OSS 配置与仓库状态准确，不执行任何服务器/控制台操作。
 - **实现清单**：
-  - [ ] `docs/DEPLOYMENT.md` 更新：生产 `/opt/arkiv/.env` 的 OSS 变量、`OSS_UPLOAD_PREFIX=arkiv/`、`OSS_USE_INTERNAL_ENDPOINT=true` 及内网 Endpoint、`.env` 权限与更新流程、证书到期提醒（`oss.iwujiang.cc` 2027-03-22 前按 `docs/OSS-PREPARATION.md` 5.5 续期）、Bucket 生命周期规则确认与上线前检查；说明 Nginx 不需为 OSS 文件流量增加代理/缓冲，CDN 保持不配置
-  - [ ] `AGENTS.md` 更新当前仓库状态（阶段 0–10 完成后由「待开发」改为实际状态）、模块目录说明与约束（OSS 双存储、测试方式、真实联调注意事项）
-  - [ ] 按实现进度勾选并补充本 `TODO.md`；`docs/OSS-PREPARATION.md` 保持作为 OSS 控制台操作依据
+  - [x] `docs/DEPLOYMENT.md` 更新：生产 `/opt/arkiv/.env` 的 OSS 变量、`OSS_UPLOAD_PREFIX=arkiv/`、`OSS_USE_INTERNAL_ENDPOINT=true` 及内网 Endpoint、`.env` 权限与更新流程、证书到期提醒（`oss.iwujiang.cc` 2027-03-22 前按 `docs/OSS-PREPARATION.md` 5.5 续期）、Bucket 生命周期规则确认与上线前检查；说明 Nginx 不需为 OSS 文件流量增加代理/缓冲，CDN 保持不配置
+  - [x] `AGENTS.md` 更新当前仓库状态（阶段 0–10 完成后由「待开发」改为实际状态）、模块目录说明与约束（OSS 双存储、测试方式、真实联调注意事项）
+  - [x] 按实现进度勾选并补充本 `TODO.md`；`docs/OSS-PREPARATION.md` 保持作为 OSS 控制台操作依据
 - **独立交付测试 / 完成标准**：
-  - [ ] 文档内容与实现/配置一致，无真实密钥；生产配置项与需求第 11 章确认结论一致
-  - [ ] 审阅确认未执行任何服务器/OSS 控制台修改
+  - [x] 文档内容与实现/配置一致，无真实密钥；生产配置项与需求第 11 章确认结论一致
+  - [x] 审阅确认未执行任何服务器/OSS 控制台修改
+- **交付记录（2026-12-24）**：更新 `docs/DEPLOYMENT.md`（v1.1：生产 OSS `.env` 变量/`arkiv/`/内网 Endpoint/`root:arkiv 640` 权限与更新流程/`env.backup` chmod 600、角色需最小 `oss:GetObject` 前置、生命周期 7 天确认、AccessKey 轮换/CSV、证书 2027-03-22 续期提醒、Nginx 不代理/CDN 不配置、健康检查 storage.mode/ready、设置页/测试连接、切换回滚、备份恢复、`response-content-type` 限制、第 13 章上线清单）、`AGENTS.md`（实际阶段状态：0–8 完成、9 进行中 9.5/9.6 部分阻塞待复验、10 待执行；模块目录、OSS 双存储/测试/dev 前缀/清理/密钥/角色 GetObject 前置约束、handoff 入口）、`docs/OSS-PREPARATION.md` 最小同步（角色 GetObject 与当前实现状态），并统一 `README.md` 生产 `.env` 640/FAQ 探针措辞。自检：表格/围栏/链接/命令/变量一致，`git diff --check` 通过，无真实密钥/完整签名 URL/新增敏感地址；未执行任何服务器/OSS 控制台操作；未改代码。独立验收两轮通过，无阻断问题。交接见 `docs/handoffs/9.8-deployment-agents-docs.md`。
 
 ### 9.9 全量回归与需求第 9 章验收对照
 - **依赖**：阶段 0–8、9.1–9.8

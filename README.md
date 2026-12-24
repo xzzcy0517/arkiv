@@ -90,7 +90,7 @@ cp .env.example .env
 # 默认存储模式为 LOCAL（本地磁盘），OSS 变量可留空；启用 OSS 见下文「OSS 双存储配置与本地直传」
 ```
 
-> `.env` 已被 `.gitignore` 忽略，真实密钥只写在 `.env`（建议权限 600），不要提交到仓库或分享到聊天/截图。修改 `.env` 后需重启后端进程生效。`DATA_DIR` 是否可写、数据库迁移与 OSS 配置的启动校验见下文。
+> `.env` 已被 `.gitignore` 忽略，真实密钥只写在 `.env`（本地单用户开发建议权限 `600`；生产部署统一 `root:arkiv 640`，见「生产部署」），不要提交到仓库或分享到聊天/截图。修改 `.env` 后需重启后端进程生效。`DATA_DIR` 是否可写、数据库迁移与 OSS 配置的启动校验见下文。
 
 检查数据库连通性：
 
@@ -196,7 +196,7 @@ OSS_SIGNED_URL_TTL_SECONDS=3600
 - 应用由 `npm run build` 生成 `server/dist` 与 `web/dist`，通过 `node server/dist/main.js` 运行，由 systemd 托管；NestJS 同源托管前端与 `/api`。
 - Nginx 负责 TLS 终止与反向代理到 `127.0.0.1:3000`（关闭代理缓冲、放宽超时以支持本地分片上传/流式下载），Certbot 签发并自动续期证书。**OSS 文件体流量（直传、预览签名 URL、下载 302）直达 OSS 自定义域名，不需要为 OSS 增加 Nginx 代理/缓冲配置**。
 - 生产 `.env` 必须设置 `NODE_ENV=production`、`COOKIE_SECURE=true`、绝对路径 `DATA_DIR` 与独立强密码数据库账号；不要直接在生产使用本地开发脚本 `scripts/init-mysql.sql`。
-- 启用 OSS 时生产 `.env` 还需：真实 `OSS_ACCESS_KEY_ID`/`OSS_ACCESS_KEY_SECRET`/`OSS_ROLE_ARN`、`OSS_REGION`、`OSS_BUCKET`、`OSS_ENDPOINT`、`OSS_CUSTOM_DOMAIN`、`OSS_UPLOAD_PREFIX=arkiv/`、`OSS_USE_INTERNAL_ENDPOINT=true` 与合法的 `OSS_INTERNAL_ENDPOINT`；`.env` 权限设为 600，更新后重启服务并在「系统设置」测试连接。
+- 启用 OSS 时生产 `.env` 还需：真实 `OSS_ACCESS_KEY_ID`/`OSS_ACCESS_KEY_SECRET`/`OSS_ROLE_ARN`、`OSS_REGION`、`OSS_BUCKET`、`OSS_ENDPOINT`、`OSS_CUSTOM_DOMAIN`、`OSS_UPLOAD_PREFIX=arkiv/`、`OSS_USE_INTERNAL_ENDPOINT=true` 与合法的 `OSS_INTERNAL_ENDPOINT`；生产 `.env` 权限统一为 `root:arkiv 640`（systemd 服务以用户/组 `arkiv` 运行，group 只读；root 编辑；其他用户不可读；本地单用户开发 `.env` 可用 600），更新后重启服务并在「系统设置」测试连接。
 - 上线前确认：RAM 角色具备上传所需权限及签名 URL 所需的 `oss:GetObject`（最小权限）；Bucket 保持私有、CORS 仅允许生产与所需本地来源、生命周期规则已保存（7 天清理未完成碎片、不删除正常文件）；曾暴露的 AccessKey 已按 `docs/OSS-PREPARATION.md` 8.5 轮换且含明文密钥的 CSV 已删除；`oss.iwujiang.cc` 证书在到期（2027-03-22）前按手册续期；保持不配置 CDN。
 - 使用专用系统用户 `arkiv` 运行，MySQL 仅监听 `127.0.0.1`，云安全组/UFW 仅放行 22/80/443，禁止公网访问 3000/3306。
 - 首次可访问后立即完成 `/setup` 超级管理员初始化；配置每日冷备份、异机/云快照与证书续期检查。备份范围包含 MySQL、`DATA_DIR` 与 OSS Bucket 中的对象数据（使用 OSS 时请按 OSS 侧策略保护对象数据；恢复时需保持数据库记录与对象一致）。
@@ -356,7 +356,7 @@ arkiv/
 - **真实 OSS 的 `response-content-type` 与下载行为**：真实 OSS 对 GET 拒绝 `response-content-type` 覆盖参数（返回 400 `InvalidRequest`），因此应用的签名 URL 不携带该参数，对象 `Content-Type` 由上传时服务端按扩展名设置的 MIME 决定；下载通过 `response-content-disposition=attachment` + RFC 5987 原始中文文件名强制附件（不可内联预览的类型同样强制 attachment），SVG 预览始终走服务端代理并附加 `CSP sandbox`/`nosniff`，不暴露无沙箱直链。签名 URL 过期后重新点击下载即可获取新地址。
 - **切换存储模式后已有文件/上传任务怎么办**：切换仅对之后新建的上传会话生效；已有文件保持原存储类型并继续可预览/下载/删除，进行中的任务继续使用原会话与原存储类型。不提供自动迁移或重新上传；若希望同一文件改用新存储类型，请先取消其未完成上传会话再重新上传。取消/过期 OSS 会话会清理分片任务。
 - **OSS 文件删除后对象还在 / 清理任务是否处理**：删除接口立即返回 204、列表与接口立即不可访问；OSS 对象通过持久化删除待办异步 `DeleteObject`，临时失败由随后的定时清理任务按退避重试，成功后移除待办；重启服务后待办继续处理。过期/取消的 OSS 会话由清理任务重试 `AbortMultipartUpload`，并可按配置前缀清理超阈值的孤儿分片任务；生命周期「7 天清理未完成碎片」作为兜底。
-- **OSS 连接测试失败**：测试连接会依次校验配置、短期 STS `AssumeRole`、在配置前缀 `__arkiv_connection_test__/<uuid>` 下写入/读取/删除探针对象。请根据返回的中文错误、缺失变量名、错误码或 OSS 错误码/RequestId 排查：`.env` 是否完整且已重启、RAM 用户是否有 `sts:AssumeRole`、角色信任策略是否允许该 RAM 用户扮演、角色权限是否覆盖 `oss:PutObject` 及读写删探针所需权限、Endpoint 与网络是否可达。测试失败不会修改当前存储模式。
+- **OSS 连接测试失败**：测试连接会依次校验配置、调用 900 秒短期 STS `AssumeRole`（仅验证角色可扮演与上传 Session Policy 合法），再使用服务端 RAM 用户 `arkiv-oss-app` 凭据在配置前缀 `__arkiv_connection_test__/<uuid>` 下写入/读取/删除探针对象（探针不读取/验证角色的 `oss:GetObject`，也不验证浏览器直传）。请根据返回的中文错误、缺失变量名、错误码或 OSS 错误码/RequestId 排查：`.env` 是否完整且已重启、RAM 用户是否有 `sts:AssumeRole` 以及 `oss:PutObject`/`oss:GetObject`/`oss:DeleteObject` 权限、角色信任策略是否允许该 RAM 用户扮演、角色 ARN 与 Session Policy 是否合法、Endpoint 与网络是否可达。测试失败不会修改当前存储模式；角色权限（尤其是签名 URL 预览/下载所需的 `oss:GetObject`）需在切换 OSS 后通过真实上传/预览/下载验证。
 - **`OSS_UPLOAD_PREFIX` 报错**：检查是否包含 `..`、控制字符或 `* ? \ #`；生产环境 `NODE_ENV=production` 时必须使用 `arkiv/`，本地开发使用 `dev/`（未配置时按 `NODE_ENV` 取默认值）。
 
 ## 文档索引
