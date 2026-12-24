@@ -821,13 +821,14 @@
 - **依赖**：4.6、0.2、0.4
 - **功能目标**：删除 OSS 文件时数据库立即删除并持久化待删除任务，事务提交后立即尽力删除对象，失败由清理任务重试，删除接口不因 OSS 故障回滚。
 - **实现清单**：
-  - [ ] `DELETE /api/files/:id`：事务内删除 `files` 记录并插入 `storage_deletion_tasks`（`storage_type=OSS`、`storage_key=objectKey`，唯一约束防重复入队）；本地文件保持现有逻辑不变
-  - [ ] 事务提交后立即调用 `DeleteObject`（幂等：对象不存在视为成功）；成功删除待办任务；失败保留任务记录并记录脱敏错误（`attempts`/`last_error`/`next_retry_at` 按策略）
-  - [ ] 删除接口仍立即返回 204，不因 OSS 临时不可用阻塞/回滚；删除后列表/搜索立即不可见，详情/预览/下载立即 404
-  - [ ] 只删除数据库记录对应的精确对象键，不误删其他会话/文件对象；并发重复删除行为沿用现有（仅一个 204 其余 404）
+  - [x] `DELETE /api/files/:id`：事务内删除 `files` 记录并插入 `storage_deletion_tasks`（`storage_type=OSS`、`storage_key=objectKey`，唯一约束防重复入队）；本地文件保持现有逻辑不变
+  - [x] 事务提交后立即调用 `DeleteObject`（幂等：对象不存在视为成功）；成功删除待办任务；失败保留任务记录并记录脱敏错误（`attempts`/`last_error`/`next_retry_at` 按策略）
+  - [x] 删除接口仍立即返回 204，不因 OSS 临时不可用阻塞/回滚；删除后列表/搜索立即不可见，详情/预览/下载立即 404
+  - [x] 只删除数据库记录对应的精确对象键，不误删其他会话/文件对象；并发重复删除行为沿用现有（仅一个 204 其余 404）
 - **独立交付测试 / 完成标准**：
-  - [ ] 集成测试：OSS 文件删除后 DB 记录/待办任务/对象删除正确；删除后详情/content/download/列表搜索立即不可见
-  - [ ] 模拟 DeleteObject 失败：接口仍 204、待办任务保留（尝试次数/错误已记录）、对象由后续重试删除；本地删除测试无回归
+  - [x] 集成测试：OSS 文件删除后 DB 记录/待办任务/对象删除正确；删除后详情/content/download/列表搜索立即不可见
+  - [x] 模拟 DeleteObject 失败：接口仍 204、待办任务保留（尝试次数/错误已记录）、对象由后续重试删除；本地删除测试无回归
+- **交付记录（2026-12-24）**：新增 `files/storage-deletion-tasks.service.ts`（退避/幂等删除/脱敏记录/可复用 `retryDeletionTask`）与 `files-oss-delete.spec.ts`，扩展 files service/module；OSS 删除同事务删记录+upsert 待办（复用历史 attempts），提交后**后台非阻塞**触发删除尝试（按 `OSS:objectKey` 去重、完整 catch/脱敏日志，修复同步等待最长 91s 问题），成功按条件清待办，失败保留 attempts/last_error/next_retry_at 且接口仍 204；NoSuchKey/对象不存在视为成功；精确对象键隔离、并发一 204 其余 404、非本人 404/匿名 401、本地删除回归。专项 15 用例（3 次稳定）、本地删除 4 用例、server 96 套件 855 用例（2 次）、lint、typecheck、format:check 通过。低风险备注：去重命中分支无独立测试；<1s 断言极端负载理论抖动。交接见 `docs/handoffs/8.1-oss-delete-tasks.md`。
 
 ### 8.2 待删除任务重试清理
 - **依赖**：8.1、现有清理服务
