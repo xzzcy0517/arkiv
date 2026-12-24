@@ -967,13 +967,14 @@
 - **依赖**：阶段 0–8、9.1–9.8
 - **功能目标**：运行全部质量检查与自动化测试，按需求第 9 章 14 项验收标准逐项核对并记录证据。
 - **实现清单**：
-  - [ ] 全量执行 `npm run lint`、`npm run format:check`、`npm run typecheck`、`npm run test`、`npm run build` 全部通过
-  - [ ] 迁移回归：`npm run db:migrate` 在空库与现有库成功；已有本地文件 `storageType=LOCAL`，本地列表/搜索/预览/下载/删除与验收前一致
+  - [x] 全量执行 `npm run lint`、`npm run format:check`、`npm run typecheck`、`npm run test`、`npm run build` 全部通过
+  - [x] 迁移回归：`npm run db:migrate` 在空库与现有库成功；已有本地文件 `storageType=LOCAL`，本地列表/搜索/预览/下载/删除与验收前一致
   - [ ] 逐项核对验收 1–14（迁移与回归、设置与权限、本地模式回归、OSS 直传、分片与断点续传、完成与一致性、凭证与长上传、预览、下载、混合文件库、删除与清理、配置与健康检查、兼容性与性能、文档）并记录对应测试/手工证据
-  - [ ] 发现缺陷全部修复并复测；确认无 TODO 占位实现与调试日志；错误信息中文清晰
+  - [x] 发现缺陷全部修复并复测；确认无 TODO 占位实现与调试日志；错误信息中文清晰
 - **独立交付测试 / 完成标准**：
   - [ ] 自动化与手工证据完整，14 项全部勾选通过并记录验收结论
-  - [ ] 仓库工作区无 `.env`、真实密钥、`data/`、构建产物等敏感/忽略项
+  - [x] 仓库工作区无 `.env`、真实密钥、`data/`、构建产物等敏感/忽略项
+- **交付记录（2026-12-24，部分通过/外部阻塞）**：全量检查：`npm run lint`、`format:check`、`typecheck`、`build` 全过；`npm run test` 连续 2 轮通过（server 98 套件 901 用例、web 31 文件 339 用例，无 flake；独立验收复跑一致）。迁移回归（临时库，未污染开发库）：空库 `arkiv_99_empty` 首次部署 3 个迁移、重复 deploy 无待应用、`db:status` 正常、`migrate diff` 无漂移；旧库 `arkiv_99_existing` 先应用旧版 2 迁移并写入旧 files/sessions/chunks，再执行 `npm run db:migrate` 仅应用 OSS 迁移，旧数据保留且 `storage_type=LOCAL`、新字段 NULL，重复幂等、`db:status` 正常；临时库已删除。真实本地服务（构建产物+临时库/DATA_DIR）：旧库 41 项、空库 23 项 smoke 全过（旧文件列表/搜索/筛选/详情/预览/下载 Range/HEAD/中文名/删除清盘、旧 ACTIVE 会话查询、新本地 0 字节/多分片上传续传合并删除、空库 setup、默认 LOCAL、设置接口、配置缺失切 OSS 409/503、DB 为 OSS 且配置缺失时健康检查 503 并可切回 LOCAL）。日志实时扫描无真实 AK/SK、密码、Cookie、签名、SecurityToken；`git ls-files`/dist 未命中密钥；无 console/debugger、无 TODO 占位实现、错误中文清晰。**需求第 9 章 14 项对照**：1 迁移与回归 通过；2 设置与权限 通过；3 本地模式回归 通过；4 OSS 直传 通过（9.4/9.5/9.6 真实 Chrome/Edge 直传+STS/Content-MD5/API 流量 565B/耗时速度）；5 OSS 分片与断点续传 通过（单测+9.5 真实暂停/重选/断网/重启/NoSuchUpload 重建）；6 完成与一致性 通过（4.x 汇总+9.4 真实四文件 CRC64/篡改 422/缺片坏片/0 字节/幂等/MERGING 恢复）；7 凭证与长上传 **部分**（Policy/单飞/403 刷新自动测试、9.4 真实 STS 越权 403/零泄露；真实短 TTL 长上传自动续期未单独手工复现）；8 预览 **阻塞**（SVG 代理/Office 信息卡/单测通过；9.5/9.6 真实 PDF/图片/音视频因角色缺 `oss:GetObject` 403；`response-content-type` 限制偏差待确认）；9 下载 **阻塞**（本地/302 规则通过；真实 OSS 302 后 403 未验证内容/Range）；10 混合文件库 **部分**（列表/搜索/筛选/游标/删除自动化与 9.3 万级 P95 通过；真实 OSS 预览/下载受 8/9 阻塞）；11 删除与清理 **部分**（删除即时 204/重试/Abort/孤儿/本地清理单测+9.5 真实通过；生命周期规则需控制台人工确认）；12 配置与健康检查 通过；13 兼容性与性能 **部分**（Chrome/Edge/本地 5173/性能 9.3 通过；Safari/Firefox 未验证、默认 3000 源未入 CORS）；14 文档 通过。**未发现新增代码/测试缺陷**，未改源码。**未满足/阻塞**：角色缺 `oss:GetObject`（8/9/10 部分）、`response-content-type` 偏差待用户确认、真实短 TTL 长上传续期未手工复现（7）、生命周期规则控制台确认（11）、Safari/Firefox/3000 CORS（13）。独立验收结论：部分通过，14 项未全部通过，待解除阻塞后复验 7/8/9/10/11/13。交接见 `docs/handoffs/9.9-full-regression.md`。
 
 ### 9.10 收尾检查与交付说明
 - **依赖**：9.9
