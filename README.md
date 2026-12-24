@@ -2,7 +2,7 @@
 
 内部使用的**文档资源管理系统**（简体中文、PC 端浏览器）：超级管理员与子管理员登录后，可上传任意类型文件、集中管理、在线预览常见文件、下载源文件并删除文件；超级管理员可管理子管理员账号与系统存储设置（本地磁盘 / 阿里云 OSS 双存储）。
 
-> 当前仓库状态：MVP（阶段 0–7）与「本地 / OSS 双存储扩展」（需求文档 v0.6）均已实现；自动化测试使用 mock/stub 的 OSS/STS 客户端，不依赖真实密钥与网络。真实 OSS 联调（`dev/` 前缀）已验证上传/续传/完成/删除/清理与本地回归；**真实 OSS 预览/下载需先在阿里云 RAM 控制台为角色 `arkiv-oss-upload-role` 补充最小权限 `oss:GetObject`**（外部前置，见「常见问题」）。需求见 [需求文档.md](./需求文档.md)（v0.6 已确认版）；阶段任务与交付记录见 [TODO.md](./TODO.md) 与 `docs/handoffs/`；MVP 历史需求/任务/交接文档已归档至 [docs/archive/mvp-v0.4/](./docs/archive/mvp-v0.4/README.md)。生产部署与运维方案见 [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md)，阿里云 OSS 控制台前期准备见 [docs/OSS-PREPARATION.md](./docs/OSS-PREPARATION.md)。技术实现按生产可用标准建设：MySQL 8 + NestJS + Prisma + Vue 3 + Vite，大文件分片上传（本地流式 / OSS 浏览器直传）、断点续传、流式合并/下载/Range、Web Worker 哈希与 CRC64、过期清理定时任务等。
+> 当前仓库状态：MVP（阶段 0–7）与「本地 / OSS 双存储扩展」（需求文档 v0.6）均已实现；自动化测试使用 mock/stub 的 OSS/STS 客户端，不依赖真实密钥与网络。真实 OSS 联调（`dev/` 前缀）已验证上传/续传/完成/预览/下载/删除/清理与本地回归；**2026-12-24 已补充角色 `arkiv-oss-upload-role` 的 `oss:GetObject` 与 Bucket CORS 的本地 3000 来源**，真实 OSS 预览/下载与 Chrome/Edge 3000 同源直传均复验通过（见「常见问题」）。需求见 [需求文档.md](./需求文档.md)（v0.6 已确认版）；阶段任务与交付记录见 [TODO.md](./TODO.md) 与 `docs/handoffs/`；MVP 历史需求/任务/交接文档已归档至 [docs/archive/mvp-v0.4/](./docs/archive/mvp-v0.4/README.md)。生产部署与运维方案见 [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md)，阿里云 OSS 控制台前期准备见 [docs/OSS-PREPARATION.md](./docs/OSS-PREPARATION.md)。技术实现按生产可用标准建设：MySQL 8 + NestJS + Prisma + Vue 3 + Vite，大文件分片上传（本地流式 / OSS 浏览器直传）、断点续传、流式合并/下载/Range、Web Worker 哈希与 CRC64、过期清理定时任务等。
 
 ## 功能概览
 
@@ -124,7 +124,7 @@ npm run start          # 启动 NestJS（默认端口 3000，同时托管前端�
 ```
 
 - 访问 <http://localhost:3000>（首次启动自动进入 `/setup` 初始化页）。
-- 如本地生产构建需要验证 OSS 直传，默认 `3000` 源不在当前 Bucket CORS 白名单，处理方式见下文「本地开发直传 OSS」。
+- 本地生产构建默认 <http://localhost:3000>（同源）的 OSS 直传已加入 Bucket CORS 并实测通过；若改用其他端口/主机，处理方式见下文「本地开发直传 OSS」。
 
 ### 5. 首次初始化超级管理员
 
@@ -137,9 +137,9 @@ npm run start          # 启动 NestJS（默认端口 3000，同时托管前端�
 ### 1. 控制台前置
 
 - 私有 Bucket（保持阻止公共访问开启、版本控制关闭）；自定义域名已完成 CNAME 与 HTTPS 证书托管（本项目当前使用 `https://oss.iwujiang.cc`，免费证书 90 天有效，到期前按 `docs/OSS-PREPARATION.md` 5.5 续期）。
-- Bucket CORS 来源精确列出生产与本地开发 Origin（见下文「本地开发直传 OSS」），Methods 包含 GET/POST/PUT/DELETE/HEAD，允许 Headers 使用 `*`，暴露 `ETag`、`Content-Range`、`Accept-Ranges`、`Content-Length`、`Content-Disposition`、`x-oss-request-id`，勾选 `Vary: Origin`。
-- RAM 用户 `arkiv-oss-app`：仅具备调用 STS `AssumeRole` 与服务端 OSS 操作所需的最小权限；AccessKey 仅保存在服务端 `.env`。
-- RAM 角色 `arkiv-oss-upload-role`：上传/取消/对账需 `oss:PutObject`、`oss:AbortMultipartUpload`、`oss:ListParts`；**签名 URL 预览/下载还需 `oss:GetObject`**（建议限定到目标 Bucket/前缀；缺失时真实 OSS 预览与下载会返回 403 `AccessDenied`）。浏览器直传的 Session Policy 仅授予当前对象键的 `oss:PutObject`，签名 URL 的 Session Policy 仅授予当前对象键的 `oss:GetObject`。
+- Bucket CORS 来源精确列出生产与本地开发 Origin（当前已含 `https://arkiv.iwujiang.cc`、`http://localhost:5173`、`http://127.0.0.1:5173`、`http://localhost:3000`、`http://127.0.0.1:3000`，见下文「本地开发直传 OSS」），Methods 包含 GET/POST/PUT/DELETE/HEAD，允许 Headers 使用 `*`，暴露 `ETag`、`Content-Range`、`Accept-Ranges`、`Content-Length`、`Content-Disposition`、`x-oss-request-id`，勾选 `Vary: Origin`。
+- RAM 用户 `arkiv-oss-app`：仅具备调用 STS `AssumeRole` 与服务端 OSS 操作所需的最小权限（`arkiv-oss-app-policy` 已含 `PutObject`/`GetObject`/`DeleteObject`/`AbortMultipartUpload`/`ListParts`/`ListMultipartUploads` 与限定角色的 `sts:AssumeRole`）；AccessKey 仅保存在服务端 `.env`。
+- RAM 角色 `arkiv-oss-upload-role`：具备 `oss:PutObject`、`oss:GetObject`、`oss:AbortMultipartUpload`、`oss:ListParts`（**2026-12-24 已补充 `oss:GetObject` 并完成真实预览/下载复验**；本地 `dev/` 与生产 `arkiv/` 共用 Bucket/角色时资源保持 `acs:oss:*:*:arkiv-files-prod-7k2m/*`，如拆分独立角色/Bucket 再收紧）。浏览器直传的 Session Policy 仅授予当前对象键的 `oss:PutObject`，签名 URL 的 Session Policy 仅授予当前对象键的 `oss:GetObject`。角色策略 JSON 与验收记录见 `docs/OSS-PREPARATION.md` 8.3。
 - 生命周期规则：确认已保存「7 天清理未完成碎片、不删除正常文件」；不配置 CDN、不开启公共读前缀。
 
 ### 2. 配置 `.env`
@@ -179,11 +179,9 @@ OSS_SIGNED_URL_TTL_SECONDS=3600
 ### 4. 本地开发直传 OSS
 
 - 使用 `npm run dev` 启动后访问 <http://127.0.0.1:5173>（Vite 代理 `/api` 到 `http://127.0.0.1:3000`）；前端可选变量在 `web/.env` 或 shell 设置：`VITE_API_TARGET`（默认 `http://127.0.0.1:3000`）、`VITE_WEB_PORT`（默认 `5173`，`strictPort`，被占用会直接报错而非自动换端口）。
-- 浏览器页面 Origin 必须精确出现在 Bucket CORS 来源中（协议 + 主机 + 端口完全一致）。当前已配置来源：`https://arkiv.iwujiang.cc`、`http://localhost:5173`、`http://127.0.0.1:5173`。若修改 `VITE_WEB_PORT`、使用其他主机/IP 或 `localhost`/`127.0.0.1` 不一致，请按 [docs/OSS-PREPARATION.md](./docs/OSS-PREPARATION.md) 6.3 手动补充 CORS；CORS 规则生效可能有延迟（控制台提示最长 15 分钟），客户端也可能缓存预检结果，必要时清缓存/无痕窗口重试。不要使用 `*`。
+- 浏览器页面 Origin 必须精确出现在 Bucket CORS 来源中（协议 + 主机 + 端口完全一致）。当前已配置来源：`https://arkiv.iwujiang.cc`、`http://localhost:5173`、`http://127.0.0.1:5173`、`http://localhost:3000`、`http://127.0.0.1:3000`（2026-12-24 已加入 3000 源并实测预检 200；未配置的来源如 5174 返回 403）。若修改 `VITE_WEB_PORT`、使用其他主机/IP 或 `localhost`/`127.0.0.1` 不一致，请按 [docs/OSS-PREPARATION.md](./docs/OSS-PREPARATION.md) 6.3 手动补充 CORS；CORS 规则生效可能有延迟（控制台提示最长 15 分钟），客户端也可能缓存预检结果，必要时清缓存/无痕窗口重试。不要使用 `*`。
 - 本地页面为 HTTP 而 OSS 自定义域名为 HTTPS，上传目标为 HTTPS，不存在混合内容问题；要求浏览器可访问 `https://oss.iwujiang.cc` 且证书有效。
-- **本地生产构建**：`npm run build && npm run start` 同源运行在默认 <http://localhost:3000>。当前 Bucket CORS **不包含** `http://localhost:3000` / `http://127.0.0.1:3000`，因此默认 3000 端口下的 OSS 分片直传会被 OSS CORS 拒绝（403）；可选做法：
-  - 按 `docs/OSS-PREPARATION.md` 6.3 将 `http://localhost:3000`、`http://127.0.0.1:3000` 加入 Bucket CORS 后复验；或
-  - 使用 `PORT=5173 npm run start` 启动并访问 <http://127.0.0.1:5173>（5173 来源已在 CORS 中）。
+- **本地生产构建**：`npm run build && npm run start` 同源运行在默认 <http://localhost:3000>。Bucket CORS 已包含 `http://localhost:3000`、`http://127.0.0.1:3000`，2026-12-24 实测 Chrome/Edge 在 `localhost:3000` / `127.0.0.1:3000` 同源直传、暂停续传、预览、下载均通过（OPTIONS 预检 200）；也可使用 `PORT=5173 npm run start` 访问 <http://127.0.0.1:5173>（5173 来源已在 CORS 中）。如修改端口/主机或使用其他 Origin（如未配置的 5174），须按 `docs/OSS-PREPARATION.md` 6.3 补充 CORS 后重试。
 - 生产环境页面 Origin `https://arkiv.iwujiang.cc` 已在 CORS 中；本地开发/联调统一使用 `dev/` 前缀，验收后清理测试对象，不触碰生产 `arkiv/` 前缀下的对象。
 - 上传实现必须始终使用自定义域名 `OSS_CUSTOM_DOMAIN`（如 `https://oss.iwujiang.cc`）；浏览器对 OSS 的 `UploadPart` 请求应直达自定义域名，不经过 ECS `/api`。
 
@@ -197,7 +195,7 @@ OSS_SIGNED_URL_TTL_SECONDS=3600
 - Nginx 负责 TLS 终止与反向代理到 `127.0.0.1:3000`（关闭代理缓冲、放宽超时以支持本地分片上传/流式下载），Certbot 签发并自动续期证书。**OSS 文件体流量（直传、预览签名 URL、下载 302）直达 OSS 自定义域名，不需要为 OSS 增加 Nginx 代理/缓冲配置**。
 - 生产 `.env` 必须设置 `NODE_ENV=production`、`COOKIE_SECURE=true`、绝对路径 `DATA_DIR` 与独立强密码数据库账号；不要直接在生产使用本地开发脚本 `scripts/init-mysql.sql`。
 - 启用 OSS 时生产 `.env` 还需：真实 `OSS_ACCESS_KEY_ID`/`OSS_ACCESS_KEY_SECRET`/`OSS_ROLE_ARN`、`OSS_REGION`、`OSS_BUCKET`、`OSS_ENDPOINT`、`OSS_CUSTOM_DOMAIN`、`OSS_UPLOAD_PREFIX=arkiv/`、`OSS_USE_INTERNAL_ENDPOINT=true` 与合法的 `OSS_INTERNAL_ENDPOINT`；生产 `.env` 权限统一为 `root:arkiv 640`（systemd 服务以用户/组 `arkiv` 运行，group 只读；root 编辑；其他用户不可读；本地单用户开发 `.env` 可用 600），更新后重启服务并在「系统设置」测试连接。
-- 上线前确认：RAM 角色具备上传所需权限及签名 URL 所需的 `oss:GetObject`（最小权限）；Bucket 保持私有、CORS 仅允许生产与所需本地来源、生命周期规则已保存（7 天清理未完成碎片、不删除正常文件）；曾暴露的 AccessKey 已按 `docs/OSS-PREPARATION.md` 8.5 轮换且含明文密钥的 CSV 已删除；`oss.iwujiang.cc` 证书在到期（2027-03-22）前按手册续期；保持不配置 CDN。
+- 上线前确认：RAM 角色具备上传/预览/下载所需最小权限（`oss:PutObject`、`oss:GetObject`、`oss:AbortMultipartUpload`、`oss:ListParts`；`oss:GetObject` 已于 2026-12-24 补充并复验）；Bucket 保持私有、CORS 仅允许生产与所需本地来源（当前含 `http://localhost:3000`、`http://127.0.0.1:3000`）、生命周期规则已保存（7 天清理未完成碎片、不删除正常文件）；曾暴露的 AccessKey 已按 `docs/OSS-PREPARATION.md` 8.5 轮换且含明文密钥的 CSV 已删除；`oss.iwujiang.cc` 证书在到期（2027-03-22）前按手册续期；保持不配置 CDN。
 - 使用专用系统用户 `arkiv` 运行，MySQL 仅监听 `127.0.0.1`，云安全组/UFW 仅放行 22/80/443，禁止公网访问 3000/3306。
 - 首次可访问后立即完成 `/setup` 超级管理员初始化；配置每日冷备份、异机/云快照与证书续期检查。备份范围包含 MySQL、`DATA_DIR` 与 OSS Bucket 中的对象数据（使用 OSS 时请按 OSS 侧策略保护对象数据；恢复时需保持数据库记录与对象一致）。
 
@@ -265,7 +263,7 @@ npm run db:status      # 查看迁移状态
 - `npm run test` 依次执行后端 Jest 与前端 Vitest；运行前后请保持本机 MySQL 运行。
 - 后端测试（Jest）使用独立测试库 `arkiv_test`（`scripts/init-mysql.sql` 已创建）；`server/test/global-setup.js` 会在测试前自动执行 `prisma migrate deploy`，测试数据隔离在 `server/src/test-setup.ts` 配置的测试库与临时数据目录中，不会污染开发库 `arkiv` 与 `data/`。
 - 后端 OSS/STS 相关测试一律使用 `server/src/test-utils/` 中的 Fake/Stub 客户端（`oss-fake.client.ts`、`sts-fake.client.ts` 等），不依赖真实 AccessKey、Bucket 与网络；覆盖配置校验、存储模式设置与权限、对象键/前缀安全、STS Session Policy、`ListParts` 对账、分片上报幂等、完成合并/CRC64/事务/恢复、签名 URL 与 SVG 代理、删除待办与清理步骤、本地模式回归等。
-- 真实 OSS 联调不使用自动化测试：使用本地 `.env` 真实配置与 `dev/` 前缀手工验证（上传、续传、完成、预览、下载、删除、清理），验收后删除测试对象并确认 `dev/` 无残留；不要用自动化测试或本地开发触碰生产 `arkiv/` 前缀。
+- 真实 OSS 联调不使用自动化测试：使用本地 `.env` 真实配置与 `dev/` 前缀手工验证（上传、续传、完成、预览、下载、删除、清理），2026-12-24 已在角色补充 `oss:GetObject` 与 CORS 3000 源后完成真实预览/下载/浏览器复验；验收后删除测试对象/分片/临时库并确认 `dev/` 无残留；不要用自动化测试或本地开发触碰生产 `arkiv/` 前缀。
 - 前端测试使用 Vitest（jsdom 用于组件/HTTP 测试），覆盖存储设置页/状态、上传目标展示、OSS 直传/续传/凭证续期/CRC64、文件列表存储类型筛选、预览签名 URL 与 SVG 代理回退等，无需额外外部服务。
 
 ## 数据目录与存储模型
@@ -350,13 +348,13 @@ arkiv/
 - **浏览器下载/预览遇到 401**：确认已在当前浏览器完成登录；登录态默认保持 7 天（`AUTH_SESSION_TTL_DAYS`）。HTTPS 部署时请将 `COOKIE_SECURE=true`。
 - **大文件上传限制/分片大小调整**：修改 `.env` 中 `MAX_FILE_SIZE`/`CHUNK_SIZE` 等后重启前后端；前端通过 `/api/config/public` 获取运行时配置。OSS 模式需同时满足 OSS 分片限制（1–10000 片、单分片 100KB–5GB、非末尾分片不小于 100KB），超限时创建会话返回 `OSS_PART_LIMIT_EXCEEDED`（不会自动调整分片大小）；默认 5MB/10GB 配置不受影响。
 - **OSS 模式提示配置不可用 / 健康检查 503**：查看启动日志或「系统设置 → 存储设置」中的缺失变量名与格式问题（不显示密钥值）；补全/修正 `.env` 后重启后端，或由超级管理员暂时切回「本地磁盘」。OSS 模式下新上传初始化返回 503 `STORAGE_NOT_CONFIGURED`，不会静默降级本地；已存在文件与会话不受切换影响。
-- **本地/开发环境 OSS 直传报 CORS 或预检失败**：页面实际 Origin（协议+主机+端口）必须精确出现在 Bucket CORS 来源中。当前已配置 `https://arkiv.iwujiang.cc`、`http://localhost:5173`、`http://127.0.0.1:5173`；若使用其他端口/主机（如本地生产构建默认 `http://localhost:3000`）请按 `docs/OSS-PREPARATION.md` 6.3 添加；规则最长约 15 分钟生效，清缓存/无痕窗口重试。确认前端访问的是自定义域名 `https://oss.iwujiang.cc`，而非 `*.aliyuncs.com` 默认域名。
-- **真实 OSS 预览/下载返回 403 `AccessDenied`**：先确认文件确实存在且当前已登录；若 `/signed-url` 返回 200 但 OSS 返回 403，检查 RAM 角色 `arkiv-oss-upload-role` 是否具备最小权限 `oss:GetObject`（上传 Session Policy 只授予 `oss:PutObject`，签名 URL Session Policy 只授予 `oss:GetObject`，实际访问仍受角色自身权限约束；建议限定到目标 Bucket/前缀）。该权限属于阿里云控制台外部前置，补充权限后重新获取签名 URL 即可验证预览/下载。签名 URL 过期也会返回 403，此时刷新/重新点击即可获取新链接。
+- **本地/开发环境 OSS 直传报 CORS 或预检失败**：页面实际 Origin（协议+主机+端口）必须精确出现在 Bucket CORS 来源中。当前已配置 `https://arkiv.iwujiang.cc`、`http://localhost:5173`、`http://127.0.0.1:5173`、`http://localhost:3000`、`http://127.0.0.1:3000`（2026-12-24 已补充 3000 源并实测生产/5173/3000 预检均 200；未配置的来源如 5174 返回 403）。若使用其他端口/主机，请按 `docs/OSS-PREPARATION.md` 6.3 将实际 Origin 加入现有规则，等待最长约 15 分钟生效并复验预检（不要用 `*`），清缓存/无痕窗口重试。确认前端访问的是自定义域名 `https://oss.iwujiang.cc`，而非 `*.aliyuncs.com` 默认域名。
+- **真实 OSS 预览/下载返回 403 `AccessDenied`**：先确认文件确实存在且当前已登录；若 `/signed-url` 返回 200 但 OSS 返回 403，检查 RAM 角色 `arkiv-oss-upload-role` 的 `oss:GetObject` 是否被误删（上传 Session Policy 只授予 `oss:PutObject`，签名 URL Session Policy 只授予 `oss:GetObject`，实际访问仍受角色自身权限约束）。**2026-12-24 角色策略 `arkiv-oss-upload-policy` 已补齐 `oss:PutObject`/`oss:GetObject`/`oss:AbortMultipartUpload`/`oss:ListParts`（Resource `acs:oss:*:*:arkiv-files-prod-7k2m/*`），真实预览/下载已复验通过**；如后续调整策略导致 403，请在 Action 中保留 `"oss:GetObject"`（本地/生产共用 Bucket 时资源保持 `acs:oss:*:*:arkiv-files-prod-7k2m/*`，不要收紧到仅 `arkiv/*` 而影响本地 `dev/`；如拆分独立角色/Bucket 再收紧；不要修改/绑定 `arkiv-oss-app-policy`），保存后重新获取签名 URL 验证预览/下载。具体 JSON/验收记录见 `docs/OSS-PREPARATION.md` 8.3。签名 URL 过期也会返回 403（`Request has expired`），此时刷新/重新点击即可获取新链接。
 - **签名 URL 是否泄露永久 AccessKey？** 不会。永久 AccessKey 只保存在服务端 `.env`，仅用于服务端调用 STS `AssumeRole` 与服务端 OSS 元数据操作；返回给浏览器的临时凭证和签名 URL 均使用 STS 临时凭证（签名 URL 带 `OSSAccessKeyId`、`Expires`、`Signature` 与 `security-token`），有效期受 `OSS_SIGNED_URL_TTL_SECONDS` 与临时凭证到期时间共同限制，响应 `Cache-Control: no-store` 且不写入日志。长上传遇到临时凭证过期时前端自动续期（不延长上传会话有效期）。
-- **真实 OSS 的 `response-content-type` 与下载行为**：真实 OSS 对 GET 拒绝 `response-content-type` 覆盖参数（返回 400 `InvalidRequest`），因此应用的签名 URL 不携带该参数，对象 `Content-Type` 由上传时服务端按扩展名设置的 MIME 决定；下载通过 `response-content-disposition=attachment` + RFC 5987 原始中文文件名强制附件（不可内联预览的类型同样强制 attachment），SVG 预览始终走服务端代理并附加 `CSP sandbox`/`nosniff`，不暴露无沙箱直链。签名 URL 过期后重新点击下载即可获取新地址。
+- **真实 OSS 的 `response-content-type` 与下载行为**：真实 OSS 对 GET 拒绝 `response-content-type` 覆盖参数（返回 400 `InvalidRequest`），因此应用的签名 URL 不携带该参数，对象 `Content-Type` 由上传时服务端按扩展名设置的 MIME 决定；下载通过 `response-content-disposition=attachment` + RFC 5987 原始中文文件名强制附件（不可内联预览的类型同样强制 attachment），SVG 预览始终走服务端代理并附加 `CSP sandbox`/`nosniff`，不暴露无沙箱直链。签名 URL 过期后重新点击下载即可获取新地址。该限制与需求 4.7 文字描述存在偏差，待用户确认是否接受（当前实现按此运行，2026-12-24 真实 OSS 预览/下载已复验通过）。
 - **切换存储模式后已有文件/上传任务怎么办**：切换仅对之后新建的上传会话生效；已有文件保持原存储类型并继续可预览/下载/删除，进行中的任务继续使用原会话与原存储类型。不提供自动迁移或重新上传；若希望同一文件改用新存储类型，请先取消其未完成上传会话再重新上传。取消/过期 OSS 会话会清理分片任务。
 - **OSS 文件删除后对象还在 / 清理任务是否处理**：删除接口立即返回 204、列表与接口立即不可访问；OSS 对象通过持久化删除待办异步 `DeleteObject`，临时失败由随后的定时清理任务按退避重试，成功后移除待办；重启服务后待办继续处理。过期/取消的 OSS 会话由清理任务重试 `AbortMultipartUpload`，并可按配置前缀清理超阈值的孤儿分片任务；生命周期「7 天清理未完成碎片」作为兜底。
-- **OSS 连接测试失败**：测试连接会依次校验配置、调用 900 秒短期 STS `AssumeRole`（仅验证角色可扮演与上传 Session Policy 合法），再使用服务端 RAM 用户 `arkiv-oss-app` 凭据在配置前缀 `__arkiv_connection_test__/<uuid>` 下写入/读取/删除探针对象（探针不读取/验证角色的 `oss:GetObject`，也不验证浏览器直传）。请根据返回的中文错误、缺失变量名、错误码或 OSS 错误码/RequestId 排查：`.env` 是否完整且已重启、RAM 用户是否有 `sts:AssumeRole` 以及 `oss:PutObject`/`oss:GetObject`/`oss:DeleteObject` 权限、角色信任策略是否允许该 RAM 用户扮演、角色 ARN 与 Session Policy 是否合法、Endpoint 与网络是否可达。测试失败不会修改当前存储模式；角色权限（尤其是签名 URL 预览/下载所需的 `oss:GetObject`）需在切换 OSS 后通过真实上传/预览/下载验证。
+- **OSS 连接测试失败**：测试连接会依次校验配置、调用 900 秒短期 STS `AssumeRole`（仅验证角色可扮演与上传 Session Policy 合法），再使用服务端 RAM 用户 `arkiv-oss-app` 凭据在配置前缀 `__arkiv_connection_test__/<uuid>` 下写入/读取/删除探针对象（探针不读取/验证角色的 `oss:GetObject`，也不验证浏览器直传）。请根据返回的中文错误、缺失变量名、错误码或 OSS 错误码/RequestId 排查：`.env` 是否完整且已重启、RAM 用户是否有 `sts:AssumeRole` 以及 `oss:PutObject`/`oss:GetObject`/`oss:DeleteObject` 权限、角色信任策略是否允许该 RAM 用户扮演、角色 ARN 与 Session Policy 是否合法、Endpoint 与网络是否可达。测试失败不会修改当前存储模式；角色权限（尤其是签名 URL 预览/下载所需的 `oss:GetObject`）需在切换 OSS 后通过真实上传/预览/下载验证（2026-12-24 已在本地 `dev/` 环境复验通过）。
 - **`OSS_UPLOAD_PREFIX` 报错**：检查是否包含 `..`、控制字符或 `* ? \ #`；生产环境 `NODE_ENV=production` 时必须使用 `arkiv/`，本地开发使用 `dev/`（未配置时按 `NODE_ENV` 取默认值）。
 
 ## 文档索引

@@ -12,24 +12,23 @@
 
 ## 2. 当前仓库状态（重要）
 
-- 当前处于 **「本地 / OSS 双存储扩展」实施与验收阶段（截至 2026-12-24）**：
+- 当前处于 **「本地 / OSS 双存储扩展」实施与验收收尾阶段（截至 2026-12-24；总进度 73/75 完整、2 项部分）**：
   - **阶段 0–8 已完成并有交付记录**：环境变量与 OSS 配置校验、Prisma 迁移、错误码与脱敏、OSS/STS/签名客户端、系统存储设置（后端与前端）、OSS 上传会话/分片直传/凭证续期/对账/取消与清理、服务端完成合并（CRC64/HeadObject/事务/0 字节/MERGING 恢复）、混合文件库列表与存储类型筛选、混合预览与下载（签名 URL、`/content` 与 `/download` 302、SVG 服务端代理）、OSS 删除待办与清理任务。
-  - **阶段 9 进行中，尚未全部完成**：
-    - 已完成：9.1 日志可观测性复核、9.2 安全核查与测试补齐、9.3 性能与稳定性实测、9.4 真实 OSS CRC64 联调、9.7 `.env.example`/`README.md` 文档更新、9.8 文档更新任务（`docs/DEPLOYMENT.md`、`AGENTS.md`，TODO 勾选由主任务维护）；
-    - 部分完成/外部阻塞待复验：9.5 真实 OSS 端到端手工验收、9.6 浏览器兼容与本地直传验收、9.9 全量回归与需求第 9 章验收对照（自动化、迁移与本地回归通过，14 项验收因外部阻塞未全部通过；详见下条与 `docs/handoffs/9.5-real-oss-e2e.md`、`docs/handoffs/9.6-browser-compat.md`、`docs/handoffs/9.9-full-regression.md`）；
-    - 9.10 收尾检查与交付说明：仓库、临时物、文档与交接完整性已核对（收尾清单与遗留事项以 `TODO.md` 与 `docs/handoffs/` 为准，TODO 勾选由主任务维护）。
-  - **阶段 10 上线准备（仅清单与文档）尚未执行**：没有执行实际部署，也没有修改服务器、DNS、Nginx、systemd、生产数据库或阿里云控制台。
-  - **自动化测试**：后端 Jest 使用独立 MySQL 测试库 `arkiv_test`，前端 Vitest；OSS/STS 相关测试全部使用 `server/src/test-utils/` 中的 Fake/Stub 客户端，不依赖真实 AccessKey、Bucket 与网络。真实 OSS 联调（仅手工）使用本地 `.env` 与 `dev/` 前缀，已验证上传/续传/完成/删除/清理与本地回归，验收后清理测试对象。
-- **已知外部前置/待复验项（以 TODO 与 `docs/handoffs/` 为准，不要当成已完成）**：
-  - RAM 角色 `arkiv-oss-upload-role` 缺最小权限 `oss:GetObject`：真实 OSS 预览/下载返回 403 `AccessDenied`（`/signed-url` 200 但 OSS 拒绝）；需用户在阿里云 RAM 控制台补充后复验 9.5/9.6 的图片/PDF/音视频预览与 OSS 下载。上传 Session Policy 仍仅 `oss:PutObject`，签名 URL Session Policy 仅 `oss:GetObject`，两处限制不可放宽。
+  - **阶段 9 基本完成（8 项完整、2 项部分）**：
+    - 已完成：9.1 日志可观测性复核、9.2 安全核查与测试补齐、9.3 性能与稳定性实测、9.4 真实 OSS CRC64 联调、**9.5 真实 OSS 端到端手工验收（2026-12-24 角色补充 `oss:GetObject` 后复验通过：预览、下载、凭证续期与取消、清理均已验证）**、9.7 `.env.example`/`README.md` 文档更新、9.8 文档更新任务（`docs/DEPLOYMENT.md`、`AGENTS.md`，TODO 勾选由主任务维护）、9.10 收尾检查与交付说明（收尾清单与遗留事项以 `TODO.md` 与 `docs/handoffs/` 为准，TODO 勾选由主任务维护）；
+    - 部分完成（2 项）：9.6 浏览器兼容与本地直传验收（Chrome/Edge、本地 5173 与默认 3000 同源直传/暂停续传/预览/下载均已通过，仅剩 Safari/Firefox 复验）、9.9 全量回归与需求第 9 章验收对照（自动化、迁移与本地回归通过，预览/下载/混合库已随角色 `oss:GetObject` 与 CORS 3000 解决后复验通过，仅剩真实短 TTL 长上传自动续期手工复现、生命周期规则控制台确认、`response-content-type` 偏差确认；详见下条与 `docs/handoffs/9.6-browser-compat.md`、`docs/handoffs/9.9-full-regression.md`，交接记录由主任务同步更新）。
+  - **阶段 10 上线准备（仅清单与文档）已完成（10.1/10.2 文档）**：`docs/GO-LIVE-CHECKLIST.md`（上线前核对、上线后验证、回滚与证书/生命周期/凭据提醒）与 `docs/DEPLOYMENT.md` 第 13 章已同步；**没有执行实际部署**，也没有修改服务器、DNS、Nginx、systemd、生产数据库或阿里云控制台。
+  - **自动化测试**：后端 Jest 使用独立 MySQL 测试库 `arkiv_test`，前端 Vitest；OSS/STS 相关测试全部使用 `server/src/test-utils/` 中的 Fake/Stub 客户端，不依赖真实 AccessKey、Bucket 与网络。真实 OSS 联调（仅手工）使用本地 `.env` 与 `dev/` 前缀，已验证上传/续传/完成/预览/下载/删除/清理与本地回归，验收后清理测试对象/分片/临时库。
+- **已知外部前置/待复验项（以 TODO 与 `docs/handoffs/` 为准；未验证项不要当成已完成）**：
+  - **已解决并实测（2026-12-24）**：① RAM 角色 `arkiv-oss-upload-role` 的策略 `arkiv-oss-upload-policy` 已补充最小权限 `oss:GetObject`（Action 现含 `oss:PutObject`/`oss:GetObject`/`oss:AbortMultipartUpload`/`oss:ListParts`，Resource 保持 `acs:oss:*:*:arkiv-files-prod-7k2m/*`）；真实 OSS 预览（PDF Range/pdf.js 翻页缩放、JPG/PNG、视频 seek、音频、SVG 服务端代理 `CSP sandbox` 无直链、Office/ZIP 信息卡、签名过期重试、对象缺失友好提示）与下载（302 自定义域名、中文重命名、Range 206、字节一致、不经 ECS、匿名 401）复验通过；② Bucket CORS 现有规则已加入 `http://localhost:3000`、`http://127.0.0.1:3000`（现有来源：`https://arkiv.iwujiang.cc`、`http://localhost:5173`、`http://127.0.0.1:5173`、`http://localhost:3000`、`http://127.0.0.1:3000`；Methods GET/POST/PUT/DELETE/HEAD、Allow Headers `*`、Expose Headers 6 项、缓存 600 秒保持不变）；Chrome/Edge 在 `localhost:3000`/`127.0.0.1:3000` 同源直传、暂停续传、预览、下载通过，本地 dev 5173 通过，3000/5173/生产来源 CORS 预检均 200（未配置的 5174 返回 403）；③ 真实 `/credentials` 续期返回 200 no-store 新凭证且 `uploadId`/`objectKey`/`bucket` 不变，取消返回 204；`dev/` 测试对象/分片/临时库已清理。**不要改动 `arkiv-oss-app-policy`**（RAM 用户策略已正确包含 GetObject/Delete/ListMultipartUploads/sts:AssumeRole）；上传 Session Policy 仍仅 `oss:PutObject`，签名 URL Session Policy 仅 `oss:GetObject`，两处限制不可放宽。具体验收记录/JSON 见 `docs/OSS-PREPARATION.md` 8.3 与 `docs/GO-LIVE-CHECKLIST.md` §0.2/§2.4。
+  - **仍待用户确认/复验**：Safari / Firefox 浏览器核心链路复验；连续 >10 分钟长上传的自动续期仅自动化覆盖、未单独手工复现；生命周期规则保存状态、证书到期提醒、费用预算提醒、曾暴露 AccessKey 的轮换与含明文 CSV 的清理需上线前在阿里云控制台确认（角色 `oss:GetObject` 与 CORS 3000 已确认，其余控制台项未确认）。
   - 真实 OSS 对 GET 拒绝 `response-content-type` 覆盖（400 `InvalidRequest`，`x-oss-ec 0017-00000902`）：当前签名 URL 不携带该参数，依赖上传时设置的 MIME + `response-content-disposition`（preview inline / download attachment，不可内联类型强制附件）；SVG 预览走服务端代理并带 `CSP sandbox`/`nosniff`。与需求 4.7 的文字描述存在偏差，待用户确认是否接受。
-  - Safari / Firefox 未完成核心链路验收；默认 `3000` 端口的本地生产构建 Origin 未加入 Bucket CORS（本地构建预览可用 `PORT=5173 npm run start` 或按 `docs/OSS-PREPARATION.md` 6.3 补充 3000 源）；生命周期规则保存状态、曾暴露 AccessKey 的轮换与含明文 CSV 的清理需上线前在控制台确认。
   - 服务器 `/opt/arkiv` 当前部署、数据库迁移与线上状态在 TODO 9.8 文档更新中**未核查、未修改**，以用户最新说明和现场核查为准。
 - 仓库现阶段包含：
   - `需求文档.md`：**当前最新需求唯一事实来源**（v0.6，本地 / OSS 双存储扩展已确认版，含数据模型、接口、安全、验收与已确认事项）。
   - `TODO.md`：当前阶段任务拆解、每项验收标准与交付记录（阶段 0–10 + 附录；活跃文档）。
   - `docs/handoffs/`：按任务编号保存的实现/验收交接文档（如 `0.1-oss-env-config.md`、`9.5-real-oss-e2e.md`、`9.6-browser-compat.md`、`9.7-readme-env-example.md`）。
-  - `docs/DEPLOYMENT.md`：**生产部署与运维文档**（v1.1，含 Ubuntu 22.04 + 本机 MySQL 8 + Nginx + Certbot + systemd、生产 `.env` 的 OSS 配置与 `root:arkiv 640` 权限、OSS 角色 `oss:GetObject` 前置、证书/生命周期/凭据运维、备份恢复、升级回滚、排障、阶段 10 上线核对清单）。
+  - `docs/DEPLOYMENT.md`：**生产部署与运维文档**（v1.1，含 Ubuntu 22.04 + 本机 MySQL 8 + Nginx + Certbot + systemd、生产 `.env` 的 OSS 配置与 `root:arkiv 640` 权限、OSS 角色最小权限（含 `oss:GetObject`，2026-12-24 已补充并复验）、CORS 来源含本地 3000 源、证书/生命周期/凭据运维、备份恢复、升级回滚、排障、阶段 10 上线核对清单）。
   - `docs/OSS-PREPARATION.md`：**阿里云 OSS 控制台前期准备与录屏操作手册**（Bucket、自定义域名与 HTTPS、免费证书 90 天续期、CORS 与本地 localhost 直传、生命周期、RAM/STS 最小权限与 AccessKey 轮换、验收与排错）；OSS 控制台侧操作依据，其中角色权限与实现后状态以该文档实现后注记及 `docs/DEPLOYMENT.md` 第 13 章为准。
   - `README.md`：项目功能、本地开发、OSS 双存储配置与本地直传、常用命令、环境变量、数据模型/目录、测试说明、常见问题与文档索引。
   - `docs/archive/mvp-v0.4/`：MVP 归档目录（`需求文档.md` v0.4、`TODO.md` 阶段 0–7、`HANDOFF.md`、`README.md`）。
@@ -49,7 +48,7 @@
 - **前端**：Vue 3 + TypeScript + Vite + Element Plus + Pinia + Vue Router + Axios；PDF 预览使用 pdf.js；视频/音频使用浏览器原生播放器。
 - **文件存储（双存储）**：本地磁盘（`server/src/storage/local-disk.storage.ts`，`DATA_DIR` 下 `files/`、`chunks/`、`tmp/`，不得放入静态资源目录直接暴露）与阿里云 OSS（`server/src/storage/oss/`：OSS REST 客户端、STS AssumeRole、签名 URL、对象键/协议工具）同时可用。上传目标由 MySQL `system_settings.storage.mode` 控制（默认 `LOCAL`），仅超级管理员可在「系统设置 → 存储设置」切换；MySQL 是元数据与上传会话的唯一事实来源；切换只影响之后新建的上传会话，已有文件/会话的 `storageType` 固定不变，不自动迁移、不静默降级。
 - **OSS 直传与访问**：浏览器使用服务端签发的 STS 临时凭证，将分片直传自定义域名 `https://oss.iwujiang.cc`（不经过 ECS/Nginx）；服务端负责会话、STS 凭证、`InitiateMultipartUpload`/`ListParts` 对账/`CompleteMultipartUpload`/`AbortMultipartUpload`、HeadObject/CRC64 校验、签名 URL、SVG 服务端代理、删除待办与清理。生产 `OSS_UPLOAD_PREFIX=arkiv/`，本地开发 `dev/`；生产服务端使用内网 Endpoint（`OSS_USE_INTERNAL_ENDPOINT=true` + `OSS_INTERNAL_ENDPOINT`），浏览器直传与签名 URL 始终使用 `OSS_CUSTOM_DOMAIN`。
-- **OSS 角色与密钥**：RAM 用户 `arkiv-oss-app` 负责服务端 OSS 操作与 `sts:AssumeRole`（`OSS_ACCESS_KEY_ID`/`OSS_ACCESS_KEY_SECRET` 只保存在服务端 `.env`，不得下发前端、写入日志/响应/数据库、打印或提交仓库）；`OSS_ROLE_ARN` 为角色 `arkiv-oss-upload-role` 的 ARN。RAM 角色 `arkiv-oss-upload-role` 上传/取消/对账需 `oss:PutObject`、`oss:AbortMultipartUpload`、`oss:ListParts`，**签名 URL 预览/下载还需最小权限 `oss:GetObject`**（上线前外部前置，当前可能缺失；建议限定到目标 Bucket/前缀）。上传 Session Policy 仅允许会话 `objectKey` 的 `oss:PutObject`；签名 URL Session Policy 仅允许单对象 `oss:GetObject`。不授予 `ListObjects`/`ListBuckets`/删除 Bucket/修改 Bucket 配置权限；Bucket 私有、阻止公共访问、版本控制关闭、不配置 CDN/公共读。相关配置变量见 `.env.example`：`OSS_REGION`、`OSS_BUCKET`、`OSS_ENDPOINT`、`OSS_INTERNAL_ENDPOINT`、`OSS_USE_INTERNAL_ENDPOINT`、`OSS_CUSTOM_DOMAIN`、`OSS_ROLE_ARN`、`OSS_UPLOAD_PREFIX`、`OSS_STS_DURATION_SECONDS`（900–3600，默认 3600）、`OSS_SIGNED_URL_TTL_SECONDS`（60–86400，默认 3600）。
+- **OSS 角色与密钥**：RAM 用户 `arkiv-oss-app` 负责服务端 OSS 操作与 `sts:AssumeRole`（`OSS_ACCESS_KEY_ID`/`OSS_ACCESS_KEY_SECRET` 只保存在服务端 `.env`，不得下发前端、写入日志/响应/数据库、打印或提交仓库）；`OSS_ROLE_ARN` 为角色 `arkiv-oss-upload-role` 的 ARN。RAM 角色 `arkiv-oss-upload-role` 需 `oss:PutObject`、`oss:GetObject`、`oss:AbortMultipartUpload`、`oss:ListParts`（2026-12-24 角色策略 `arkiv-oss-upload-policy` 已补充最小权限 `oss:GetObject` 并完成真实预览/下载复验；本地 `dev/` 与生产 `arkiv/` 共用 Bucket/角色时资源保持 `acs:oss:*:*:arkiv-files-prod-7k2m/*`，如拆分独立角色/Bucket 再收紧）。上传 Session Policy 仅允许会话 `objectKey` 的 `oss:PutObject`；签名 URL Session Policy 仅允许单对象 `oss:GetObject`。不授予 `ListObjects`/`ListBuckets`/删除 Bucket/修改 Bucket 配置权限；Bucket 私有、阻止公共访问、版本控制关闭、不配置 CDN/公共读。相关配置变量见 `.env.example`：`OSS_REGION`、`OSS_BUCKET`、`OSS_ENDPOINT`、`OSS_INTERNAL_ENDPOINT`、`OSS_USE_INTERNAL_ENDPOINT`、`OSS_CUSTOM_DOMAIN`、`OSS_ROLE_ARN`、`OSS_UPLOAD_PREFIX`、`OSS_STS_DURATION_SECONDS`（900–3600，默认 3600）、`OSS_SIGNED_URL_TTL_SECONDS`（60–86400，默认 3600）。
 - **任务调度**：单体应用 + 应用内定时任务（`@nestjs/schedule`），不强制依赖 Redis / 消息队列。
 - **密码哈希**：argon2id（`@node-rs/argon2`）。
 - **哈希计算**：大文件指纹/SHA-256 与整文件 CRC64-ECMA 在浏览器 Web Worker 中计算（`hash-wasm`），不得阻塞页面交互。
@@ -135,7 +134,7 @@
    - 根脚本：`npm run dev`、`build`、`start`、`lint`、`format:check`、`typecheck`、`test`、`db:migrate`、`db:migrate:dev`、`db:generate`、`db:status`。
    - 后端测试：`npm run test -w server`（Jest，需本机 MySQL，使用 `arkiv_test` 测试库与临时数据目录，`global-setup` 自动 `prisma migrate deploy`）；前端测试：`npm run test -w web`（Vitest）。
    - OSS/STS 自动化测试一律使用 `server/src/test-utils/` 中的 Fake/Stub（`oss-fake.client.ts`、`sts-fake.client.ts`、`oss-fake.signed-url.ts` 等），不依赖真实密钥/网络；不要将真实 OSS 调用写入自动化测试。
-   - 真实 OSS 联调仅手工进行：使用本地 `.env` 真实配置与 **`dev/` 前缀**（`NODE_ENV=development`；生产 `NODE_ENV=production` 强制 `arkiv/`），使用临时数据库/临时 `DATA_DIR`，验收后删除测试对象、abort 测试分片任务、确认 `dev/` 无残留并清理临时库/数据/脚本；**不得触碰生产 `arkiv/` 前缀下的对象**。真实 OSS 预览/下载需先在阿里云 RAM 控制台为角色补最小 `oss:GetObject`。
+   - 真实 OSS 联调仅手工进行：使用本地 `.env` 真实配置与 **`dev/` 前缀**（`NODE_ENV=development`；生产 `NODE_ENV=production` 强制 `arkiv/`），使用临时数据库/临时 `DATA_DIR`，验收后删除测试对象、abort 测试分片任务、确认 `dev/` 无残留并清理临时库/数据/脚本；**不得触碰生产 `arkiv/` 前缀下的对象**。真实 OSS 预览/下载已使用 2026-12-24 补充的最小 `oss:GetObject` 复验通过；重跑真实联调仍须保持该最小权限与 CORS（含本地 3000/5173 源），不得放宽 Session Policy。
 8. **文档同步**：实现或运维变更后同步更新相关文档：`.env.example`、`README.md`（本地/通用）、`docs/DEPLOYMENT.md`（生产/运维）、`docs/OSS-PREPARATION.md`（仅必要的 OSS 控制台前置/状态说明）、`TODO.md`（任务勾选与交付记录由主任务/用户维护）、`AGENTS.md`（仓库状态/约束变化），并在 `docs/handoffs/` 留交接记录。文档中不得出现真实 AccessKey/Secret、SecurityToken、完整签名 URL、`.env` 内容或生产数据。
 
 ## 7. 常用核对清单
@@ -146,9 +145,9 @@
 - 是否在服务端做了权限校验与归属校验，而不是只靠前端隐藏？设置接口是否仅超级管理员？
 - 是否可能把永久 AccessKey/Secret、STS 凭证、SecurityToken、签名 URL、Cookie/密码写入前端产物、响应、日志、数据库或文档？
 - 双存储语义：是否保持存储类型快照、切换只影响新会话、续传优先原会话、OSS 不可用不静默降级、无自动迁移？
-- OSS 安全与最小权限：上传 Session Policy 是否仅当前对象键 `oss:PutObject`？签名 URL Session Policy 是否仅单对象 `oss:GetObject`？角色是否具备最小 `oss:GetObject`（上线前外部前置）？是否未授予 `ListObjects`/`ListBuckets`/Bucket 管理权限？对象键是否完全服务端生成并拒绝路径穿越/控制字符？
+- OSS 安全与最小权限：上传 Session Policy 是否仅当前对象键 `oss:PutObject`？签名 URL Session Policy 是否仅单对象 `oss:GetObject`？角色是否具备最小 `oss:GetObject`（2026-12-24 已补充并复验，调整策略后须重验）？是否未授予 `ListObjects`/`ListBuckets`/Bucket 管理权限？对象键是否完全服务端生成并拒绝路径穿越/控制字符？
 - 真实 OSS 限制：是否尊重 `response-content-type` 不可覆盖（依赖上传 MIME + disposition）？SVG 是否始终走服务端代理并带 `CSP sandbox`/`nosniff`/Range？是否始终使用自定义域名而非 Bucket 默认域名？
 - 健康检查与容错：`/api/health` 是否不调用远端 OSS/STS，且 OSS 配置不可用时仍可启动并允许切回 LOCAL？`storage.mode/ready` 是否正确？连接测试是否不残留探针、不修改设置？
 - 清理与一致性：删除是否 DB 立即失效 + 待办重试？Abort/孤儿分片清理是否有限批量、单飞、失败隔离、不误删前缀外对象？是否没有依赖 `ListObjects`？日志统计是否脱敏？
 - 测试与密钥：自动化测试是否只用 mock/stub OSS/STS？真实 OSS 联调是否仅用本地 `.env` + `dev/` 前缀并清理测试对象？工作区是否未包含 `.env`、真实密钥、`data/`、构建产物？生产 `.env` 是否保持 `root:arkiv 640`？
-- 文档是否与实现/配置一致，是否已更新对应阶段记录（`docs/handoffs/`、`TODO.md`、`README.md`、`docs/DEPLOYMENT.md`、`AGENTS.md`）？是否避免把未验证的外部项（如角色 `oss:GetObject`、Safari/Firefox、3000 CORS、生命周期保存状态、服务器部署状态）写成已完成？
+- 文档是否与实现/配置一致，是否已更新对应阶段记录（`docs/handoffs/`、`TODO.md`、`README.md`、`docs/DEPLOYMENT.md`、`AGENTS.md`）？是否避免把未验证的外部项（如 Safari/Firefox、真实短 TTL 长上传自动续期手工复现、生命周期保存状态、证书/预算提醒、曾暴露 AccessKey 轮换/CSV 清理、`response-content-type` 偏差确认、服务器部署状态）写成已完成？

@@ -2,16 +2,16 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 文档版本 | v3.7 |
+| 文档版本 | v3.8 |
 | 编写日期 | 2026-12-24 |
-| 本次更新 | 2026-12-24（实现后同步）：补充 RAM 角色 `arkiv-oss-upload-role` 需最小 `oss:GetObject`（预览/下载签名 URL 使用 STS 临时凭证）；同步生产对象前缀 `arkiv/` 与上线前控制台核对项（生命周期保存、AccessKey 轮换/CSV 清理、证书到期提醒）；控制台准备操作仍以本文为准，部署与运维细则见 `docs/DEPLOYMENT.md` 第 13 章 |
-| 上一版更新 | 根据 2026-12-24 角色「新增授权」完成页截图：确认 `arkiv-oss-upload-policy` 已绑定到角色 `arkiv-oss-upload-role`（1/1 成功、0 失败；账号级别；自定义策略）；所有阿里云前期准备与 RAM/STS 配置完成 |
+| 本次更新 | 2026-12-24（验收状态同步）：角色策略 `arkiv-oss-upload-policy` 已补充最小 `oss:GetObject`，真实 OSS 预览/下载复验通过；Bucket CORS 来源已加入 `http://localhost:3000`、`http://127.0.0.1:3000` 并预检通过；同步 9.5/9.6 验收记录与剩余上线前控制台核对项（生命周期保存、AccessKey 轮换/CSV 清理、证书与预算提醒、`response-content-type` 偏差确认、Safari/Firefox 复验）；控制台准备操作仍以本文为准，部署与运维细则见 `docs/DEPLOYMENT.md` 第 13 章 |
+| 上一版更新 | 2026-12-24（实现后同步）：补充 RAM 角色 `arkiv-oss-upload-role` 需最小 `oss:GetObject`（预览/下载签名 URL 使用 STS 临时凭证）；同步生产对象前缀 `arkiv/` 与上线前控制台核对项；根据角色「新增授权」完成页截图确认 `arkiv-oss-upload-policy` 已绑定到角色 `arkiv-oss-upload-role`（1/1 成功、0 失败） |
 | 适用项目 | arkiv（文档资源管理系统） |
 | 目标 | 在阿里云控制台完成 OSS 开通与前置配置，供「本地上传 / OSS 上传双存储」功能使用与运维核对 |
 | 当前项目地址 | <https://arkiv.iwujiang.cc>（阿里云华南 1 深圳 ECS，公网 IP `120.76.43.51`） |
 | 建议 Bucket 地域 | 华南 1（深圳）`oss-cn-shenzhen` |
 | 自定义域名 | `oss.iwujiang.cc`（**已生效**；已绑定到 `arkiv-files-prod-7k2m`，CNAME → `arkiv-files-prod-7k2m.cn-shenzhen.taihangrda.cn`） |
-| 当前状态 | OSS 控制台前期准备已完成（Bucket/域名/HTTPS/CORS/RAM 用户与角色策略）；本地 / OSS 双存储已实现并完成 `dev/` 前缀真实联调（上传/续传/完成/删除/清理/本地回归）。**上线前外部核对/操作**：① 在 RAM 控制台为角色 `arkiv-oss-upload-role` 补充最小 `oss:GetObject`（当前缺失会导致真实预览/下载 403，见 8.3 实现后注记）；② 确认生命周期规则「文件执行策略不启用、碎片 7 天」已保存；③ 按 8.5 轮换曾暴露的 AccessKey 并删除含明文密钥 CSV；④ 设置证书到期提醒（2027-03-22 前按 5.5 续期）；⑤ 生产使用 `arkiv/` 前缀，CDN 不配置（见 5.6）。 |
+| 当前状态 | OSS 控制台前期准备已完成（Bucket/域名/HTTPS/CORS/RAM 用户与角色策略）；本地 / OSS 双存储已实现并完成 `dev/` 前缀真实联调（上传/续传/完成/删除/清理/本地回归）。**2026-12-24 验收更新（已补充/已验证）**：① 角色 `arkiv-oss-upload-role` 的策略 `arkiv-oss-upload-policy` 已补充最小 `oss:GetObject`（Action 现含 `PutObject`/`GetObject`/`AbortMultipartUpload`/`ListParts`，Resource 保持 `acs:oss:*:*:arkiv-files-prod-7k2m/*`），真实 OSS 预览（PDF Range/翻页缩放、JPG/PNG、视频 seek、音频、SVG 服务端代理 CSP sandbox 无直链、Office/ZIP 信息卡、签名过期重试、对象缺失提示）与下载（302 自定义域名、中文重命名、Range 206、字节一致、不经 ECS、匿名 401）复验通过；② Bucket CORS 已加入 `http://localhost:3000`、`http://127.0.0.1:3000`（现有来源 5 个），Chrome/Edge 3000 同源直传/暂停续传/预览/下载、本地 dev 5173、3000/5173/生产来源预检均通过（未配置的 5174 返回 403）；③ 真实 `/credentials` 续期返回 200 no-store 新凭证且 `uploadId`/`objectKey`/`bucket` 不变，取消返回 204；④ `dev/` 测试对象/分片/临时库已清理。**上线前仍需用户在阿里云控制台确认**：生命周期规则「文件执行策略不启用、碎片 7 天」已保存；按 8.5 轮换曾暴露的 AccessKey 并删除含明文密钥 CSV；设置证书到期提醒（2027-03-22 前按 5.5 续期）与费用预算提醒；确认 `response-content-type` 偏差（见 8.3 及 `docs/GO-LIVE-CHECKLIST.md` §5.1）；安排 Safari/Firefox 复验；生产使用 `arkiv/` 前缀，CDN 不配置（见 5.6）。**不要修改/绑定 `arkiv-oss-app-policy`**（RAM 用户策略已正确包含 GetObject/Delete/ListMultipartUploads/sts:AssumeRole）。 |
 | 适用范围 | 教程录屏演示、后续 OSS 双存储开发前的账号与资源准备 |
 
 > 说明：本文依据阿里云 2026-12 现行文档整理。控制台菜单名称可能随阿里云界面更新略有调整，遇到差异时以控制台实际显示为准。文中涉及 AccessKey Secret、账号 ID 等敏感信息的位置，录屏时建议打码或暂停录制；如果不想打码，仅可暴露 RAM 用户 AccessKey，并务必在录完/发布前按 8.5 节删除旧密钥、重新生成新密钥（绝不能暴露主账号 AccessKey）。
@@ -26,14 +26,14 @@
 2. **创建 Bucket**：华南 1（深圳）、标准存储、本地冗余、私有、开启「阻止公共访问」。
 3. **绑定自定义域名**：绑定 `oss.iwujiang.cc`，配置 CNAME 解析到该 Bucket。
 4. **配置 HTTPS**：在阿里云数字证书管理服务申请免费 DV 证书（90 天），再在 OSS 控制台做「证书托管」。
-5. **配置跨域 CORS**：允许生产域名 `https://arkiv.iwujiang.cc` 和本地测试来源（`http://localhost:5173` 等）跨域上传、下载、预览，并暴露 `ETag`、`Content-Range` 等 Header。
+5. **配置跨域 CORS**：允许生产域名 `https://arkiv.iwujiang.cc` 和本地测试来源（`http://localhost:5173`、`http://localhost:3000` 等）跨域上传、下载、预览，并暴露 `ETag`、`Content-Range` 等 Header。
 6. **配置生命周期规则**：7 天后自动清理未完成的分片上传碎片，避免持续计费。
 7. **创建 RAM 用户与 AccessKey**：只给服务端使用，最小权限，禁止使用主账号 AccessKey；录屏如果暴露了 AccessKey，录完立即禁用/删除并重新生成（见 8.5）。
 8. **创建 RAM 角色（推荐）**：供服务端换取 STS 临时凭证，让浏览器直传 OSS、不经过 ECS 带宽。
 9. **验收**：验证 HTTPS、私有 Bucket 签名访问、CORS 预检（生产 + 本地来源）、证书与解析状态。
 10. **记录参数**：把 Bucket、Endpoint、域名、AccessKey、Role ARN 等交给后续 AI 开发使用。
 
-> **当前进度（2026-12-24）**：Bucket `arkiv-files-prod-7k2m` 已创建成功；自定义域名 `oss.iwujiang.cc` 已生效；免费证书已签发并上传托管成功（证书 `cert-aia78`，DigiCert，到期 **2027-03-22 23:59**）；CORS 规则已保存并经 curl 实测通过（生产 + 本地来源均 200）；RAM 用户 `arkiv-oss-app` 已创建、AK 及配置写入本地 `.env`、自定义策略 `arkiv-oss-app-policy` 已绑定；RAM 角色 `arkiv-oss-upload-role` 已创建并绑定 `arkiv-oss-upload-policy`（1/1 成功、0 失败）。**阿里云前期准备完成**。**实现后状态**：本地 / OSS 双存储已实现并通过 `dev/` 前缀联调（上传/续传/完成/删除/清理/本地回归）；真实 OSS 预览/下载需角色补 `oss:GetObject` 后复验（见 8.3 实现后注记与 `TODO.md` 9.5/9.6）；上线前请完成第 9/17 章最终核对（生命周期保存状态、证书提醒、预算提醒、删除 CSV/轮换 AK）并确认角色权限；CDN 本阶段不配置（见 5.6）。
+> **当前进度（2026-12-24）**：Bucket `arkiv-files-prod-7k2m` 已创建成功；自定义域名 `oss.iwujiang.cc` 已生效；免费证书已签发并上传托管成功（证书 `cert-aia78`，DigiCert，到期 **2027-03-22 23:59**）；CORS 规则已保存并经 curl 实测通过（生产 + 本地 5173/3000 来源均 200；未配置的 5174 返回 403）；RAM 用户 `arkiv-oss-app` 已创建、AK 及配置写入本地 `.env`、自定义策略 `arkiv-oss-app-policy` 已绑定；RAM 角色 `arkiv-oss-upload-role` 已创建并绑定 `arkiv-oss-upload-policy`（1/1 成功、0 失败），且 2026-12-24 已为该策略补充最小 `oss:GetObject`、真实 OSS 预览/下载复验通过。**阿里云前期准备完成**。**实现后状态/验收**：本地 / OSS 双存储已实现并通过 `dev/` 前缀联调与真实 9.5/9.6 复验（上传/续传/完成/预览/下载/删除/清理/本地回归）；上线前请完成第 9/17 章最终核对（生命周期保存状态、证书提醒、预算提醒、删除 CSV/轮换 AK、Safari/Firefox 复验、`response-content-type` 偏差确认）；CDN 本阶段不配置（见 5.6）。
 >
 > 本文还包含几个专题：**本地 localhost 直传 OSS 的配置**（6.3）、**免费证书 90 天到期后的续期教程**（5.5）、**图片公开链接 / 嵌入第三方网站 / 防盗链**（第 14 节）、**录屏暴露 AccessKey 后的删除与重新生成**（8.5）。
 
@@ -99,9 +99,9 @@
 | 标签 | 未设置 | 跳过即可 |
 | 自定义域名 | `oss.iwujiang.cc` | **已生效（2026-12-23 域名管理页确认）**：OSS 域名绑定「已绑定」、域名状态「已生效」、CNAME 为 `arkiv-files-prod-7k2m.cn-shenzhen.taihangrda.cn`、CDN 未配置 |
 | SSL 证书 | 个人测试证书（免费版，90 天） | **已签发并完成 OSS 证书托管（2026-12-23）**：`cert-aia78`、证书 ID `29318831-cn-hangzhou`、DigiCert Inc、匹配域名 `oss.iwujiang.cc,www.oss.iwujiang.cc`、签发 2026-12-23 00:00、**到期 2027-03-22 23:59**；线上 HTTPS 实测有效 |
-| CORS | **已配置并实测通过（2026-12-23）** | 规则：来源 `https://arkiv.iwujiang.cc`、`http://localhost:5173`、`http://127.0.0.1:5173`；Methods GET/POST/PUT/DELETE/HEAD；Allow Headers `*`；Expose Headers 6 项每行一个；缓存 600 秒。实测：生产与本地来源 OPTIONS 均返回 200，`Access-Control-Allow-Origin` 对应来源，`Allow-Methods`/`Allow-Headers`/`Expose-Headers`/`Vary: Origin` 均正确 |
-| 生命周期 | **规则弹窗已填写（2026-12-23 截图），待修改两处并保存** | 规则名 `arkiv-incomplete-multipart-cleanup`；生效范围整个 Bucket；对象标签/文件大小关闭；排除部分对象/允许前缀重叠关闭；待改：文件执行策略「不启用」、碎片规则 30→7 天，点确定 |
-| RAM 用户 / AccessKey / 角色 | **全部完成（2026-12-24）** | RAM 用户 `arkiv-oss-app` 已绑定 `arkiv-oss-app-policy`；角色 `arkiv-oss-upload-role` 已绑定 `arkiv-oss-upload-policy`（1/1 成功、0 失败）；AK 与配置已写入本地 `.env`（gitignored）；Role ARN 与 `.env` 一致 |
+| CORS | **已配置并实测通过（2026-12-23；2026-12-24 补充 3000 源并复测）** | 规则：来源 `https://arkiv.iwujiang.cc`、`http://localhost:5173`、`http://127.0.0.1:5173`、`http://localhost:3000`、`http://127.0.0.1:3000`；Methods GET/POST/PUT/DELETE/HEAD；Allow Headers `*`；Expose Headers 6 项每行一个；缓存 600 秒。实测：生产、5173 与 3000 来源 OPTIONS 均返回 200，`Access-Control-Allow-Origin` 对应来源，`Allow-Methods`/`Allow-Headers`/`Expose-Headers`/`Vary: Origin` 均正确；未配置的 5174 返回 403 |
+| 生命周期 | **规则弹窗已填写（2026-12-23 截图），待修改两处并保存** | 规则名 `arkiv-incomplete-multipart-cleanup`；生效范围整个 Bucket；对象标签/文件大小关闭；排除部分对象/允许前缀重叠关闭；待改：文件执行策略「不启用」、碎片规则 30→7 天，点确定（截至 2026-12-24 仍未确认保存，上线前须在控制台确认） |
+| RAM 用户 / AccessKey / 角色 | **全部完成（2026-12-24）** | RAM 用户 `arkiv-oss-app` 已绑定 `arkiv-oss-app-policy`；角色 `arkiv-oss-upload-role` 已绑定 `arkiv-oss-upload-policy`（1/1 成功、0 失败），并已于 2026-12-24 为该策略补充最小 `oss:GetObject`（真实预览/下载复验通过）；AK 与配置已写入本地 `.env`（gitignored）；Role ARN 与 `.env` 一致 |
 
 **基础检查项：**
 
@@ -600,7 +600,7 @@ openssl s_client -connect oss.iwujiang.cc:443 \
 
 ## 6. 第 5 步：配置跨域（CORS）（已完成）
 
-> **当前进度（2026-12-23）**：Bucket、自定义域名、HTTPS 证书都已完成；**CORS 规则已保存并实测通过**（见 6.1 截图核对与 6.2 实测结果）。下一步进入第 7 章配置生命周期规则，再做第 8 章 RAM 用户/AccessKey 与 RAM 角色/STS，最后按第 17 章检查后开始编码。
+> **当前进度（2026-12-23，2026-12-24 补充 3000 源）**：Bucket、自定义域名、HTTPS 证书都已完成；**CORS 规则已保存并实测通过**（见 6.1 核对与 6.2 实测结果）。2026-12-24 在现有规则来源加入 `http://localhost:3000`、`http://127.0.0.1:3000` 并完成预检（生产/5173/3000 均 200，未配置的 5174 返回 403），并在 Chrome/Edge 3000 同源完成直传/暂停续传/预览/下载复验。下一步进入第 7 章配置生命周期规则，再做第 8 章 RAM 用户/AccessKey 与 RAM 角色/STS，最后按第 17 章检查后开始编码。
 
 浏览器页面运行在 `https://arkiv.iwujiang.cc`，直传/下载/预览请求发往 `https://oss.iwujiang.cc`，属于跨域请求。OSS Bucket 默认**没有** CORS 规则，不配置的话浏览器会直接拦截，表现为上传报 CORS 错误、分片上传报 `Please set the etag of expose-headers in OSS`、视频无法拖动进度条等。
 
@@ -610,7 +610,7 @@ openssl s_client -connect oss.iwujiang.cc:443 \
 
 | 字段 | 建议值 | 说明 |
 | --- | --- | --- |
-| 来源（AllowedOrigin） | 生产：`https://arkiv.iwujiang.cc`<br>本地开发：`http://localhost:5173`<br>`http://127.0.0.1:5173`<br>本地生产构建测试（可选）：<br>`http://localhost:3000`<br>`http://127.0.0.1:3000` | 一行一个；来源必须**协议 + 主机 + 端口完全一致**，不要带结尾 `/`；生产来源精确填写，不要用 `*`；每个来源最多一个 `*` 通配符 |
+| 来源（AllowedOrigin） | 生产：`https://arkiv.iwujiang.cc`<br>本地开发：`http://localhost:5173`<br>`http://127.0.0.1:5173`<br>本地生产构建：<br>`http://localhost:3000`<br>`http://127.0.0.1:3000`（2026-12-24 已加入并实测） | 一行一个；来源必须**协议 + 主机 + 端口完全一致**，不要带结尾 `/`；生产来源精确填写，不要用 `*`；每个来源最多一个 `*` 通配符 |
 | 允许 Methods | `GET`、`PUT`、`POST`、`HEAD`、`DELETE` 全选 | 分片上传需要 `PUT`（UploadPart）、初始化/完成需要 `POST`，下载预览需要 `GET/HEAD`，取消上传需要 `DELETE` |
 | 允许 Headers | `*` | 浏览器直传会带 `Content-Type`、`Content-MD5`、`Authorization`、`x-oss-*` 等；用 `*` 兼容，权限由 STS/签名控制 |
 | 暴露 Headers | 每个 Header 单独一行（**每行一个，不要用逗号写在一行**）：<br>`ETag`<br>`x-oss-request-id`<br>`Content-Range`<br>`Accept-Ranges`<br>`Content-Length`<br>`Content-Disposition` | **必须显式列出，不支持 `*`**；`ETag` 用于分片合并，`Content-Range`/`Accept-Ranges`/`Content-Length` 用于视频/PDF 的 Range 预览与进度条，`Content-Disposition` 用于下载文件名 |
@@ -619,11 +619,11 @@ openssl s_client -connect oss.iwujiang.cc:443 \
 
 点击 **确定** 保存。
 
-**2026-12-23 配置弹窗截图核对：**
+**2026-12-23 配置弹窗与 2026-12-24 最终验收核对（已补充/已验证）：**
 
-| 字段 | 你的配置 | 结论 |
+| 字段 | 你的配置（2026-12-24 验收确认） | 结论 |
 | --- | --- | --- |
-| 来源 | `https://arkiv.iwujiang.cc`<br>`http://localhost:5173`<br>`http://127.0.0.1:5173` | ✅ 正确（每行一个，覆盖生产 + 本地 Vite 开发）；若还会用本地 `npm run start`（3000 端口），可再补 `http://localhost:3000`、`http://127.0.0.1:3000` |
+| 来源 | `https://arkiv.iwujiang.cc`<br>`http://localhost:5173`<br>`http://127.0.0.1:5173`<br>`http://localhost:3000`<br>`http://127.0.0.1:3000` | ✅ 正确（每行一个，覆盖生产 + 本地 Vite 开发 + 本地生产构建 3000 源）；2026-12-24 已在同一规则补充 3000 两行并保存，预检全部通过；未配置的 5174 返回 403 |
 | 允许 Methods | GET / POST / PUT / DELETE / HEAD 全勾选 | ✅ 正确 |
 | 允许 Headers | `*` | ✅ 正确 |
 | 暴露 Headers | 已按每行一个保存：`ETag` / `x-oss-request-id` / `Content-Range` / `Accept-Ranges` / `Content-Length` / `Content-Disposition` | ✅ 已修正并保存成功（2026-12-23 跨域设置列表截图确认）；响应头也已返回全部 6 项 |
@@ -648,6 +648,17 @@ curl -i -X OPTIONS 'https://oss.iwujiang.cc/' \
 # 本地开发来源（localhost:5173）
 curl -i -X OPTIONS 'https://oss.iwujiang.cc/' \
   -H 'Origin: http://localhost:5173' \
+  -H 'Access-Control-Request-Method: PUT' \
+  -H 'Access-Control-Request-Headers: content-type,x-oss-security-token'
+
+# 本地生产构建默认来源（2026-12-24 已加入 CORS 并实测 200 且 ACAO 为对应 Origin）
+curl -i -X OPTIONS 'https://oss.iwujiang.cc/' \
+  -H 'Origin: http://localhost:3000' \
+  -H 'Access-Control-Request-Method: PUT' \
+  -H 'Access-Control-Request-Headers: content-type,x-oss-security-token'
+
+curl -i -X OPTIONS 'https://oss.iwujiang.cc/' \
+  -H 'Origin: http://127.0.0.1:3000' \
   -H 'Access-Control-Request-Method: PUT' \
   -H 'Access-Control-Request-Headers: content-type,x-oss-security-token'
 ```
@@ -685,6 +696,8 @@ Access-Control-Expose-Headers: ETag, x-oss-request-id, Content-Range, Accept-Ran
 Access-Control-Max-Age: 600
 ```
 
+**2026-12-24 补充结果（3000 来源与浏览器实测）：** `Origin: http://localhost:3000` 与 `Origin: http://127.0.0.1:3000` 的 OPTIONS 预检均返回 200，`Access-Control-Allow-Origin` 对应请求来源，六项 Expose Headers 与 `Vary: Origin` 正常；生产与 5173 来源继续返回 200，未配置的 `http://localhost:5174` 返回 403。Chrome/Edge 在 `http://localhost:3000`、`http://127.0.0.1:3000` 同源完成 OSS 直传、暂停续传、预览、下载复验；本地 dev 5173 同样通过。
+
 > CORS 已验证通过。如果以后修改规则后返回 `403` 且没有 CORS 头，检查来源是否完全一致（协议 + 主机 + 端口，结尾不要带 `/`）、规则是否已保存、暴露/允许 Headers 是否按每行一个填写、是否被前面不匹配的规则遮蔽；刚保存规则时控制台提示最长 15 分钟生效，若等待时间不足请稍后再试。
 
 ### 6.3 本地 localhost 上传到 OSS 怎么配置
@@ -704,8 +717,8 @@ Access-Control-Max-Age: 600
 
 **本地测试操作建议：**
 
-1. 在 CORS 来源中保留 `https://arkiv.iwujiang.cc`，同时加上 `http://localhost:5173`、`http://127.0.0.1:5173`（如果会用到本地 3000 端口也一并加上），保存后等待规则生效（控制台提示最长 15 分钟）。
-2. 用 `npm run dev` 启动本地前后端，打开浏览器显示的地址（例如 <http://localhost:5173>）；如果 5173 被占用，Vite 可能自动换成 5174，需把实际地址对应的 Origin 加进 CORS。
+1. 在 CORS 来源中保留 `https://arkiv.iwujiang.cc`，同时包含 `http://localhost:5173`、`http://127.0.0.1:5173` 与本地生产构建 `http://localhost:3000`、`http://127.0.0.1:3000`（2026-12-24 已加入并预检通过）；如改用其他端口（如被占用/手动改端口的 5174），需把实际 Origin 加入现有规则并保存，等待规则生效（控制台提示最长 15 分钟）。
+2. 用 `npm run dev` 启动本地前后端，打开浏览器显示的地址（例如 <http://localhost:5173>）；本仓库 Vite 使用 `strictPort`（默认 5173，占用会直接报错），若修改 `VITE_WEB_PORT` 或改用其他端口，需把实际地址对应的 Origin 加进 CORS。
 3. 如需从局域网另一台设备/手机访问 `http://192.168.x.x:5173` 测试，把该完整 Origin 也加入 CORS（不要为了图省事把来源改成 `*`，生产环境不安全）。
 4. 后续实现完成后，本地选择「上传到 OSS」上传文件，在浏览器开发者工具 Network 中应能看到：
    - 请求发往本地后端（同源 `/api/...`）获取上传会话/临时凭证；
@@ -719,7 +732,7 @@ Access-Control-Max-Age: 600
 
 ## 7. 第 6 步：配置生命周期规则（自动清理未完成分片）
 
-> **当前进度（2026-12-24 实现后同步）**：CORS 已完成并通过预检验证；生命周期规则弹窗已按 7.1 填写（规则名/整个 Bucket/对象标签与文件大小关闭/排除部分对象与允许前缀重叠关闭），**上线前需在 OSS 控制台最终确认已把文件执行策略设为「不启用」、碎片规则改为 7 天并点击确定保存**（应用凭据无法核验保存状态）；保存后按第 8 章核对 RAM 用户/AccessKey 与 RAM 角色/STS 权限（角色需补最小 `oss:GetObject`，见 8.3 实现后补充）。
+> **当前进度（2026-12-24 实现后同步）**：CORS 已完成并通过预检验证（含 2026-12-24 补充的本地 3000 源）；生命周期规则弹窗已按 7.1 填写（规则名/整个 Bucket/对象标签与文件大小关闭/排除部分对象与允许前缀重叠关闭），**上线前仍需在 OSS 控制台最终确认已把文件执行策略设为「不启用」、碎片规则改为 7 天并点击确定保存**（应用凭据无法核验保存状态，截至 2026-12-24 未确认）；RAM 用户/AccessKey 与 RAM 角色/STS 权限已配置，角色 `oss:GetObject` 已于 2026-12-24 补充并完成真实预览/下载复验（见 8.3 验收记录）。
 
 分片上传中断后，已上传到 OSS 的分片会以「碎片（Part）」形式保留并**持续产生存储费用**。虽然后续应用会在取消/过期时调用 `AbortMultipartUpload`，但网络异常、服务崩溃等场景仍可能遗留碎片，因此用 Bucket 生命周期规则做兜底。
 
@@ -995,7 +1008,37 @@ Access-Control-Max-Age: 600
 }
 ```
 
-> **实现后补充（2026-12-24，必读）**：当前实现的预览/下载签名 URL 由服务端通过 STS `AssumeRole` 获取仅限单对象 `oss:GetObject` 的临时凭证并签名（Session Policy 仅 `oss:GetObject`），不再使用 RAM 用户永久 AK 直接生成签名。Session Policy 只能收窄、不能放大角色自身权限，因此角色 `arkiv-oss-upload-role` **必须自身具备最小 `oss:GetObject`**（建议资源限定到 `arkiv-files-prod-7k2m/arkiv/*`；上线前请在 RAM 控制台为角色补充/确认，当前若未补充，`/signed-url` 可能返回 200 但 OSS 实际返回 403 `AccessDenied`）。上传 Session Policy 仍仅授予当前会话对象键的 `oss:PutObject`，签名 URL Session Policy 仍仅授予单对象 `oss:GetObject`，两者不可混用或放宽；不要给角色 `oss:DeleteObject`、`oss:ListObjects`、`oss:ListBuckets` 或 Bucket 管理权限。若仅做上传、暂不复验预览/下载，仍建议上线前一次性补齐并验证。
+> **实现后补充（2026-12-24，必读）**：当前实现的预览/下载签名 URL 由服务端通过 STS `AssumeRole` 获取仅限单对象 `oss:GetObject` 的临时凭证并签名（Session Policy 仅 `oss:GetObject`），不再使用 RAM 用户永久 AK 直接生成签名。Session Policy 只能收窄、不能放大角色自身权限，因此角色 `arkiv-oss-upload-role` **必须自身具备最小 `oss:GetObject`**（角色缺该权限时 `/signed-url` 仍可能返回 200 但 OSS 实际返回 403 `AccessDenied`）。**2026-12-24 验收更新**：用户已在 RAM 控制台为 `arkiv-oss-upload-policy` 补充 `oss:GetObject`（Action 现含 `oss:PutObject`、`oss:GetObject`、`oss:AbortMultipartUpload`、`oss:ListParts`，Resource 保持 `acs:oss:*:*:arkiv-files-prod-7k2m/*`），并通过真实 OSS 预览（PDF Range/pdf.js 翻页缩放、JPG/PNG、视频 seek、音频、SVG 服务端代理 CSP sandbox 无直链、Office/ZIP 信息卡、签名过期重试、对象缺失友好提示）与下载（302 自定义域名、中文重命名、Range 206、字节一致、不经 ECS、匿名 401）复验。**资源范围说明**：本项目本地开发与生产共用 Bucket `arkiv-files-prod-7k2m` 和同一角色，本地用 `dev/`、生产用 `arkiv/`，因此角色策略的资源需要覆盖 Bucket 内对象 `acs:oss:*:*:arkiv-files-prod-7k2m/*`（与当前配置一致）；**不要为了收紧到 `arkiv/*` 而破坏本地 `dev/` 直传/预览**。若以后拆分独立生产角色或 Bucket，可将生产角色资源收紧到 `arkiv-files-prod-7k2m/arkiv/*`。Session Policy 仍只授予当前单个对象键（上传 `oss:PutObject` / 签名 `oss:GetObject`），这是真正的单对象约束。不要给角色 `oss:DeleteObject`、`oss:ListObjects`、`oss:ListBuckets` 或 Bucket 管理权限。
+
+**2026-12-24 最终验收核对（已补充/已验证）：**
+
+| 策略/配置 | 2026-12-24 验收状态 | 结论 |
+| --- | --- | --- |
+| 角色策略 `arkiv-oss-upload-policy`（绑定 `arkiv-oss-upload-role`） | Action 含 `oss:PutObject`、`oss:GetObject`、`oss:AbortMultipartUpload`、`oss:ListParts`；Resource `acs:oss:*:*:arkiv-files-prod-7k2m/*` | ✅ **已补充 `oss:GetObject` 并验证**：真实 OSS 预览/下载复验通过（见上）；保留 Resource 范围（兼容本地 `dev/` 与生产 `arkiv/`），不要添加 `DeleteObject`/`ListObjects`/`ListBuckets`/Bucket 管理权限；后续如调整策略须重新复验预览/下载。 |
+| RAM 用户策略 `arkiv-oss-app-policy`（绑定 `arkiv-oss-app`） | 含 `oss:PutObject`、`oss:GetObject`、`oss:DeleteObject`、`oss:AbortMultipartUpload`、`oss:ListParts`、`oss:ListMultipartUploads`、限定角色的 `sts:AssumeRole` | ✅ **已正确，无需修改**；不要将 `arkiv-oss-app-policy` 绑定给角色，也不要给角色增加 `DeleteObject`/`ListObjects`/`ListBuckets`。 |
+| Bucket CORS（`arkiv-files-prod-7k2m`） | 现有规则来源含 `https://arkiv.iwujiang.cc`、`http://localhost:5173`、`http://127.0.0.1:5173`、`http://localhost:3000`、`http://127.0.0.1:3000`；Methods/Allow Headers/Expose Headers/缓存 600 秒不变 | ✅ **已补充本地 3000 源并验证**：3000/5173/生产来源 OPTIONS 预检均 200，Chrome/Edge 3000 同源直传/暂停续传/预览/下载通过；未配置的 5174 返回 403（如需其他 Origin 须按 6.3 补充）。 |
+
+角色策略当前 JSON（2026-12-24 已按此补充并验证；不要修改 Resource）：
+
+```json
+{
+  "Version": "1",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "oss:PutObject",
+        "oss:GetObject",
+        "oss:AbortMultipartUpload",
+        "oss:ListParts"
+      ],
+      "Resource": "acs:oss:*:*:arkiv-files-prod-7k2m/*"
+    }
+  ]
+}
+```
+
+**验收记录（2026-12-24）**：① `http://localhost:3000` 与 `http://127.0.0.1:3000` 的 OPTIONS 预检均返回 200/204 且 `Access-Control-Allow-Origin` 等于请求来源；生产与 5173 来源预检 200，未配置的 5174 返回 403；② 真实 OSS 预览（PDF Range/pdf.js 翻页缩放、JPG/PNG、视频 seek、音频、SVG 服务端代理 CSP sandbox 无直链、Office/ZIP 信息卡、签名过期重试、对象缺失友好提示）与下载（302 自定义域名、中文重命名、Range 206、字节一致、不经 ECS、匿名 401）复验通过；③ Chrome/Edge 在 `localhost:3000`/`127.0.0.1:3000` 同源直传、暂停续传、预览、下载通过，本地 dev 5173 通过；真实 `/credentials` 续期返回 200 no-store 新凭证且 `uploadId`/`objectKey`/`bucket` 不变，取消返回 204；④ `dev/` 测试对象/分片/临时库已清理。**剩余待办**：Safari/Firefox 复验；连续 >10 分钟长上传自动续期仅自动化覆盖、未单独手工复现；生命周期规则/证书提醒/预算/AccessKey 轮换等控制台项确认；`response-content-type` 偏差确认（详见 `docs/GO-LIVE-CHECKLIST.md` §0.2/§5.1/§7.3）。
 
 6. 回到角色 `arkiv-oss-upload-role` 的 **权限管理** 页签，点击 **「新增授权」**：
    - 资源范围：**账号级别**；
@@ -1093,10 +1136,10 @@ Access-Control-Max-Age: 600
 - [ ] **Bucket 基本属性**：`arkiv-files-prod-7k2m`、华南 1（深圳）、标准存储、本地冗余、私有、阻止公共访问开启。
 - [ ] **域名管理**：`oss.iwujiang.cc` 已绑定，状态正常，CNAME 解析生效。
 - [ ] **HTTPS**：`oss.iwujiang.cc` 证书托管成功，浏览器地址栏有效锁标识。
-- [ ] **跨域设置**：存在规则，来源包含 `https://arkiv.iwujiang.cc` 及本地测试来源（`http://localhost:5173`、`http://127.0.0.1:5173` 等），允许 Methods 包含 PUT/GET/HEAD/POST/DELETE，暴露 Headers 包含 `ETag`、`Content-Range`、`Accept-Ranges`、`Content-Length`、`Content-Disposition`、`x-oss-request-id`，已勾选 `Vary: Origin`。
-- [ ] **本地 CORS 预检**：使用 `Origin: http://localhost:5173` 请求返回对应的 `Access-Control-Allow-Origin`（见 6.2 / 6.3）。
-- [ ] **生命周期**：存在规则 `arkiv-incomplete-multipart-cleanup`，碎片过期 7 天，文件过期策略未启用。
-- [ ] **RAM**：用户 `arkiv-oss-app` 已绑定自定义策略 `arkiv-oss-app-policy`（含 scoped `sts:AssumeRole`，无需 `AliyunSTSAssumeRoleAccess`）；角色 `arkiv-oss-upload-role` 有 `arkiv-oss-upload-policy` 且包含最小 `oss:GetObject`（当前上线前需补充确认，见 8.3 实现后补充）；Web 直传角色可信主体为当前账号。
+- [ ] **跨域设置**：存在规则，来源包含 `https://arkiv.iwujiang.cc` 及本地测试来源（`http://localhost:5173`、`http://127.0.0.1:5173`、`http://localhost:3000`、`http://127.0.0.1:3000`），允许 Methods 包含 PUT/GET/HEAD/POST/DELETE，暴露 Headers 包含 `ETag`、`Content-Range`、`Accept-Ranges`、`Content-Length`、`Content-Disposition`、`x-oss-request-id`，已勾选 `Vary: Origin`（2026-12-24 已补充 3000 源并实测）。
+- [ ] **本地 CORS 预检**：使用 `Origin: http://localhost:5173` / `Origin: http://localhost:3000` 请求均返回对应的 `Access-Control-Allow-Origin`（2026-12-24 实测通过，见 6.2 / 6.3）。
+- [ ] **生命周期**：存在规则 `arkiv-incomplete-multipart-cleanup`，碎片过期 7 天，文件过期策略未启用（截至 2026-12-24 仍待用户在控制台确认保存）。
+- [ ] **RAM**：用户 `arkiv-oss-app` 已绑定自定义策略 `arkiv-oss-app-policy`（含 scoped `sts:AssumeRole`，无需 `AliyunSTSAssumeRoleAccess`）；角色 `arkiv-oss-upload-role` 有 `arkiv-oss-upload-policy` 且包含最小 `oss:GetObject`（2026-12-24 已补充并完成真实预览/下载复验，见 8.3 验收记录）；Web 直传角色可信主体为当前账号。
 - [ ] **费用**：已领取新用户免费试用（如有）；已设置预算提醒；OSS 控制台首页用量正常。
 
 ### 9.2 功能验证：私有 Bucket + 签名 URL + HTTPS
@@ -1113,11 +1156,11 @@ Access-Control-Max-Age: 600
 
 ### 9.3 检查 STS/角色权限是否配置正确（实现后核对）
 
-实现阶段已使用服务端 SDK 调用 `AssumeRole` 并完成 `dev/` 前缀分片直传联调。上线前/复验预览下载时如出现 `AccessDenied`，优先检查：
+实现阶段已使用服务端 SDK 调用 `AssumeRole` 并完成 `dev/` 前缀分片直传联调；2026-12-24 角色补充 `oss:GetObject` 后已完成真实预览/下载复验。后续如出现 `AccessDenied`，优先检查：
 
 - Bucket 名称是否与策略中的 `Resource` 完全一致；
 - RAM 用户是否绑定了包含 `sts:AssumeRole` 的策略（当前自定义策略 `arkiv-oss-app-policy` 已包含且限定到目标角色；如果用的是不含 sts 语句的简化方案，则检查是否绑定了 `AliyunSTSAssumeRoleAccess`）；
-- 角色 `arkiv-oss-upload-role` 是否绑定了 `arkiv-oss-upload-policy`，且该策略包含最小 `oss:GetObject`（签名 URL 预览/下载必需，见 8.3 实现后补充）；
+- 角色 `arkiv-oss-upload-role` 是否绑定了 `arkiv-oss-upload-policy`，且该策略仍包含最小 `oss:GetObject`（签名 URL 预览/下载必需；2026-12-24 已确认包含，调整策略后需重新核对，见 8.3 验收记录）；
 - 角色 ARN 是否拼写正确、账号 ID 是否正确；
 - 临时凭证是否同时带上 `SecurityToken`；
 - 是否误用了主账号 AK 调用 AssumeRole（主账号 AK 不能调用）。
@@ -1137,13 +1180,13 @@ Access-Control-Max-Age: 600
 | `OSS_CUSTOM_DOMAIN` | `https://oss.iwujiang.cc` | 浏览器直传、下载、预览使用的自定义域名 |
 | `OSS_ACCESS_KEY_ID` | RAM 用户 `arkiv-oss-app` 的 AccessKey ID（**已写入本地根目录 `.env`**） | 服务端调用 STS AssumeRole 与 OSS 元数据/清理操作（不直接用于签名 URL） |
 | `OSS_ACCESS_KEY_SECRET` | 对应 AccessKey Secret（**已写入本地根目录 `.env`，权限 600，gitignored**） | 仅服务端保存，禁止下发前端/提交 Git |
-| `OSS_ROLE_ARN` | `acs:ram::<账号ID>:role/arkiv-oss-upload-role`（**本地 `.env` 已预填，角色创建后核对**） | 服务端调用 STS AssumeRole；角色需最小 `oss:GetObject`（签名 URL） |
+| `OSS_ROLE_ARN` | `acs:ram::<账号ID>:role/arkiv-oss-upload-role`（**本地 `.env` 已预填，角色创建后核对**） | 服务端调用 STS AssumeRole；角色需最小 `oss:GetObject`（签名 URL；2026-12-24 已补充并复验） |
 | `OSS_UPLOAD_PREFIX` | 本地 `.env` 已设 `dev/`；**生产已确认 `arkiv/`**（`NODE_ENV=production` 强制） | 对象键前缀，本地与生产隔离 |
 
 > 提醒：
 > - 本地开发环境（根目录 `.env`）和服务器生产环境（`/opt/arkiv/.env`）都需要配置；本地单用户 `.env` 可保持 600，服务器生产 `/opt/arkiv/.env` 统一保持 `root:arkiv 640`（systemd 服务用户/组 `arkiv` 只读，见 `docs/DEPLOYMENT.md` 4.2）。
 > - `.env.example` 中只写占位符和说明，不写真实值。
-> - 浏览器端只能拿到服务端下发的 STS 临时凭证或短期签名 URL；永久 AccessKey 不能出现在前端构建产物、网络响应或日志里。签名 URL 使用 STS 临时凭证（`oss:GetObject` Session Policy），因此角色需最小 `oss:GetObject`。
+> - 浏览器端只能拿到服务端下发的 STS 临时凭证或短期签名 URL；永久 AccessKey 不能出现在前端构建产物、网络响应或日志里。签名 URL 使用 STS 临时凭证（`oss:GetObject` Session Policy），因此角色需最小 `oss:GetObject`（2026-12-24 已补充并复验）。
 > - 本地开发/联调统一使用 `dev/` 前缀，验收后清理测试对象并确认 `dev/` 无残留；不要触碰生产 `arkiv/` 前缀下的对象。
 > - 若录屏暴露了 AccessKey，按 8.5 节在录制完成后禁用/删除旧 AK 并重新生成，再更新本地与服务器 `.env`。
 > - 若后续要做「复制链接分享」：签名 URL 的最长有效期与实现方式有关（V4 + 永久 AK 最长 7 天 604800 秒；STS 凭证生成的签名 URL 最长 12 小时 43200 秒）；若要长期公开链接，需要按第 14 节改用公开前缀/公开 Bucket + 防盗链，属于产品范围决策，当前准备阶段先保持 Bucket 私有。
@@ -1164,7 +1207,7 @@ Access-Control-Max-Age: 600
 6. **下载/预览**：服务端鉴权通过后生成短期签名 URL，返回 `302` 跳转到 `https://oss.iwujiang.cc/...`（可附加 `response-content-disposition` 保留中文文件名）；视频/PDF 依靠 OSS Range 与 CORS 暴露的 `Content-Range`/`Accept-Ranges` 实现边下边播与分页加载；不支持的预览类型仍走附件下载。
 7. **删除与清理**：删除文件同时删除 OSS 对象（或由清理任务保证一致性）；取消/过期上传调用 `AbortMultipartUpload`；生命周期规则兜底清理未完成碎片。
 8. **鉴权与安全**：所有 OSS 上传会话必须校验归属；STS 凭证按会话最小化前缀与有效期；不把永久 AK 下发给前端；日志不打印 AK/Secret/STS Token/签名 URL 中的敏感参数。
-9. **本地开发直传**：本地 `.env` 与生产使用同一套 OSS 配置，CORS 来源已包含 `http://localhost:5173` / `http://127.0.0.1:5173`（以及本地 3000 端口，如使用 `npm run start` 测试）；建议本地对象键加 `dev/` 前缀，与生产对象隔离。
+9. **本地开发直传**：本地 `.env` 与生产使用同一套 OSS 配置，CORS 来源已包含 `http://localhost:5173` / `http://127.0.0.1:5173` 以及本地 3000 端口 `http://localhost:3000` / `http://127.0.0.1:3000`（2026-12-24 已加入并实测）；建议本地对象键加 `dev/` 前缀，与生产对象隔离。
 10. **分享与防盗链（如需）**：当前准备默认保持 Bucket 私有；如果后续要在 arkiv 中加入「复制链接给别人打开 / 嵌入网站」能力，需要先明确产品需求：用「私有 Bucket + 可配置有效期的签名 URL」还是「公开前缀/公开 Bucket + 防盗链」；具体配置见第 14 节。注意需求文档现行边界是不做免登录分享链接，是否纳入功能需单独确认。
 11. **Content-Type 与 Content-Disposition**：直传/完成上传时要设置正确的 `Content-Type`（图片 `image/*`、PDF `application/pdf` 等），否则浏览器打开可能变成下载或乱码；下载时通过签名 URL 的 `response-content-disposition` 设置附件名（支持中文 RFC 5987），预览时保持 `inline` 或省略 attachment。
 
@@ -1182,7 +1225,7 @@ Access-Control-Max-Age: 600
 | 4. 创建 Bucket | Bucket 列表 → 创建 Bucket，逐项填写 | 当前实际配置：`arkiv-files-prod-7k2m`、华南 1（深圳）、标准存储、本地冗余、版本控制关闭、私有、阻止公共访问默认开启；强调地域与 ECS 同地域、创建后不可改；记录 Bucket 名与 Endpoint。 |
 | 5. 绑定域名 + CNAME | 域名管理 → 绑定 `oss.iwujiang.cc`（已成功）→ 手动添加 CNAME 到 `arkiv-files-prod-7k2m.cn-shenzhen.taihangrda.cn` → 点击「检验域名绑定生效」→ 云解析 DNS/`dig` 检查 | 说明为什么不用默认域名（`PublicEndpointForbidden`、强制下载）；说明绑定成功只是 OSS 侧生效，还需 CNAME 指向控制台显示的专用 CNAME 域名（不是 `oss-cn-shenzhen.aliyuncs.com`）；演示 `dig` 并点「检验域名绑定生效」；如遇备案/权限提示说明处理方式。 |
 | 6. HTTPS 证书 | 数字证书管理服务购买个人测试证书（免费版：1 张、90 天、基础版、0 元）→ 证书申请弹窗（域名 `oss.iwujiang.cc`、联系人、所在地、RSA_2048、CSR 系统生成）→ 手动 DNS 验证添加 `_dnsauth.oss` TXT → 点击「DNS校验」显示成功 → 等待 CA 签发 → OSS 证书托管 | 核对购买页选项与应付 ¥0.00；说明提交后可能弹出 RAM 快速授权（创建证书服务角色，免费，手机验证）；演示手动 DNS 验证与 DNS 校验成功提示；强调签发前不要删除 TXT 记录、不要重复提交；签发以证书列表状态变为「已签发」为准；说明免费证书不支持更换域名/续费、CSR 必须系统生成、OSS 已不支持直接上传私钥；强调 90 天有效期和续期提醒。 |
-| 7. CORS | 跨域设置 → 创建规则 | 解释 `PUT`、`ETag`、`Content-Range` 等每一项为什么需要；说明暴露 Headers 每行一个；说明已同时允许本地 `localhost:5173` 方便开发测试；提醒规则最长 15 分钟生效；演示 `curl OPTIONS` 预检结果。 |
+| 7. CORS | 跨域设置 → 创建规则 | 解释 `PUT`、`ETag`、`Content-Range` 等每一项为什么需要；说明暴露 Headers 每行一个；说明已同时允许本地 `localhost:5173` 与 `localhost:3000` 方便开发/构建测试；提醒规则最长 15 分钟生效；演示 `curl OPTIONS` 预检结果。 |
 | 8. 生命周期 | 数据管理 → 生命周期 → 创建规则 | 说明中断的分片会持续计费；演示上方文件执行策略选「不启用」、下方碎片规则填 7 天，只清理未完成碎片，不删正式文件。 |
 | 9. RAM 用户 + AK + 角色 | RAM 用户、自定义策略、系统策略、角色、角色策略 | 强调不用主账号 AK；服务端保存永久 AK，浏览器只拿 STS 临时凭证；`oss:PutObject` 覆盖分片上传；如不打码直接暴露 AK：只能暴露 RAM 用户 AK，录完立即按 8.5 删除旧 AK 并重新生成，再发布视频。 |
 | 10. 验收 | 上传测试文件 → 生成自定义域名签名 URL → HTTPS 打开；不带签名 403；CORS 预检 | 展示私有 Bucket 的安全性和自定义域名 HTTPS 可用性；总结准备完成。 |
@@ -1220,8 +1263,8 @@ Access-Control-Max-Age: 600
 
 | 现象 | 可能原因 | 处理方式 |
 | --- | --- | --- |
-| 浏览器报 CORS 错误 / 预检失败 | 来源未包含当前页面 Origin；Methods/Headers 不匹配；规则被前面规则遮蔽 | 检查来源是否完全一致（协议 + 主机 + 端口，无结尾斜杠）；生产页面需 `https://arkiv.iwujiang.cc`，本地需 `http://localhost:5173` / `http://127.0.0.1:5173` 等实际地址；允许 Methods 全选；允许 Headers 用 `*`；检查规则顺序；清缓存重试 |
-| 本地 localhost 上传失败但生产正常 | 本地 Origin 没加入 CORS、Vite 端口自动变了（如 5174）、`localhost` 与 `127.0.0.1` 不一致、本地 `.env` 没配 OSS 变量 | 看浏览器 Network 里实际请求的 Origin 并加入 CORS 来源；确认访问地址与配置一致；检查本地 `.env` 的 OSS 配置；用 `curl OPTIONS` 验证（见 6.2/6.3） |
+| 浏览器报 CORS 错误 / 预检失败 | 来源未包含当前页面 Origin；Methods/Headers 不匹配；规则被前面规则遮蔽 | 检查来源是否完全一致（协议 + 主机 + 端口，无结尾斜杠）；生产页面需 `https://arkiv.iwujiang.cc`，本地需 `http://localhost:5173` / `http://127.0.0.1:5173` / `http://localhost:3000` / `http://127.0.0.1:3000` 等实际地址；允许 Methods 全选；允许 Headers 用 `*`；检查规则顺序；清缓存重试 |
+| 本地 localhost 上传失败但生产正常 | 本地 Origin 没加入 CORS、使用了未配置的端口（如 5174）、`localhost` 与 `127.0.0.1` 不一致、本地 `.env` 没配 OSS 变量 | 看浏览器 Network 里实际请求的 Origin，如为 5173/3000 已包含则检查实际端口是否被改动；其他 Origin 加入 CORS 来源（2026-12-24 实测未配置的 5174 返回 403）；确认访问地址与配置一致；检查本地 `.env` 的 OSS 配置；用 `curl OPTIONS` 验证（见 6.2/6.3） |
 | 第三方网站 `<img>` 无法读取/Canvas 报跨域 | 普通图片展示不需要 CORS；但 JS `fetch`/Canvas 读取响应需要该网站 Origin 在 CORS 允许列表 | 如果确实要允许该网站 JS 跨域读取，把对方 Origin 加入 Bucket CORS 来源；仅 `<img>` 展示则检查防盗链 Referer 白名单 |
 | `Please set the etag of expose-headers in OSS` | 暴露 Headers 未包含 `ETag` | 在跨域规则暴露 Headers 添加 `ETag`（以及 `x-oss-request-id`），保存后清缓存重试 |
 | 视频不能拖动进度条 / PDF 分段加载失败 | 暴露 Headers 缺少 `Content-Range`、`Accept-Ranges`、`Content-Length` | 在暴露 Headers 显式追加这些字段 |
@@ -1486,19 +1529,20 @@ OSS 自定义域名直连不会自动把 HTTP 跳转到 HTTPS。演示阶段所�
 - [x] 第 4 步（域名验证）：已添加 `_dnsauth.oss` TXT 记录并点击「DNS校验」，显示「DNS校验成功」（2026-12-23 截图确认）
 - [x] 第 4 步（签发）：证书已签发（`cert-aia78`，证书 ID `29318831-cn-hangzhou`，DigiCert Inc，匹配域名 `oss.iwujiang.cc,www.oss.iwujiang.cc`，签发 2026-12-23 00:00，到期 **2027-03-22 23:59**）
 - [x] 第 4 步（证书托管）：OSS 域名管理已配置 HTTPS 证书；线上实测 `openssl` 返回 `CN=oss.iwujiang.cc`、DigiCert、`notAfter=Mar 22 23:59:59 2027 GMT`；`curl -I https://oss.iwujiang.cc/` 返回 403 AccessDenied（私有 Bucket 正常，TLS 生效）
-- [x] 第 5 步：CORS 规则已保存并实测通过（2026-12-23 截图 + curl：来源 3 个、Methods 全选、Allow Headers `*`、Expose Headers 6 项每行一个、缓存 600 秒；生产来源与 `http://localhost:5173` 的 OPTIONS 预检均返回 200 并带正确 `Access-Control-Allow-Origin` / `Expose-Headers` / `Vary: Origin`）
-- [ ] 第 6 步：生命周期规则已保存（弹窗已填规则名/整个 Bucket/对象标签与文件大小关闭/排除部分对象与允许前缀重叠关闭；待把文件执行策略改「不启用」、碎片规则 30→7 天并点确定）
+- [x] 第 5 步：CORS 规则已保存并实测通过（2026-12-23 截图 + curl：来源 3 个，2026-12-24 已增至 5 个、Methods 全选、Allow Headers `*`、Expose Headers 6 项每行一个、缓存 600 秒；生产来源与 `http://localhost:5173` 的 OPTIONS 预检均返回 200 并带正确 `Access-Control-Allow-Origin` / `Expose-Headers` / `Vary: Origin`）
+- [x] 第 5 步（2026-12-24 补充并验证）：在现有 CORS 规则来源追加 `http://localhost:3000`、`http://127.0.0.1:3000` 并保存；两条 3000 预检均返回 200/204 且 `Access-Control-Allow-Origin` 对应请求来源；Chrome/Edge 3000 同源直传/暂停续传/预览/下载通过；未配置的 5174 返回 403
+- [ ] 第 6 步：生命周期规则已保存（弹窗已填规则名/整个 Bucket/对象标签与文件大小关闭/排除部分对象与允许前缀重叠关闭；待把文件执行策略改「不启用」、碎片规则 30→7 天并点确定；截至 2026-12-24 仍待用户在控制台确认保存）
 - [x] 第 7 步（RAM 用户）：`arkiv-oss-app` 已创建完成（2026-12-23 保存结果：执行状态已完成、无控制台访问、MFA 未设置）；AccessKey 已生成并写入本地根目录 `.env`（gitignored，权限 600）
 - [x] 第 7 步（创建策略）：自定义策略 `arkiv-oss-app-policy` 已创建（脚本第 23 行已替换为主账号账号 ID；弹窗名称正确）
 - [x] 第 7 步（绑定策略）：已绑定到 `arkiv-oss-app`（2026-12-24 新增授权完成页：1/1 成功、0 失败；账号级别；只绑定自定义策略即可，无需 `AliyunSTSAssumeRoleAccess`）
 - [x] 第 8 步（创建角色）：`arkiv-oss-upload-role` 已创建成功（普通角色，最大会话 1 小时；ARN `acs:ram::1740059966927647:role/arkiv-oss-upload-role` 与 `.env` 一致，2026-12-24 截图确认）
 - [x] 第 8 步（绑定角色策略）：`arkiv-oss-upload-policy` 已创建并在角色页「新增授权」绑定成功（2026-12-24 截图：1/1 成功、0 失败；账号级别；只绑自定义策略，未绑 `arkiv-oss-app-policy`）
-- [ ] 上线前（实现后同步）：在 RAM 控制台为角色 `arkiv-oss-upload-role` 补充/确认最小 `oss:GetObject`（用于 STS 签名 URL 预览/下载；见 8.3 实现后补充），并用真实 OSS 预览/下载复验
-- [ ] 第 9 步：私有 Bucket 签名访问、HTTPS、CORS 验证通过
-- [ ] 第 10 步：配置信息表已填入 `.env` / 已准备交给 AI，密钥未提交 Git
-- [ ] 证书到期日已记录并设置提醒：**2027-02-20 申请新证书 / 2027-03-15 前完成托管**（续期步骤见 5.5）
-- [ ] 若录屏暴露了 AccessKey：已在录完/发布前按 8.5 禁用并删除旧 AK、创建新 AK、更新 `.env` 并验证旧 AK 失效
-- [ ] 本地测试如需直传 OSS：已用 `Origin: http://localhost:5173` 验证 CORS，并确认本地 `.env` 配置
+- [x] 上线前（2026-12-24 已完成）：角色策略 `arkiv-oss-upload-policy` 已补充 `oss:GetObject`（Action 含 `PutObject`/`GetObject`/`AbortMultipartUpload`/`ListParts`；Resource 保持 `acs:oss:*:*:arkiv-files-prod-7k2m/*`；未改 `arkiv-oss-app-policy`），并已用真实 OSS 预览/下载复验通过（见 8.3 验收记录）
+- [x] 第 9 步：私有 Bucket 签名访问、HTTPS、CORS 验证通过（2026-12-24 真实 OSS 预览/下载、签名 URL 与 3000/5173/生产来源预检通过；控制台 9.2 单独测试文件步骤按需选做）
+- [x] 第 10 步：配置信息表已填入 `.env` / 已准备交给 AI，密钥未提交 Git
+- [ ] 证书到期日已记录并设置提醒：**2027-02-20 申请新证书 / 2027-03-15 前完成托管**（续期步骤见 5.5；截至 2026-12-24 仍未确认设置，上线前须完成）
+- [ ] 若录屏暴露了 AccessKey：已在录完/发布前按 8.5 禁用并删除旧 AK、创建新 AK、更新 `.env` 并验证旧 AK 失效（截至 2026-12-24 仍未确认完成，上线前须完成）
+- [x] 本地测试直传 OSS：已用 `Origin: http://localhost:5173` 与 3000 来源验证 CORS，并确认本地 `.env` 配置；2026-12-24 本地 dev 5173 与 Chrome/Edge 3000 同源直传通过
 - [ ] 如需公开图片分享/防盗链：已确认采用私有签名 URL 还是 `public/*` 公开前缀，并按第 14 节配置与验证
 
 > 全部完成后，把第 10 节的信息（尤其是 Bucket、Region、Endpoint、自定义域名、Role ARN 和 AccessKey，密钥通过本地 `.env` 提供）交给后续开发会话，即可开始实现「本地上传 / OSS 上传双存储 + 浏览器分片直传」。
@@ -1514,20 +1558,21 @@ OSS 自定义域名直连不会自动把 HTTP 跳转到 HTTPS。演示阶段所�
 - [x] Bucket 已创建：`arkiv-files-prod-7k2m`，华南 1（深圳），标准存储，本地冗余，私有，阻止公共访问已开启
 - [x] 自定义域名 `oss.iwujiang.cc` 已绑定并生效（CNAME → `arkiv-files-prod-7k2m.cn-shenzhen.taihangrda.cn`）
 - [x] 免费证书已签发并完成 OSS 证书托管，HTTPS 实测有效（`cert-aia78`，到期 **2027-03-22 23:59**）
-- [x] CORS 规则已保存并生效验证：生产来源 `https://arkiv.iwujiang.cc` + 本地来源 `http://localhost:5173` / `http://127.0.0.1:5173`；Methods 全选；允许 Headers `*`；暴露 Headers 每行一个：`ETag`、`x-oss-request-id`、`Content-Range`、`Accept-Ranges`、`Content-Length`、`Content-Disposition`；缓存 600 秒；`OPTIONS` 预检实测两个来源均 200 并返回正确响应头（`Vary: Origin` 已生效）
-- [ ] 生命周期规则已保存：`arkiv-incomplete-multipart-cleanup`，生效范围整个 Bucket，对象标签/文件大小关闭，文件执行策略「不启用」，碎片执行策略「指定天数 7 天」（不是 30 天）（上线前必须在控制台确认已保存；应用凭据无法核验）
+- [x] CORS 规则已保存并生效验证：生产来源 `https://arkiv.iwujiang.cc` + 本地来源 `http://localhost:5173` / `http://127.0.0.1:5173` / `http://localhost:3000` / `http://127.0.0.1:3000`；Methods 全选；允许 Headers `*`；暴露 Headers 每行一个：`ETag`、`x-oss-request-id`、`Content-Range`、`Accept-Ranges`、`Content-Length`、`Content-Disposition`；缓存 600 秒；`OPTIONS` 预检实测生产、5173 与 3000 来源均 200 并返回正确响应头（`Vary: Origin` 已生效；未配置的 5174 返回 403）
+- [x] CORS 3000 本地构建源（2026-12-24 已补充并验证）：现有规则已追加 `http://localhost:3000`、`http://127.0.0.1:3000` 并保存；两条 3000 来源预检均 200/204 且 `Access-Control-Allow-Origin` 匹配；Chrome/Edge 3000 同源直传/暂停续传/预览/下载通过
+- [ ] 生命周期规则已保存：`arkiv-incomplete-multipart-cleanup`，生效范围整个 Bucket，对象标签/文件大小关闭，文件执行策略「不启用」，碎片执行策略「指定天数 7 天」（不是 30 天）（上线前必须在控制台确认已保存；应用凭据无法核验；截至 2026-12-24 仍待用户确认）
 - [x] RAM 用户 `arkiv-oss-app` 已创建并生成 AccessKey（仅编程访问，不勾选控制台访问；显示名称 `arkiv OSS 应用`；安全手机/邮箱为空）；AccessKey 与 OSS 配置已写入本地根目录 `.env`（已确认 `.gitignore` 忽略、权限 600），`.env.example` 仅有占位符
 - [x] 已创建自定义策略 `arkiv-oss-app-policy`（Bucket 名已填 `arkiv-files-prod-7k2m`，`YOUR_ACCOUNT_ID` 已替换为主账号账号 ID `1740059966927647`，资源 ARN 为 `acs:ram::1740059966927647:role/arkiv-oss-upload-role`；已包含限定角色的 `sts:AssumeRole`，**无需** `AliyunSTSAssumeRoleAccess`），并已在用户 `arkiv-oss-app` 的「新增授权」中以账号级别成功绑定（2026-12-24：1/1 成功，0 失败）
 - [x] RAM 角色 `arkiv-oss-upload-role` 已创建（普通角色，信任主体：云账号 → 当前云账号；最大会话 1 小时；Role ARN `acs:ram::1740059966927647:role/arkiv-oss-upload-role` 与本地 `.env` 的 `OSS_ROLE_ARN` 一致）
-- [x] 角色 `arkiv-oss-upload-role` 已绑定 `arkiv-oss-upload-policy`（2026-12-24 新增授权完成页：1/1 成功、0 失败；未绑定 `arkiv-oss-app-policy`）；[ ] 上线前需按 8.3 实现后补充为角色补充/确认最小 `oss:GetObject`（签名 URL 预览/下载必需）
+- [x] 角色 `arkiv-oss-upload-role` 已绑定 `arkiv-oss-upload-policy`（2026-12-24 新增授权完成页：1/1 成功、0 失败；未绑定 `arkiv-oss-app-policy`）；2026-12-24 已为该策略补充最小 `oss:GetObject`（Action 含 `PutObject`/`GetObject`/`AbortMultipartUpload`/`ListParts`；Resource 保持 `acs:oss:*:*:arkiv-files-prod-7k2m/*`；未改 `arkiv-oss-app-policy`），并已用真实 OSS 预览/下载复验通过（见 8.3 验收记录）
 - [x] 配置信息表（第 10 节）已写入本地根目录 `.env`：`OSS_REGION`、`OSS_BUCKET`、`OSS_ENDPOINT`、`OSS_INTERNAL_ENDPOINT`、`OSS_CUSTOM_DOMAIN`、`OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET`、`OSS_ROLE_ARN`（已与角色 ARN 核对一致）、`OSS_UPLOAD_PREFIX=dev/`；`.env` 已 gitignore 且权限 600，`.env.example` 只有占位符（生产 `/opt/arkiv/.env` 部署阶段另填）
-- [ ] 证书到期提醒已设置：2027-02-20 申请新证书 / 2027-03-15 前完成托管（续期步骤见 5.5）
-- [ ] 安全：未使用主账号 AccessKey；如果录屏直接暴露了 RAM 用户 AK，已按 8.5 在录完/发布前禁用并删除旧 AK、重新生成新 AK、更新 `.env` 并验证旧 AK 失效
+- [ ] 证书到期提醒已设置：2027-02-20 申请新证书 / 2027-03-15 前完成托管（续期步骤见 5.5；截至 2026-12-24 未确认，上线前须设置）
+- [ ] 安全：未使用主账号 AccessKey；如果录屏直接暴露了 RAM 用户 AK，已按 8.5 在录完/发布前禁用并删除旧 AK、重新生成新 AK、更新 `.env` 并验证旧 AK 失效（截至 2026-12-24 完成状态未确认，上线前须确认）
 
 ### 17.2 强烈建议完成（避免联调踩坑）
 
-- [x] 用 `curl -X OPTIONS` 验证 CORS 预检：生产来源 `https://arkiv.iwujiang.cc` 和本地来源 `http://localhost:5173` 均返回 200 且带正确 `Access-Control-Allow-Origin` / `Expose-Headers` / `Vary: Origin`（2026-12-23 已实测）
-- [ ] 在 OSS 控制台上传一个测试文件，用 `oss.iwujiang.cc` 签名 URL 验证 HTTPS 打开正常；去掉签名返回 403（验证私有 Bucket）——HTTPS 证书已实测通过，签名 URL 可顺手验证
+- [x] 用 `curl -X OPTIONS` 验证 CORS 预检：生产来源 `https://arkiv.iwujiang.cc` 和本地来源 `http://localhost:5173`、`http://localhost:3000`、`http://127.0.0.1:3000` 均返回 200 且带正确 `Access-Control-Allow-Origin` / `Expose-Headers` / `Vary: Origin`（2026-12-23 实测，2026-12-24 补充 3000 源后复测；未配置的 5174 返回 403）
+- [ ] 在 OSS 控制台上传一个测试文件，用 `oss.iwujiang.cc` 签名 URL 验证 HTTPS 打开正常；去掉签名返回 403（验证私有 Bucket）——HTTPS 证书已实测通过，应用层真实 OSS 签名 URL 预览/下载也已于 2026-12-24 复验通过；控制台手工测试文件步骤按需选做
 - [x] 确认「阿里云 CDN 加速：未配置」（本阶段不需要配置，见 5.6）
 - [ ] 费用：确认新用户免费试用额度/计费方式，已设置月度预算提醒；清理测试对象
 - [ ] 确认 `oss.iwujiang.cc` 当前域名状态「已生效」、HTTPS 证书正常；手动 DNS 验证用的 TXT 记录可删除（不影响访问）
