@@ -78,6 +78,8 @@ export interface AliyunOssClientOptions {
   accessKeySecret?: string;
   /** 单次请求超时（毫秒），默认 30000。 */
   timeoutMs?: number;
+  /** getObject 响应流空闲超时（毫秒），默认与 timeoutMs 相同；连续无数据超时后销毁流并中止底层请求。 */
+  streamIdleTimeoutMs?: number;
   /** 幂等操作额外重试次数（总尝试次数 = 1 + maxRetries），默认 2，最大 10。 */
   maxRetries?: number;
   retryBaseDelayMs?: number;
@@ -376,6 +378,97 @@ function buildRangeHeader(range: OssGetObjectInput['range']): string | undefined
   return end === undefined ? `bytes=${start}-` : `bytes=${start}-${end}`;
 }
 
+/**
+ * 为流式响应增加空闲超时与提前销毁清理：
+ * - 仅在等待底层流下一块数据时计时，收到数据后重新计时；消费方背压暂停期间不会误判超时；
+ * - 超过空闲时限时销毁底层流、中止底层请求并向上游消费方抛超时错误；
+ * - 消费方提前销毁（如客户端断开）时销毁底层流并中止底层请求；正常读完不调用 abort。
+ */
+class IdleTimeoutReadable extends Readable {
+  private readonly sourceIterator: AsyncIterator<unknown>;
+  private timer: NodeJS.Timeout | undefined;
+  private reading = false;
+  private sourceFinished = false;
+  private abortCalled = false;
+
+  constructor(
+    private readonly source: Readable,
+    private readonly idleTimeoutMs: number,
+    private readonly abortSource: () => void,
+    private readonly onIdleTimeout: () => void,
+  ) {
+    super();
+    this.sourceIterator = source[Symbol.asyncIterator]();
+  }
+
+  private abortOnce(): void {
+    if (this.abortCalled) return;
+    this.abortCalled = true;
+    this.abortSource();
+  }
+
+  private clearTimer(): void {
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = undefined;
+    }
+  }
+
+  private armTimer(): void {
+    this.clearTimer();
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      if (this.destroyed || this.sourceFinished) return;
+      this.onIdleTimeout();
+      const error = createOssTimeoutError(this.idleTimeoutMs);
+      if (!this.source.destroyed) {
+        this.source.destroy(error);
+      }
+      this.abortOnce();
+      if (!this.destroyed) {
+        this.destroy(error);
+      }
+    }, this.idleTimeoutMs);
+  }
+
+  override _read(): void {
+    if (this.reading || this.sourceFinished) return;
+    this.reading = true;
+    this.armTimer();
+    this.sourceIterator.next().then(
+      (result) => {
+        this.clearTimer();
+        this.reading = false;
+        if (this.destroyed) return;
+        if (result.done) {
+          this.sourceFinished = true;
+          this.push(null);
+          return;
+        }
+        this.push(result.value);
+      },
+      (error: unknown) => {
+        this.clearTimer();
+        this.reading = false;
+        if (this.destroyed) return;
+        this.destroy(error instanceof Error ? error : new Error(String(error)));
+      },
+    );
+  }
+
+  override _destroy(error: Error | null, callback: (error?: Error | null) => void): void {
+    this.clearTimer();
+    const premature = !this.sourceFinished && !this.source.readableEnded;
+    if (!this.source.destroyed) {
+      this.source.destroy(error ?? undefined);
+    }
+    if (premature) {
+      this.abortOnce();
+    }
+    callback(error);
+  }
+}
+
 function readStreamLimited(stream: Readable, maxBytes: number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
@@ -416,6 +509,7 @@ export class AliyunOssClient implements OssClient {
   private readonly accessKeyId?: string;
   private readonly accessKeySecret?: string;
   private readonly timeoutMs: number;
+  private readonly streamIdleTimeoutMs: number;
   private readonly maxRetries: number;
   private readonly retryBaseDelayMs: number;
   private readonly retryMaxDelayMs: number;
@@ -436,6 +530,11 @@ export class AliyunOssClient implements OssClient {
       options.timeoutMs,
       DEFAULT_OSS_REQUEST_TIMEOUT_MS,
       'timeoutMs',
+    );
+    this.streamIdleTimeoutMs = this.resolvePositiveInteger(
+      options.streamIdleTimeoutMs,
+      this.timeoutMs,
+      'streamIdleTimeoutMs',
     );
     const maxRetries = options.maxRetries ?? DEFAULT_OSS_MAX_RETRIES;
     if (!Number.isInteger(maxRetries) || maxRetries < 0 || maxRetries > MAX_RETRY_LIMIT) {
@@ -1107,8 +1206,27 @@ export class AliyunOssClient implements OssClient {
       const contentRange = headerValue(response.headers, 'content-range');
       const lastModified = headerValue(response.headers, 'last-modified');
       const hashCrc64Ecma = parseHashCrc64Header(response.headers);
+      const stream = new IdleTimeoutReadable(
+        response.stream,
+        this.streamIdleTimeoutMs,
+        () => response.abort(),
+        () => {
+          this.log(
+            'warn',
+            {
+              storageType: 'OSS',
+              operation: 'getObject',
+              bucket: config.bucket,
+              objectKey,
+              outcome: 'idle_timeout',
+              idleTimeoutMs: this.streamIdleTimeoutMs,
+            },
+            'OSS 响应流空闲超时，已中止读取',
+          );
+        },
+      );
       return {
-        stream: response.stream,
+        stream,
         statusCode: response.statusCode,
         ...(contentLength !== undefined ? { contentLength } : {}),
         ...(contentType ? { contentType } : {}),

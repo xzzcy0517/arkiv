@@ -12,8 +12,7 @@ import {
 } from '@nestjs/common';
 import { File, StorageType } from '@prisma/client';
 import { Request, Response } from 'express';
-import { AppException, conflict } from '../common/errors/app.exception';
-import { ErrorCode } from '../common/errors/error-codes';
+import { conflict } from '../common/errors/app.exception';
 import { ossSignFailed, storageTypeMismatch } from '../common/errors/storage-errors';
 import { RequestWithId } from '../common/middleware/request-id.middleware';
 import { FileStreamService } from './file-stream.service';
@@ -23,12 +22,9 @@ import { FileItem } from './file.types';
 import { FilesService, FileListResult } from './files.service';
 import { FileSignedUrlQueryDto, ListFilesQueryDto } from './files.dto';
 import { OssFileSignedUrlService } from './oss-file-signed-url.service';
+import { OssSvgProxyService } from './oss-svg-proxy.service';
 
 export const SVG_PREVIEW_REQUIRES_PROXY_REASON = 'svg_preview_requires_proxy';
-
-/** OSS SVG 服务端代理尚未接入（TODO 7.4）时的明确提示；此分支绝不返回 302 或签发直链。 */
-export const OSS_SVG_PROXY_NOT_IMPLEMENTED_MESSAGE =
-  'OSS SVG 文件预览必须通过服务端代理访问，当前服务端代理尚未实现，请稍后重试';
 
 export interface FileSignedUrlResponse {
   url: string;
@@ -42,6 +38,7 @@ export class FilesController {
     private readonly filesService: FilesService,
     private readonly fileStreamService: FileStreamService,
     private readonly ossFileSignedUrlService: OssFileSignedUrlService,
+    private readonly ossSvgProxyService: OssSvgProxyService,
   ) {}
 
   @Get()
@@ -102,7 +99,8 @@ export class FilesController {
    * 在线预览内联内容：
    * - 本地文件保持现有流式响应（仅 PDF/图片/视频/音频内联，其余类型强制附件 + octet-stream）；
    * - OSS 文件 302 到短期签名 URL（按既有内联/附件规则设置响应覆盖参数）；
-   *   OSS SVG 必须由服务端代理（TODO 7.4），不得 302 或签发无沙箱直链。
+   *   OSS SVG 由服务端流式代理返回并附加与本地一致的安全头（支持 Range/HEAD），
+   *   不得 302 或签发无沙箱直链。
    */
   @Get(':id/content')
   async content(@Req() req: Request, @Res() res: Response, @Param('id') id: string): Promise<void> {
@@ -152,16 +150,11 @@ export class FilesController {
     });
   }
 
-  /** OSS /content：SVG 走服务端代理占位；其余按本地一致的 inline/attachment 规则 302 到签名 URL。 */
+  /** OSS /content：SVG 走服务端流式代理（安全头 + Range/HEAD）；其余按本地一致的 inline/attachment 规则 302 到签名 URL。 */
   private async serveOssContent(req: Request, res: Response, file: File): Promise<void> {
     if (requiresServerProxyPreview(file)) {
-      // TODO(7.4): 接入 OSS SVG 服务端流式代理（含 CSP sandbox / nosniff / Range）。
-      // 当前阶段明确报错，绝不 302 到 OSS 直链或让浏览器无沙箱内联执行 SVG。
-      throw new AppException(
-        ErrorCode.INTERNAL_ERROR,
-        OSS_SVG_PROXY_NOT_IMPLEMENTED_MESSAGE,
-        HttpStatus.NOT_IMPLEMENTED,
-      );
+      await this.ossSvgProxyService.serveSvg(req, res, file);
+      return;
     }
     const requestId = (req as RequestWithId).id;
     if (isInlinePreviewCategory(file.category)) {

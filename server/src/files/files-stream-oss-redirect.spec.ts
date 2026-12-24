@@ -26,7 +26,6 @@ import { OssFakeClient } from '../test-utils/oss-fake.client';
 import { StsFakeClient } from '../test-utils/sts-fake.client';
 import { resetTestStorage } from '../test-utils/storage';
 import { buildContentDisposition } from './content-disposition';
-import { OSS_SVG_PROXY_NOT_IMPLEMENTED_MESSAGE } from './files.controller';
 
 const BUCKET = 'arkiv-stream-oss-test-bucket';
 const ROLE_ARN = 'acs:ram::1234567890123456:role/arkiv-oss-upload-role';
@@ -646,8 +645,11 @@ describe('OSS /content 与 /download 的 302 兼容行为', () => {
     expectLogsSanitized(locations);
   });
 
-  it('OSS SVG /content 不走 302、不签发直链且不调用 STS/OSS，返回明确的代理未实现错误；/download 仍 302', async () => {
+  it('OSS SVG /content 走服务端代理返回安全头（不 302/不签发直链）；/download 仍 302', async () => {
     const { cookie } = await setupUser('stream_oss_svg_user');
+    const svgContent = Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg"><text>safe</text></svg>',
+    );
     const svgFiles = [
       await seedFile({
         originalName: '图标.svg',
@@ -687,28 +689,36 @@ describe('OSS /content 与 /download 的 302 兼容行为', () => {
       }),
     ];
     const server = app.getHttpServer();
+    const storageKeys: string[] = [];
 
     for (const file of svgFiles) {
+      storageKeys.push(file.storageKey);
+      ossFake.seedObject({
+        objectKey: file.storageKey,
+        content: svgContent,
+        contentType: 'image/svg+xml',
+      });
+      const requestId = `req-stream-oss-svg-${file.id.toString()}`;
       const res = await request(server)
         .get(`/api/files/${file.id.toString()}/content`)
-        .set('Cookie', cookie);
-      expect(res.status).toBe(501);
+        .set('Cookie', cookie)
+        .set('x-request-id', requestId);
+      expect(res.status).toBe(200);
       expect(res.status).not.toBe(302);
       expect(res.headers.location).toBeUndefined();
-      expect(res.headers['cache-control']).toBe('no-store');
+      expect(res.headers['content-type']).toBe('image/svg+xml');
+      expect(res.headers['content-security-policy']).toBe(
+        "sandbox; default-src 'none'; style-src 'unsafe-inline'",
+      );
       expect(res.headers['x-content-type-options']).toBe('nosniff');
-      expect(res.body).toMatchObject({
-        code: 'INTERNAL_ERROR',
-        message: OSS_SVG_PROXY_NOT_IMPLEMENTED_MESSAGE,
-      });
-      const message = (res.body as { message: string }).message;
-      expect(message).toContain('SVG');
-      expect(message).toContain('服务端代理');
-      expect(message).toContain('尚未实现');
-      expect(message).toMatch(/[\u4e00-\u9fff]/);
+      expect(res.headers['cache-control']).toBe('private, no-store');
+      expect(res.headers['accept-ranges']).toBe('bytes');
+      expect(res.headers['content-length']).toBe(String(svgContent.length));
+      expect(res.headers['content-disposition']).toMatch(/^inline; filename="/);
+      expect(Buffer.from(res.body as Buffer).equals(svgContent)).toBe(true);
+      expect(res.headers['x-request-id']).toBe(requestId);
       expectResponseSanitized(res, [
         file.storageKey,
-        file.originalName,
         CUSTOM_DOMAIN,
         TEMP_ACCESS_KEY_ID,
         TEMP_SECURITY_TOKEN,
@@ -716,11 +726,24 @@ describe('OSS /content 与 /download 的 302 兼容行为', () => {
         'Signature=',
         'security-token=',
       ]);
+      expect(
+        ossFake.calls.filter(
+          (call) => call.operation === 'headObject' && call.objectKey === file.storageKey,
+        ),
+      ).toHaveLength(1);
+      expect(
+        ossFake.calls.filter(
+          (call) => call.operation === 'getObject' && call.objectKey === file.storageKey,
+        ),
+      ).toHaveLength(1);
     }
 
     expect(stsFake.calls).toHaveLength(0);
-    expect(ossFake.calls).toHaveLength(0);
-    expectLogsSanitized([...svgFiles.map((file) => file.storageKey), CUSTOM_DOMAIN]);
+    expect(ossFake.calls).toHaveLength(svgFiles.length * 2);
+    const proxyLogs = expectLogsSanitized([...storageKeys, CUSTOM_DOMAIN]);
+    expect(proxyLogs).toContain('"operation":"proxySvg"');
+    expect(proxyLogs).toContain('"storageType":"OSS"');
+    expect(proxyLogs).toContain('"outcome":"success"');
 
     const standardSvg = svgFiles[0];
     if (!standardSvg) throw new Error('缺少标准 SVG 测试数据');
@@ -737,7 +760,7 @@ describe('OSS /content 与 /download 的 302 兼容行为', () => {
     expectRedirectHeaders(download);
     expect(stsFake.calls).toHaveLength(1);
     expectStsCallForObject(0, standardSvg.storageKey);
-    expect(ossFake.calls).toHaveLength(0);
+    expect(ossFake.calls).toHaveLength(svgFiles.length * 2);
     // 下载签名成功日志允许记录随机 objectKey（需求 7.6），但不得出现签名 URL/凭证。
     expectLogsSanitized([CUSTOM_DOMAIN, downloadLocation]);
   });

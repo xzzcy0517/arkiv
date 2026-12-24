@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { Readable } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 import { ConfigService } from '@nestjs/config';
 import { AppException } from '../../common/errors/app.exception';
 import { ErrorCode } from '../../common/errors/error-codes';
@@ -584,6 +584,7 @@ describe('AliyunOssClient（服务端 OSS 客户端封装）', () => {
       expect(result.hashCrc64Ecma).toBe('777');
       expect(result.requestId).toBe('req-get-1');
       expect(await readAll(result.stream)).toBe('0123456789');
+      expect(response.abort.mock.calls).toHaveLength(0);
       const request = requests[0];
       expect(request.method).toBe('GET');
       expect(headerOf(request, 'Range')).toBe('bytes=10-19');
@@ -1096,6 +1097,79 @@ describe('AliyunOssClient（服务端 OSS 客户端封装）', () => {
       expect(result.contentType).toBe('image/svg+xml');
       expect(result.requestId).toBe('req-stream-ok');
       expect(await readAll(result.stream)).toBe('hello-stream');
+    });
+
+    it('getObject 响应流空闲超时后销毁流、中止底层请求并记录脱敏日志', async () => {
+      const source = new Readable({ read() {} });
+      const abort = jest.fn();
+      const { transport } = createTransport({
+        openStream: () => ({
+          statusCode: 200,
+          headers: normalizeHeaders({
+            'content-length': '100',
+            'x-oss-request-id': 'req-idle-1',
+          }),
+          stream: source,
+          abort,
+        }),
+      });
+      const { logger, warn } = createCapturingLogger();
+      const client = createClient(transport, {
+        logger,
+        timeoutMs: 1000,
+        streamIdleTimeoutMs: 30,
+      });
+
+      const result = await client.getObject({ objectKey: 'dev/idle.svg' });
+      const errorPromise = new Promise<Error>((resolve) => {
+        result.stream.once('error', resolve);
+      });
+      result.stream.resume();
+      const error = await errorPromise;
+
+      expect(error.message).toMatch(/timed out after 30ms/i);
+      expect(result.stream.destroyed).toBe(true);
+      expect(source.destroyed).toBe(true);
+      expect(abort).toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          operation: 'getObject',
+          outcome: 'idle_timeout',
+          idleTimeoutMs: 30,
+          storageType: 'OSS',
+        }),
+        expect.any(String),
+      );
+    });
+
+    it('getObject 流被消费方提前销毁时销毁底层流并中止请求', async () => {
+      const source = new PassThrough();
+      const abort = jest.fn();
+      const { transport } = createTransport({
+        openStream: () => ({
+          statusCode: 200,
+          headers: normalizeHeaders({ 'content-length': '100' }),
+          stream: source,
+          abort,
+        }),
+      });
+      const client = createClient(transport, { timeoutMs: 1000, streamIdleTimeoutMs: 500 });
+
+      const result = await client.getObject({ objectKey: 'dev/early.svg' });
+      const dataPromise = new Promise<Buffer>((resolve) => {
+        result.stream.once('data', (chunk: Buffer) => resolve(chunk));
+      });
+      source.write('part-1');
+      expect((await dataPromise).toString('utf8')).toBe('part-1');
+
+      const closed = new Promise<void>((resolve) => {
+        result.stream.once('close', () => resolve());
+      });
+      result.stream.destroy();
+      await closed;
+
+      expect(source.destroyed).toBe(true);
+      expect(abort).toHaveBeenCalled();
     });
   });
 

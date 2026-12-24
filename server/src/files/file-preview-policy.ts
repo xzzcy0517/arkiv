@@ -1,6 +1,10 @@
 import { FileCategory } from '@prisma/client';
 import { extractExtension } from './file-utils';
 
+/** 文件内联预览（本地流式与 OSS SVG 代理）统一使用的 CSP 响应头。 */
+export const FILE_CONTENT_SECURITY_POLICY =
+  "sandbox; default-src 'none'; style-src 'unsafe-inline'";
+
 /** 可内联预览的文件分类（与 /content 内联规则一致；SVG 虽属 IMAGE 但需走服务端代理）。 */
 export const INLINE_PREVIEW_CATEGORIES: ReadonlySet<FileCategory> = new Set<FileCategory>([
   FileCategory.PDF,

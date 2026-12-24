@@ -9,14 +9,13 @@ import { ErrorCode } from '../common/errors/error-codes';
 import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../storage/storage.types';
 import { buildContentDisposition } from './content-disposition';
+import { FILE_CONTENT_SECURITY_POLICY } from './file-preview-policy';
 import { parseRangeHeader } from './range';
 
 export interface StreamFileOptions {
   disposition: 'inline' | 'attachment';
   contentType: string;
 }
-
-const FILE_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'";
 
 @Injectable()
 export class FileStreamService {
@@ -85,7 +84,7 @@ export class FileStreamService {
 
     const etag = `"${file.id.toString()}-${actualSize}-${Math.floor(stat.mtimeMs)}"`;
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Content-Security-Policy', FILE_CSP);
+    res.setHeader('Content-Security-Policy', FILE_CONTENT_SECURITY_POLICY);
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('ETag', etag);
     res.setHeader('Accept-Ranges', 'bytes');

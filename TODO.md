@@ -779,13 +779,14 @@
 - **依赖**：7.3、0.4
 - **功能目标**：OSS 模式 SVG 由服务端从 OSS 流式代理返回并附加与本地一致的安全响应头，支持 Range/HEAD，保留在线预览且不暴露无沙箱直链。
 - **实现清单**：
-  - [ ] 识别 OSS SVG 文件（按扩展名/分类），通过服务端 OSS 客户端流式读取对象（支持 Range 请求与 HEAD），不把整个对象读入内存；处理客户端断开销毁流
-  - [ ] 附加安全响应头：`Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'`（与本地一致）、`X-Content-Type-Options: nosniff`、`Cache-Control: private, no-store`、正确 `Content-Type: image/svg+xml`
-  - [ ] 支持 Range 206/416 与 HEAD；OSS 对象缺失/不可达返回友好错误（如 `OSS_OBJECT_NOT_FOUND`/404/410 或 502）并记录脱敏日志（fileId/storageType/requestId，不记录签名 URL）
-  - [ ] 不接受客户端传入对象键，只用数据库记录映射；不向浏览器返回 OSS 直连地址（避免无沙箱执行）
+  - [x] 识别 OSS SVG 文件（按扩展名/分类），通过服务端 OSS 客户端流式读取对象（支持 Range 请求与 HEAD），不把整个对象读入内存；处理客户端断开销毁流
+  - [x] 附加安全响应头：`Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'`（与本地一致）、`X-Content-Type-Options: nosniff`、`Cache-Control: private, no-store`、正确 `Content-Type: image/svg+xml`
+  - [x] 支持 Range 206/416 与 HEAD；OSS 对象缺失/不可达返回友好错误（如 `OSS_OBJECT_NOT_FOUND`/404/410 或 502）并记录脱敏日志（fileId/storageType/requestId，不记录签名 URL）
+  - [x] 不接受客户端传入对象键，只用数据库记录映射；不向浏览器返回 OSS 直连地址（避免无沙箱执行）
 - **独立交付测试 / 完成标准**：
-  - [ ] 集成测试（mock OSS 流）：完整/Range/HEAD/416 正确；响应头含 CSP sandbox 与 nosniff；客户端断开清理流；权限 401/404
-  - [ ] 断言响应不包含 OSS 签名直链；日志不含签名/凭证
+  - [x] 集成测试（mock OSS 流）：完整/Range/HEAD/416 正确；响应头含 CSP sandbox 与 nosniff；客户端断开清理流；权限 401/404
+  - [x] 断言响应不包含 OSS 签名直链；日志不含签名/凭证
+- **交付记录（2026-12-24）**：新增 `files/oss-svg-proxy.service.ts` 与 `files-oss-svg-proxy.spec.ts`，更新 controller/module、file-preview-policy、file-stream 共享 CSP 常量、`aliyun-oss.client.ts`（getObject 流空闲超时/提前销毁中止请求）及测试；复用 7.2 SVG 识别，仅按 DB 对象键 Head+Get 流式代理，支持完整/Range 206/416/HEAD/304、空对象/多区间/越界，客户端断开销毁流；安全头 CSP sandbox/default-src none/style-src unsafe-inline、nosniff、private no-store、image/svg+xml；对象缺失 404 `OSS_OBJECT_NOT_FOUND`、不可达 502 `OSS_UPLOAD_FAILED`；日志含 fileId/storageType/requestId 脱敏，无直链/凭证/对象键。专项 3 套件 52 用例（3 次稳定）、server 95 套件 838 用例、lint、typecheck、format:check 通过。低风险备注：OTHER 类型 svgz 内联而本地为附件；If-None-Match 仅精确匹配且带 Range 仍 206。交接见 `docs/handoffs/7.4-oss-svg-proxy.md`。
 
 ### 7.5 前端预览适配（OSS 签名 URL、SVG 代理、错误提示）
 - **依赖**：7.1–7.4、6.3
