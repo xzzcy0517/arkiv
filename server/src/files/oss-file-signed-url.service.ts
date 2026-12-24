@@ -18,9 +18,8 @@ import {
   type OssSignedUrlPurpose,
   type OssSignedUrlSigner,
 } from '../storage/oss/oss-signed-url';
-import { extractExtension, mimeTypeForExtension, validateOriginalFileName } from './file-utils';
+import { validateOriginalFileName } from './file-utils';
 
-const MAX_CONTENT_TYPE_LENGTH = 255;
 const MAX_SIGNED_URL_LENGTH = 8192;
 const MAX_REQUEST_ID_LENGTH = 128;
 const MAX_FILE_ID_LOG_LENGTH = 64;
@@ -41,11 +40,6 @@ export interface SignedUrlFileRecord {
 export interface CreateFileSignedUrlOptions {
   /** HTTP 请求 ID，仅用于脱敏日志关联，不进入 URL 或响应。 */
   requestId?: string;
-  /**
-   * 覆盖 response-content-type（例如 /content 兼容场景强制 application/octet-stream）。
-   * 不传时优先使用文件记录 MIME，其次按扩展名映射，未知回退 application/octet-stream。
-   */
-  contentType?: string;
 }
 
 export interface FileSignedUrlResult {
@@ -137,46 +131,6 @@ function resolveOriginalName(raw: unknown): string {
   return raw;
 }
 
-/** 规范化 Content-Type：允许可打印 ASCII（可含参数）且长度受限；非法返回 undefined。 */
-function normalizeContentType(raw: unknown): string | undefined {
-  if (typeof raw !== 'string') return undefined;
-  const trimmed = raw.trim();
-  if (trimmed.length === 0 || trimmed.length > MAX_CONTENT_TYPE_LENGTH) return undefined;
-  for (let index = 0; index < trimmed.length; index += 1) {
-    const code = trimmed.charCodeAt(index);
-    if (code < 0x20 || code > 0x7e) return undefined;
-  }
-  return trimmed;
-}
-
-/**
- * 解析响应覆盖 Content-Type：
- * 1. 显式覆盖值（非法直接报错，不静默回退）；
- * 2. 文件记录 mimeType（合法时优先）；
- * 3. 文件扩展名（记录 extension，缺省从原始文件名提取）MIME 映射；
- * 4. 未知扩展名回退 application/octet-stream。
- */
-function resolveContentType(
-  file: SignedUrlFileRecord,
-  originalName: string,
-  override: unknown,
-): string {
-  if (override !== undefined) {
-    const normalized = normalizeContentType(override);
-    if (normalized === undefined) {
-      throw invalidSignedUrlInput('签名 URL 响应类型不合法');
-    }
-    return normalized;
-  }
-  const fromRecord = normalizeContentType(file.mimeType);
-  if (fromRecord !== undefined) return fromRecord;
-  const extension =
-    typeof file.extension === 'string' && file.extension.trim().length > 0
-      ? file.extension
-      : extractExtension(originalName);
-  return mimeTypeForExtension(extension);
-}
-
 /** 校验并返回签名 URL 必须使用的 HTTPS 自定义域名 origin（与 0.5 签名器规则一致）。 */
 function resolveCustomDomainOrigin(customDomain: unknown): string {
   const raw = typeof customDomain === 'string' ? customDomain.trim() : '';
@@ -263,6 +217,8 @@ function readFailureMeta(error: AppException): { ossCode?: string; ossRequestId?
  * - Host 必须为 HTTPS OSS_CUSTOM_DOMAIN；有效期默认取 OSS_SIGNED_URL_TTL_SECONDS，
  *   若 STS 临时凭证剩余有效期更短，由签名器截断并返回实际 expiresAt；
  * - preview 使用 inline，download 使用 attachment + RFC 5987 编码的原始文件名（保留中文与重命名名称）；
+ * - 不携带 response-content-type（真实 OSS 对 GET 拒绝该参数），Content-Type 由上传时对象 MIME 决定；
+ *   无法内联的预览类型由调用方以 download（attachment）强制附件，防止浏览器内联执行；
  * - 文件名/对象键/用途校验失败、编码或签名失败统一映射为脱敏的 OSS_SIGN_FAILED；
  * - 结构化日志仅记录 fileId/storageType/purpose/outcome 等安全字段，绝不记录签名 URL、查询参数或凭证。
  */
@@ -333,7 +289,6 @@ export class OssFileSignedUrlService {
       if (!isRecord(file)) {
         throw invalidSignedUrlInput('文件记录不合法，无法生成签名地址');
       }
-      const record = file as unknown as SignedUrlFileRecord;
       context.fileId = resolveFileIdForLog(file);
       if (isStorageTypeValue(file.storageType)) {
         context.storageType = file.storageType;
@@ -349,15 +304,16 @@ export class OssFileSignedUrlService {
       const objectKey = resolveObjectKey(file.storageKey);
       context.objectKey = objectKey;
       const originalName = resolveOriginalName(file.originalName);
-      const contentType = resolveContentType(record, originalName, resolvedOptions.contentType);
       const customDomainOrigin = resolveCustomDomainOrigin(this.config?.ossCustomDomain);
 
       const ttlSeconds = this.config?.ossSignedUrlTtlSeconds;
+      // 不传 contentType：真实 OSS 对 GET 拒绝 response-content-type（400 InvalidRequest，
+      // x-oss-ec 0017-00000902），响应 Content-Type 由上传时写入的对象 MIME 决定；
+      // download 仍通过 response-content-disposition=attachment 强制附件，preview 为 inline。
       const signerInput: OssSignedUrlInput = {
         objectKey,
         purpose,
         fileName: originalName,
-        contentType,
         ...(ttlSeconds !== undefined ? { ttlSeconds } : {}),
       };
 

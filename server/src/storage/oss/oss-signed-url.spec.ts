@@ -179,7 +179,7 @@ describe('OssSignedUrlService（STS 临时凭证签名 URL）', () => {
     });
   });
 
-  it('preview：内联响应、可选响应类型；无文件名/类型时输出安全默认值', async () => {
+  it('preview：内联响应、显式响应类型覆盖可选；不传类型时默认不覆盖 response-content-type', async () => {
     const signer = createSigner();
     const objectKey = 'dev/files/session-1/manual.pdf';
 
@@ -216,13 +216,13 @@ describe('OssSignedUrlService（STS 临时凭证签名 URL）', () => {
     const minimalDownload = await signer.createSignedUrl({ objectKey, purpose: 'download' });
     const downloadUrl = new URL(minimalDownload.url);
     expect(downloadUrl.searchParams.get('response-content-disposition')).toBe('attachment');
-    expect(downloadUrl.searchParams.get('response-content-type')).toBe('application/octet-stream');
+    // 默认不附加 response-content-type：真实 OSS 对 GET 拒绝该覆盖参数（400 InvalidRequest）。
+    expect(downloadUrl.searchParams.get('response-content-type')).toBeNull();
     expect(downloadUrl.searchParams.get('Signature')).toBe(
       expectedSignature({
         objectKey,
         expires,
         disposition: 'attachment',
-        contentType: 'application/octet-stream',
       }),
     );
   });

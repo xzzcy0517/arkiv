@@ -48,7 +48,8 @@ export class FilesController {
 
   /**
    * OSS 文件短期签名地址：仅 OSS 文件可用（本地返回 STORAGE_TYPE_MISMATCH）；
-   * - preview：PDF/栅格图片/视频/音频内联，无法内联类型强制附件 + octet-stream；
+   * - preview：PDF/栅格图片/视频/音频内联，无法内联类型强制附件（不覆盖 response-content-type，
+   *   Content-Type 沿用对象上传 MIME；真实 OSS 拒绝 content-type 覆盖参数）；
    *   SVG 需服务端代理预览，拒绝直连并提示使用 /content；
    * - download：attachment + RFC 5987 编码的原始文件名；
    * 响应仅返回 url/expiresAt/storageType，禁止缓存且不把签名 URL 写入日志。
@@ -74,11 +75,10 @@ export class FilesController {
         });
       }
       if (!isInlinePreviewCategory(file.category)) {
-        // 与 /content 保持一致：无法内联预览的类型强制附件 + octet-stream，
-        // 避免 HTML 等主动内容被浏览器通过 OSS 直链内联渲染。
+        // 与 /content 保持一致：无法内联预览的类型强制附件（attachment），
+        // 不覆盖 response-content-type（真实 OSS 拒绝该参数），仍可避免 HTML 等主动内容被浏览器内联渲染。
         const result = await this.ossFileSignedUrlService.createSignedUrlForFile(file, 'download', {
           requestId,
-          contentType: DEFAULT_MIME_TYPE,
         });
         return this.toSignedUrlResponse(result);
       }
@@ -98,7 +98,7 @@ export class FilesController {
   /**
    * 在线预览内联内容：
    * - 本地文件保持现有流式响应（仅 PDF/图片/视频/音频内联，其余类型强制附件 + octet-stream）；
-   * - OSS 文件 302 到短期签名 URL（按既有内联/附件规则设置响应覆盖参数）；
+   * - OSS 文件 302 到短期签名 URL（按既有内联/附件规则设置 response-content-disposition）；
    *   OSS SVG 由服务端流式代理返回并附加与本地一致的安全头（支持 Range/HEAD），
    *   不得 302 或签发无沙箱直链。
    */
@@ -160,15 +160,14 @@ export class FilesController {
     if (isInlinePreviewCategory(file.category)) {
       const result = await this.ossFileSignedUrlService.createSignedUrlForFile(file, 'preview', {
         requestId,
-        contentType: file.mimeType || DEFAULT_MIME_TYPE,
       });
       this.redirectToSignedUrl(res, result.url);
       return;
     }
-    // 与本地 /content 一致：不可内联预览的类型强制 attachment + application/octet-stream。
+    // 与本地 /content 一致：不可内联预览的类型强制 attachment；
+    // 不覆盖 response-content-type（真实 OSS 拒绝该参数），依赖上传对象 MIME。
     const result = await this.ossFileSignedUrlService.createSignedUrlForFile(file, 'download', {
       requestId,
-      contentType: DEFAULT_MIME_TYPE,
     });
     this.redirectToSignedUrl(res, result.url);
   }
@@ -177,7 +176,6 @@ export class FilesController {
   private async serveOssDownload(req: Request, res: Response, file: File): Promise<void> {
     const result = await this.ossFileSignedUrlService.createSignedUrlForFile(file, 'download', {
       requestId: (req as RequestWithId).id,
-      contentType: file.mimeType || DEFAULT_MIME_TYPE,
     });
     this.redirectToSignedUrl(res, result.url);
   }

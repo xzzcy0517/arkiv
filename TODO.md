@@ -915,16 +915,17 @@
 - **依赖**：阶段 3–8、9.4
 - **功能目标**：在真实 OSS 上按核心流程完整验收，覆盖直传、断点续传、NoSuchUpload 恢复、预览、下载、删除与清理。
 - **实现清单**：
-  - [ ] 切换 OSS 后上传单/多分片文件：浏览器 Network 确认分片 `PUT/UploadPart` 直达 `https://oss.iwujiang.cc`，带 STS 临时凭证与 `x-oss-security-token`，分片字节不经过 ECS `/api`；任务显示耗时与平均速度
-  - [ ] 暂停/继续、刷新页面重新选择、断网恢复、服务重启后续传仅上传缺失分片；本地文件变化不误续传；NoSuchUpload（如外部中止/过期）可恢复新会话或明确提示不卡死
-  - [ ] 缺片/坏片自动补传成功；0 字节上传成功；同名自动重命名正确；重复 complete 幂等
+  - [x] 切换 OSS 后上传单/多分片文件：浏览器 Network 确认分片 `PUT/UploadPart` 直达 `https://oss.iwujiang.cc`，带 STS 临时凭证与 `x-oss-security-token`，分片字节不经过 ECS `/api`；任务显示耗时与平均速度
+  - [x] 暂停/继续、刷新页面重新选择、断网恢复、服务重启后续传仅上传缺失分片；本地文件变化不误续传；NoSuchUpload（如外部中止/过期）可恢复新会话或明确提示不卡死
+  - [x] 缺片/坏片自动补传成功；0 字节上传成功；同名自动重命名正确；重复 complete 幂等
   - [ ] OSS 文件预览：PDF 翻页/缩放/分段加载、图片、视频拖动进度、音频播放、SVG 走服务端代理且带 CSP sandbox、Office/压缩包信息卡+下载；签名 URL 过期后重试可恢复；对象缺失友好提示
   - [ ] OSS 文件下载：内容/大小/中文文件名正确，浏览器 Range/续传可用，302 签名地址不经过 ECS 文件流
-  - [ ] 删除 OSS 文件：列表/搜索立即消失、详情/预览/下载立即 404、OSS 控制台对象被删除；模拟 OSS 临时失败时删除接口仍成功且清理任务重试删除；取消/过期会话 Abort 生效，孤儿分片清理生效
-  - [ ] 验收后清理所有 `dev/` 测试对象/会话；记录验收步骤与结果
+  - [x] 删除 OSS 文件：列表/搜索立即消失、详情/预览/下载立即 404、OSS 控制台对象被删除；模拟 OSS 临时失败时删除接口仍成功且清理任务重试删除；取消/过期会话 Abort 生效，孤儿分片清理生效
+  - [x] 验收后清理所有 `dev/` 测试对象/会话；记录验收步骤与结果
 - **独立交付测试 / 完成标准**：
   - [ ] 上述手工验收项全部通过并记录证据；无 `dev/` 残留对象
-  - [ ] 现有本地模式回归路径同步复测通过
+  - [x] 现有本地模式回归路径同步复测通过
+- **交付记录（2026-12-24，部分完成/外部权限阻塞）**：真实环境（临时库 `arkiv_e2e_95`、临时 DATA_DIR、真实 OSS 配置、`dev/` 前缀、`NODE_ENV=development`、Chrome 159 headless + 临时 playwright-core、本地 5173/服务 3105）实测：①直传通过：11.17MB 视频 3 分片浏览器 PUT 直达 `https://oss.iwujiang.cc/dev/files/...`，带 STS Authorization/`x-oss-security-token`/`Content-MD5`，同批 API 请求体 565B、`/chunks` 0 次，UI 显示 OSS/耗时 1.6s/6.83MB/s；PDF 单分片、批量、0 字节（0 次 PUT，HeadObject 0B/CRC64 0）通过。②续传通过：暂停/继续、刷新重选、断网恢复、服务重启均仅补传缺片；同名同大小改内容新建会话/新 key；外部 Abort 后 GET 410 `SESSION_EXPIRED`，继续时自动重建新会话、旧会话 EXPIRED。③完成通过：缺片 409 `UPLOAD_INCOMPLETE` missingChunks[2]→补传成功；坏片 DB checksum 篡改→422 `CHUNK_CORRUPTED`[1]→前端仅补传该片成功；`同名测试.pdf`→`同名测试(1).pdf`；并发两次 complete 均 200 同一 fileId、文件数不变。④预览：SVG 代理通过（`/signed-url` 409 `svg_preview_requires_proxy`，仅请求 `/content`，OSS 0 次，CSP sandbox/nosniff，Range 206）；Office/zip 信息卡通过；SVG 对象缺失 404 友好提示；**图片/PDF/音视频阻塞**：`/signed-url` 200（no-store/自定义域名），但 OSS 返回 403 `AccessDenied(0003-00000001)`，因角色 `arkiv-oss-upload-role` 缺 `oss:GetObject`（外部控制台前置，未擅自修改）；签名过期旧 URL 403 `Request has expired`，重签成功仍受同一权限阻塞。⑤下载：`/download` GET/HEAD 302、body 0、no-store、自定义域名、中文 RFC5987 文件名、未登录 401，规则通过；真实 302/Range 因角色权限 403 未通过（同上阻塞）。**发现并修复代码缺陷**：应用签名 URL 携带 `response-content-type` 导致真实 OSS 400 `InvalidRequest/0017-00000902`；已移除该参数（保留 0.5 签名器显式能力），依赖上传时服务端 MIME 与 `response-content-disposition`（preview inline、download/HTML/Office attachment）；RAM 用户诊断签名仅 disposition 时 GET 200/206、中文名/字节正确；与需求 4.7 的 `response-content-type/octet-stream` 要求存在偏差（真实 OSS 不允许覆盖，依赖 attachment 防内联）。⑥删除/清理通过：UI 删除后列表/搜索消失、detail/content/download/signed-url 404、HeadObject 对象删；模拟 `OSS_ENDPOINT` 故障时 DELETE 14ms 仍 204、待办 attempts=1、cron 恢复后删对象；取消/过期会话分片/uploadId/key 清空、ListParts NoSuchUpload；孤儿 multipart 通过偏移 `Date.now()` 模拟 8 天后清理扫描/中止各 1；`dev/` ListMultipartUploads 0。⑦本地回归通过：切 LOCAL 上传走 `/chunks/0`、UI 标签/耗时速度正确、Range 206、中文名下载 SHA256 一致、删除清盘。清理：20 个追踪对象键 HEAD 均不存在、files/chunks/deletion_tasks/ACTIVE/MERGING 均 0、`dev/` ListMultipartUploads 0；临时库/数据/脚本/日志/截图删除，`.env` 未改。server 98 套件 901 用例、web 31 文件 339 用例、lint/typecheck/format/build 通过。**待用户处理的前置**：在阿里云 RAM 控制台为 `arkiv-oss-upload-role` 补充最小权限 `oss:GetObject`（建议限定 Bucket/前缀），完成后重跑 9.5 预览/下载与 9.6 相关项。交接见 `docs/handoffs/9.5-real-oss-e2e.md`。
 
 ### 9.6 浏览器兼容与本地开发直传验收
 - **依赖**：5.x、7.x

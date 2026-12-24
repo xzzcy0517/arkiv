@@ -170,7 +170,6 @@ function expectedSignature(input: {
   objectKey: string;
   expires: number;
   disposition: string;
-  contentType: string;
   securityToken?: string;
   bucket?: string;
   secret?: string;
@@ -178,7 +177,6 @@ function expectedSignature(input: {
   const securityToken = input.securityToken ?? TEMP_SECURITY_TOKEN;
   const subresources = [
     `response-content-disposition=${input.disposition}`,
-    `response-content-type=${input.contentType}`,
     `security-token=${securityToken}`,
   ].sort();
   const stringToSign = `GET\n\n\n${input.expires}\n/${input.bucket ?? BUCKET}/${input.objectKey}?${subresources.join('&')}`;
@@ -248,7 +246,7 @@ async function captureError(action: () => Promise<unknown>): Promise<AppExceptio
 }
 
 describe('OssFileSignedUrlService（文件级 OSS 签名 URL 服务）', () => {
-  it('preview：HTTPS 自定义域名、STS 临时凭证、配置 TTL、内联响应与正确 Content-Type', async () => {
+  it('preview：HTTPS 自定义域名、STS 临时凭证、配置 TTL、内联响应且不携带 response-content-type', async () => {
     const stsFake = createStsFake();
     const { service, entries } = setup({ stsFake });
     const file = createFile({ originalName: '季度 报告(最终版).pdf' });
@@ -279,13 +277,14 @@ describe('OssFileSignedUrlService（文件级 OSS 签名 URL 服务）', () => {
       "filename*=UTF-8''%E5%AD%A3%E5%BA%A6%20%E6%8A%A5%E5%91%8A%28%E6%9C%80%E7%BB%88%E7%89%88%29.pdf",
     );
     expect(disposition).not.toMatch(/[\r\n]/);
-    expect(url.searchParams.get('response-content-type')).toBe('application/pdf');
+    // 真实 OSS 拒绝 response-content-type 覆盖，业务签名不得携带该参数或将其写入签名资源。
+    expect(url.searchParams.get('response-content-type')).toBeNull();
+    expect(result.url).not.toContain('response-content-type');
     expect(url.searchParams.get('Signature')).toBe(
       expectedSignature({
         objectKey: OBJECT_KEY,
         expires,
         disposition,
-        contentType: 'application/pdf',
       }),
     );
 
@@ -319,7 +318,7 @@ describe('OssFileSignedUrlService（文件级 OSS 签名 URL 服务）', () => {
     expect(logOutput).not.toContain('security-token');
   });
 
-  it('download：attachment + RFC 5987 编码保留中文、特殊字符与重命名文件名，并设置正确 Content-Type', async () => {
+  it('download：attachment + RFC 5987 编码保留中文、特殊字符与重命名文件名，不携带 response-content-type', async () => {
     const { service } = setup();
     const cases: Array<{
       fileName: string;
@@ -369,7 +368,8 @@ describe('OssFileSignedUrlService（文件级 OSS 签名 URL 服务）', () => {
       expect(disposition).toContain(encodeRfc5987(item.fileName));
       expect(disposition).not.toMatch(/[\r\n]/);
       expect(disposition).not.toContain(OBJECT_KEY);
-      expect(url.searchParams.get('response-content-type')).toBe(item.mimeType);
+      expect(url.searchParams.get('response-content-type')).toBeNull();
+      expect(result.url).not.toContain('response-content-type');
       expect(url.searchParams.get('Expires')).toBe(String(expectedExpires(600)));
       expect(result.expiresAt).toBe(new Date(expectedExpires(600) * 1000).toISOString());
       expect(url.searchParams.get('Signature')).toBe(
@@ -377,7 +377,6 @@ describe('OssFileSignedUrlService（文件级 OSS 签名 URL 服务）', () => {
           objectKey: OBJECT_KEY,
           expires: expectedExpires(600),
           disposition,
-          contentType: item.mimeType,
         }),
       );
       expectResultSanitized(result);
@@ -385,60 +384,52 @@ describe('OssFileSignedUrlService（文件级 OSS 签名 URL 服务）', () => {
     }
   });
 
-  it('MIME 解析：文件记录优先、非法/缺失回退扩展名映射、未知回退 octet-stream，并校验显式覆盖', async () => {
+  it('不解析也不向签名器传递 contentType：任意 MIME/扩展名均只按 disposition 签名', async () => {
     const fakeSigner = createFakeSigner();
     const { service } = setup({ signer: fakeSigner });
 
-    const lastContentType = (): string | undefined =>
-      fakeSigner.calls[fakeSigner.calls.length - 1]?.contentType;
-
-    await service.createSignedUrlForFile(
+    const files = [
       createFile({ mimeType: 'application/pdf', extension: 'bin' }),
-      'preview',
-    );
-    expect(lastContentType()).toBe('application/pdf');
-
-    for (const invalidMime of [
-      '',
-      '   ',
-      'text/plain\r\nX-Injected: 1',
-      '中文类型',
-      'a'.repeat(256),
-    ]) {
-      await service.createSignedUrlForFile(
-        createFile({ mimeType: invalidMime, extension: 'png', originalName: '图片.png' }),
-        'preview',
-      );
-      expect(lastContentType()).toBe('image/png');
-    }
-
-    await service.createSignedUrlForFile(
+      createFile({ mimeType: 'text/html', extension: 'html', originalName: '网页.html' }),
+      createFile({
+        mimeType: 'text/plain\r\nX-Injected: 1',
+        extension: 'png',
+        originalName: '图片.png',
+      }),
       createFile({ mimeType: null, extension: '', originalName: '视频.MP4' }),
-      'download',
-    );
-    expect(lastContentType()).toBe('video/mp4');
-
-    await service.createSignedUrlForFile(
       createFile({ mimeType: null, extension: null, originalName: 'README' }),
-      'preview',
-    );
-    expect(lastContentType()).toBe('application/octet-stream');
-
-    await service.createSignedUrlForFile(createFile(), 'download', {
-      contentType: 'application/octet-stream',
-    });
-    expect(lastContentType()).toBe('application/octet-stream');
-
-    const callsBefore = fakeSigner.calls.length;
-    for (const badOverride of ['', '  ', 'text/plain\r\nX-Injected: 1', '中文', 'a'.repeat(256)]) {
-      const error = await captureError(() =>
-        service.createSignedUrlForFile(createFile(), 'download', { contentType: badOverride }),
-      );
-      expect(error).toMatchObject({ code: ErrorCode.OSS_SIGN_FAILED });
-      expect(error.getStatus()).toBe(500);
-      expectErrorSanitized(error);
+    ];
+    for (const file of files) {
+      for (const purpose of ['preview', 'download'] as const) {
+        const result = await service.createSignedUrlForFile(file, purpose);
+        expect(Object.keys(result).sort()).toEqual(['expiresAt', 'url']);
+      }
     }
-    expect(fakeSigner.calls).toHaveLength(callsBefore);
+    expect(fakeSigner.calls).toHaveLength(files.length * 2);
+    for (const call of fakeSigner.calls) {
+      expect(call).not.toHaveProperty('contentType');
+    }
+
+    const stsFake = createStsFake();
+    const { service: realService } = setup({ stsFake });
+    const htmlFile = createFile({
+      mimeType: 'text/html',
+      extension: 'html',
+      originalName: '网页.html',
+    });
+    const result = await realService.createSignedUrlForFile(htmlFile, 'download');
+    const url = new URL(result.url);
+    expect(url.searchParams.get('response-content-type')).toBeNull();
+    expect(result.url).not.toContain('response-content-type');
+    const disposition = buildContentDisposition('attachment', htmlFile.originalName);
+    expect(url.searchParams.get('response-content-disposition')).toBe(disposition);
+    expect(url.searchParams.get('Signature')).toBe(
+      expectedSignature({
+        objectKey: OBJECT_KEY,
+        expires: expectedExpires(600),
+        disposition,
+      }),
+    );
   });
 
   it('有效期取 OSS_SIGNED_URL_TTL_SECONDS，且实际过期时间不超过 STS 临时凭证到期时间', async () => {
@@ -472,12 +463,12 @@ describe('OssFileSignedUrlService（文件级 OSS 签名 URL 服务）', () => {
     expect(stsFake.calls[0]?.durationSeconds).toBe(1800);
     expect(cappedUrl.searchParams.get('Expires')).toBe(String(expectedExpires(1800)));
     expect(capped.expiresAt).toBe(new Date(expectedExpires(1800) * 1000).toISOString());
+    expect(cappedUrl.searchParams.get('response-content-type')).toBeNull();
     expect(cappedUrl.searchParams.get('Signature')).toBe(
       expectedSignature({
         objectKey: OBJECT_KEY,
         expires: expectedExpires(1800),
         disposition: buildContentDisposition('attachment', '季度 报告.pdf'),
-        contentType: 'application/pdf',
       }),
     );
 

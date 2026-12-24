@@ -132,11 +132,9 @@ function expectedUrlSignature(input: {
   objectKey: string;
   expires: number;
   disposition: string;
-  contentType: string;
 }): string {
   const subresources = [
     `response-content-disposition=${input.disposition}`,
-    `response-content-type=${input.contentType}`,
     `security-token=${TEMP_SECURITY_TOKEN}`,
   ].sort();
   const stringToSign = `GET\n\n\n${input.expires}\n/${BUCKET}/${input.objectKey}?${subresources.join('&')}`;
@@ -332,7 +330,6 @@ describe('OSS /content 与 /download 的 302 兼容行为', () => {
     expected: {
       objectKey: string;
       disposition: string;
-      contentType: string;
       expires?: number;
     },
   ): string {
@@ -355,13 +352,14 @@ describe('OSS /content 与 /download 的 302 兼容行为', () => {
     expect(url.searchParams.get('Expires')).toBe(String(expires));
     expect(url.searchParams.get('response-content-disposition')).toBe(expected.disposition);
     expect(url.searchParams.get('response-content-disposition')).not.toMatch(/[\r\n]/);
-    expect(url.searchParams.get('response-content-type')).toBe(expected.contentType);
+    // 真实 OSS 对 GET 拒绝 response-content-type，Location 与签名资源均不得包含该参数。
+    expect(url.searchParams.get('response-content-type')).toBeNull();
+    expect(location).not.toContain('response-content-type');
     expect(url.searchParams.get('Signature')).toBe(
       expectedUrlSignature({
         objectKey: expected.objectKey,
         expires,
         disposition: expected.disposition,
-        contentType: expected.contentType,
       }),
     );
     return location;
@@ -411,7 +409,7 @@ describe('OSS /content 与 /download 的 302 兼容行为', () => {
     expectLogsSanitized([file.storageKey]);
   });
 
-  it('OSS 可内联类型 /content 302 到自定义域名 preview 签名 URL（inline + 正确 MIME，不经过 ECS 文件流）', async () => {
+  it('OSS 可内联类型 /content 302 到自定义域名 preview 签名 URL（inline、不携带 response-content-type、不经过 ECS 文件流）', async () => {
     const { cookie } = await setupUser('stream_oss_inline_user');
     const cases: Array<{
       originalName: string;
@@ -462,7 +460,6 @@ describe('OSS /content 与 /download 的 302 兼容行为', () => {
       const location = expectSignedRedirect(res, {
         objectKey: file.storageKey,
         disposition,
-        contentType: item.mimeType,
       });
       expectRedirectHeaders(res);
       expect(res.headers['x-request-id']).toBe(requestId);
@@ -484,7 +481,7 @@ describe('OSS /content 与 /download 的 302 兼容行为', () => {
     expect(logOutput).toContain('"outcome":"success"');
   });
 
-  it('OSS 不可内联类型 /content 强制 attachment + application/octet-stream（HTML/Office/压缩包）', async () => {
+  it('OSS 不可内联类型 /content 强制 attachment（不携带 response-content-type；HTML/Office/压缩包）', async () => {
     const { cookie } = await setupUser('stream_oss_attachment_user');
     const docxMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
     const xlsxMime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -533,11 +530,11 @@ describe('OSS /content 与 /download 的 302 兼容行为', () => {
       const location = expectSignedRedirect(res, {
         objectKey: file.storageKey,
         disposition,
-        contentType: 'application/octet-stream',
       });
       expectRedirectHeaders(res);
       const url = new URL(location);
-      expect(url.searchParams.get('response-content-type')).not.toBe(item.mimeType);
+      expect(url.searchParams.get('response-content-type')).toBeNull();
+      expect(location).not.toContain('response-content-type');
       expect(url.searchParams.get('response-content-disposition')).not.toContain('inline');
       expect(res.text ?? '').toBe('');
       expectResponseSanitized(res);
@@ -601,7 +598,6 @@ describe('OSS /content 与 /download 的 302 兼容行为', () => {
       const location = expectSignedRedirect(res, {
         objectKey: file.storageKey,
         disposition,
-        contentType: item.mimeType,
       });
       expectRedirectHeaders(res);
       expect(res.headers['content-disposition']).toBeUndefined();
@@ -629,7 +625,6 @@ describe('OSS /content 与 /download 的 302 兼容行为', () => {
     const headLocation = expectSignedRedirect(headRes, {
       objectKey: pdfFile.storageKey,
       disposition: headDisposition,
-      contentType: 'application/pdf',
     });
     expectRedirectHeaders(headRes);
     expect(headRes.text ?? '').toBe('');
@@ -644,7 +639,6 @@ describe('OSS /content 与 /download 的 302 兼容行为', () => {
     const rangeLocation = expectSignedRedirect(rangeRes, {
       objectKey: pdfFile.storageKey,
       disposition: headDisposition,
-      contentType: 'application/pdf',
     });
     expectRedirectHeaders(rangeRes);
     locations.push(rangeLocation);
@@ -765,7 +759,6 @@ describe('OSS /content 与 /download 的 302 兼容行为', () => {
     const downloadLocation = expectSignedRedirect(download, {
       objectKey: standardSvg.storageKey,
       disposition,
-      contentType: 'image/svg+xml',
     });
     expectRedirectHeaders(download);
     expect(stsFake.calls).toHaveLength(1);
@@ -965,7 +958,6 @@ describe('OSS /content 与 /download 的 302 兼容行为', () => {
     const firstLocation = expectSignedRedirect(first, {
       objectKey: file.storageKey,
       disposition,
-      contentType: 'application/pdf',
     });
     expectRedirectHeaders(first);
     // 302 仅返回跳转元数据：不携带流式附件的 Content-Disposition/Content-Type 与文件体
@@ -988,7 +980,6 @@ describe('OSS /content 与 /download 的 302 兼容行为', () => {
     const secondLocation = expectSignedRedirect(second, {
       objectKey: file.storageKey,
       disposition,
-      contentType: 'application/pdf',
       expires: nextExpires,
     });
     expectRedirectHeaders(second);

@@ -129,11 +129,9 @@ function expectedUrlSignature(input: {
   objectKey: string;
   expires: number;
   disposition: string;
-  contentType: string;
 }): string {
   const subresources = [
     `response-content-disposition=${input.disposition}`,
-    `response-content-type=${input.contentType}`,
     `security-token=${TEMP_SECURITY_TOKEN}`,
   ].sort();
   const stringToSign = `GET\n\n\n${input.expires}\n/${BUCKET}/${input.objectKey}?${subresources.join('&')}`;
@@ -273,6 +271,7 @@ describe('GET /api/files/:id/signed-url', () => {
     expect(output).not.toContain('OSSAccessKeyId=');
     expect(output).not.toContain('security-token=');
     expect(output).not.toContain('response-content-disposition');
+    expect(output).not.toContain('response-content-type');
     return output;
   }
 
@@ -309,7 +308,6 @@ describe('GET /api/files/:id/signed-url', () => {
     expected: {
       objectKey: string;
       disposition: string;
-      contentType: string;
     },
   ): URL {
     const url = new URL(body.url);
@@ -323,13 +321,14 @@ describe('GET /api/files/:id/signed-url', () => {
     expect(url.searchParams.get('Expires')).toBe(String(EXPIRES_EPOCH));
     expect(url.searchParams.get('response-content-disposition')).toBe(expected.disposition);
     expect(url.searchParams.get('response-content-disposition')).not.toMatch(/[\r\n]/);
-    expect(url.searchParams.get('response-content-type')).toBe(expected.contentType);
+    // 真实 OSS 对 GET 拒绝 response-content-type，签名 URL 与签名资源均不得包含该参数。
+    expect(url.searchParams.get('response-content-type')).toBeNull();
+    expect(body.url).not.toContain('response-content-type');
     expect(url.searchParams.get('Signature')).toBe(
       expectedUrlSignature({
         objectKey: expected.objectKey,
         expires: EXPIRES_EPOCH,
         disposition: expected.disposition,
-        contentType: expected.contentType,
       }),
     );
     return url;
@@ -393,7 +392,6 @@ describe('GET /api/files/:id/signed-url', () => {
     const url = expectSignedUrlParams(body, {
       objectKey: file.storageKey,
       disposition,
-      contentType: 'application/pdf',
     });
     expect(url.searchParams.get('response-content-disposition')).toContain(
       "filename*=UTF-8''%E5%AD%A3%E5%BA%A6%20%E6%8A%A5%E5%91%8A%28%E6%9C%80%E7%BB%88%E7%89%88%29.pdf",
@@ -422,7 +420,7 @@ describe('GET /api/files/:id/signed-url', () => {
     expect(detail.body).toMatchObject({ id: file.id.toString(), storageType: 'OSS' });
   });
 
-  it('OSS download：attachment + 中文/重命名文件名 RFC 5987、正确 Content-Type、no-store', async () => {
+  it('OSS download：attachment + 中文/重命名文件名 RFC 5987、不携带 response-content-type、no-store', async () => {
     const { cookie } = await setupUser('signed_url_download_user');
     const originalName = '年度 报告(1).pdf';
     const file = await seedFile({
@@ -447,7 +445,6 @@ describe('GET /api/files/:id/signed-url', () => {
     const url = expectSignedUrlParams(body, {
       objectKey: file.storageKey,
       disposition,
-      contentType: 'application/pdf',
     });
     expect(url.searchParams.get('response-content-disposition')).not.toContain('inline');
     expect(decodeURIComponent(disposition.split("UTF-8''")[1] ?? '')).toBe(originalName);
@@ -609,52 +606,45 @@ describe('GET /api/files/:id/signed-url', () => {
     expectSignedUrlParams(body, {
       objectKey: standardSvg.storageKey,
       disposition,
-      contentType: 'image/svg+xml',
     });
     expect(stsFake.calls).toHaveLength(1);
     expectLogsSanitized([body.url]);
   });
 
-  it('无法内联预览的 OSS 类型（HTML/DOCX）preview 强制 attachment + octet-stream', async () => {
+  it('无法内联预览的 OSS 类型（HTML/DOCX）preview 强制 attachment（不携带 response-content-type）', async () => {
     const { cookie } = await setupUser('signed_url_non_inline_user');
     const cases = [
-      {
-        file: await seedFile({
-          originalName: '网页.html',
-          extension: 'html',
-          category: FileCategory.OTHER,
-          mimeType: 'text/html',
-        }),
+      await seedFile({
+        originalName: '网页.html',
+        extension: 'html',
+        category: FileCategory.OTHER,
         mimeType: 'text/html',
-      },
-      {
-        file: await seedFile({
-          originalName: '合同.docx',
-          extension: 'docx',
-          category: FileCategory.WORD,
-          mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-        }),
+      }),
+      await seedFile({
+        originalName: '合同.docx',
+        extension: 'docx',
+        category: FileCategory.WORD,
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-      },
+      }),
     ];
     const server = app.getHttpServer();
 
-    for (const item of cases) {
+    for (const file of cases) {
       const res = await request(server)
-        .get(`/api/files/${item.file.id.toString()}/signed-url?purpose=preview`)
+        .get(`/api/files/${file.id.toString()}/signed-url?purpose=preview`)
         .set('Cookie', cookie);
       expect(res.status).toBe(200);
       expect(res.headers['cache-control']).toBe('no-store');
       const body = expectSignedUrlBody(res.body);
-      const disposition = buildContentDisposition('attachment', item.file.originalName);
+      const disposition = buildContentDisposition('attachment', file.originalName);
       expect(disposition.startsWith('attachment; filename="')).toBe(true);
       expect(disposition).not.toContain('inline');
       const url = expectSignedUrlParams(body, {
-        objectKey: item.file.storageKey,
+        objectKey: file.storageKey,
         disposition,
-        contentType: 'application/octet-stream',
       });
-      expect(url.searchParams.get('response-content-type')).not.toBe(item.mimeType);
+      expect(url.searchParams.get('response-content-type')).toBeNull();
+      expect(url.searchParams.get('response-content-disposition')).not.toContain('inline');
     }
     expect(stsFake.calls).toHaveLength(2);
     expectLogsSanitized();

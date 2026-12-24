@@ -36,7 +36,6 @@ export const InjectOssSignedUrlSigner = (): ParameterDecorator => Inject(OSS_SIG
 
 export type OssSignedUrlPurpose = 'preview' | 'download';
 
-const DEFAULT_DOWNLOAD_CONTENT_TYPE = 'application/octet-stream';
 const MAX_CONTENT_TYPE_LENGTH = 255;
 const DEFAULT_SIGNED_URL_SESSION_PREFIX = 'arkiv-sign-';
 const ROLE_SESSION_NAME_PATTERN = /^[A-Za-z0-9._@-]{2,64}$/;
@@ -50,7 +49,12 @@ export interface OssSignedUrlInput {
   purpose: OssSignedUrlPurpose;
   /** 原始文件名（中文安全编码为 RFC 5987）；不传时仅输出 inline/attachment。 */
   fileName?: string;
-  /** 覆盖 response-content-type；preview 不传则沿用对象自身 Content-Type，download 默认 application/octet-stream。 */
+  /**
+   * 可选：显式覆盖 response-content-type（以 SubResource 参与签名）。
+   * 不传时不附加 response-content-type，响应沿用 OSS 对象自身 Content-Type。
+   * 真实 OSS 对 GET 请求会拒绝 response-content-type（400 InvalidRequest，x-oss-ec 0017-00000902），
+   * 业务签名（7.1/7.2/7.3）不得依赖该参数；此处保留通用签名能力供兼容场景使用。
+   */
   contentType?: string;
   /** 有效期（秒），默认使用 OSS_SIGNED_URL_TTL_SECONDS（60–86400），实际不超过临时凭证剩余有效期。 */
   ttlSeconds?: number;
@@ -198,8 +202,8 @@ function resolveTemporaryCredentials(
  * - 始终使用 HTTPS 自定义域名（不使用服务端内外网 Endpoint 或 Bucket 默认域名）；
  * - 通过注入的 STS 客户端按单个 objectKey 获取仅 `oss:GetObject` 的短期临时凭证，
  *   使用临时 AccessKeyId（STS. 开头）、临时 Secret 与 security-token 生成 OSS V1 查询串签名；
- * - `security-token` 与 `response-content-disposition`/`response-content-type` 均作为 SubResource
- *   以原始值参与 CanonicalizedResource（OSS 官方 STS 签名 URL 规则）；
+ * - `security-token`、`response-content-disposition` 与显式传入的 `response-content-type`
+ *   均作为 SubResource 以原始值参与 CanonicalizedResource（未传入的参数不参与签名）；
  * - 永久 AccessKey/Secret 不进入本服务；不记录日志；异常不含 URL、签名、凭证或配置值。
  */
 export class OssSignedUrlService implements OssSignedUrlSigner {
@@ -273,12 +277,9 @@ export class OssSignedUrlService implements OssSignedUrlSigner {
     };
   }
 
-  private resolveContentType(
-    purpose: OssSignedUrlPurpose,
-    contentType: string | undefined,
-  ): string | undefined {
+  private resolveContentType(contentType: string | undefined): string | undefined {
     if (contentType === undefined) {
-      return purpose === 'download' ? DEFAULT_DOWNLOAD_CONTENT_TYPE : undefined;
+      return undefined;
     }
     if (typeof contentType !== 'string') {
       throw ossSignFailed(undefined, { message: '签名 URL 响应类型不合法' });
@@ -366,7 +367,7 @@ export class OssSignedUrlService implements OssSignedUrlSigner {
         throw ossSignFailed(undefined, { message: '签名 URL 过期时间不合法' });
       }
 
-      const contentType = this.resolveContentType(purpose, input.contentType);
+      const contentType = this.resolveContentType(input.contentType);
       const disposition = this.resolveDisposition(purpose, input.fileName);
       const credentials = await this.obtainCredentials(config.stsClient, {
         bucket: config.bucket,
