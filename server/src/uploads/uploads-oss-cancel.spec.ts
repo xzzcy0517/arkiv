@@ -19,6 +19,7 @@ import { createTestUser, loginTestUser } from '../test-utils/auth';
 import { resetTestDatabase } from '../test-utils/database';
 import { OssFakeClient } from '../test-utils/oss-fake.client';
 import { StsFakeClient } from '../test-utils/sts-fake.client';
+import { findLogFields } from '../test-utils/logs';
 import { resetTestStorage } from '../test-utils/storage';
 import { UploadsService, type OssAbortRetryResult, type UploadInitResult } from './uploads.service';
 
@@ -464,6 +465,33 @@ describe('DELETE /api/uploads/:sessionId 取消 OSS 上传会话', () => {
       ossObjectKey: reinit.oss?.objectKey,
     });
     expectNoCredentialLeaks(serializedLogs());
+    const cancelLog = findLogFields(
+      infoSpy,
+      '上传会话取消完成',
+      (fields) => fields.sessionId === init.sessionId && fields.outcome === 'canceled',
+    );
+    expect(cancelLog).toMatchObject({
+      storageType: 'OSS',
+      sessionId: init.sessionId,
+      objectKey,
+      operation: 'cancelUpload',
+      outcome: 'canceled',
+    });
+    expect(typeof cancelLog?.durationMs).toBe('number');
+    const abortLog = findLogFields(
+      infoSpy,
+      '已中止 OSS 上传会话的分片上传任务',
+      (fields) => fields.sessionId === init.sessionId,
+    );
+    expect(abortLog).toMatchObject({
+      storageType: 'OSS',
+      sessionId: init.sessionId,
+      objectKey,
+      status: 'CANCELED',
+      operation: 'abortEndedOssUpload',
+      outcome: 'success',
+    });
+    expect(typeof abortLog?.durationMs).toBe('number');
   });
 
   it('0 字节 OSS 会话取消（无 uploadId）：不调用 AbortMultipartUpload，标记 CANCELED，重新上传创建新会话与对象键', async () => {

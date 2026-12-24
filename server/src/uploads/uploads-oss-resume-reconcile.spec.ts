@@ -17,6 +17,7 @@ import { createTestUser, loginTestUser } from '../test-utils/auth';
 import { resetTestDatabase } from '../test-utils/database';
 import { OssFakeClient, type OssFakeFailure } from '../test-utils/oss-fake.client';
 import { StsFakeClient } from '../test-utils/sts-fake.client';
+import { findLogFields } from '../test-utils/logs';
 import { UploadInitResult } from './uploads.service';
 
 const BUCKET = 'arkiv-resume-reconcile-test-bucket';
@@ -423,6 +424,19 @@ describe('init OSS 续传对账与 NoSuchUpload 自动重建', () => {
     expect(logs).toContain('上传会话初始化完成');
     expectNoCredentialLeaks(logs);
     expect(logs).not.toContain('accessKeyId');
+    const initLog = findLogFields(
+      infoSpy,
+      '上传会话初始化完成',
+      (fields) => fields.sessionId === sessionId,
+    );
+    expect(initLog).toMatchObject({
+      storageType: 'OSS',
+      sessionId,
+      objectKey,
+      operation: 'initUpload',
+      outcome: 'resumed',
+    });
+    expect(typeof initLog?.durationMs).toBe('number');
   });
 
   it('OSS 有/DB 缺失：续传补写规范化 size/checksum/etag 并返回全部已完成', async () => {

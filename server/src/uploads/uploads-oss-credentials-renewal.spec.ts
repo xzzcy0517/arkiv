@@ -18,6 +18,7 @@ import { createTestUser, loginTestUser } from '../test-utils/auth';
 import { resetTestDatabase } from '../test-utils/database';
 import { OssFakeClient } from '../test-utils/oss-fake.client';
 import { StsFakeClient } from '../test-utils/sts-fake.client';
+import { findLogFields } from '../test-utils/logs';
 import { resetTestStorage } from '../test-utils/storage';
 import type { UploadCredentialsResult, UploadInitResult } from './uploads.service';
 
@@ -456,6 +457,20 @@ describe('POST /api/uploads/:sessionId/credentials 临时凭证续期接口', ()
     expect(logs).not.toContain('accessKeyId');
     expect(logs).not.toContain('accessKeySecret');
     expect(logs).not.toContain('securityToken');
+    const renewLog = findLogFields(
+      infoSpy,
+      'OSS 上传会话临时凭证续期成功',
+      (fields) => fields.sessionId === sessionId,
+    );
+    expect(renewLog).toMatchObject({
+      storageType: 'OSS',
+      sessionId,
+      objectKey,
+      bucket: BUCKET,
+      operation: 'renewUploadCredentials',
+      outcome: 'success',
+    });
+    expect(typeof renewLog?.durationMs).toBe('number');
   });
 
   it('0 字节 OSS 会话（无 uploadId）：仍按配置签发新凭证并返回 uploadId=null，字段一致', async () => {

@@ -863,12 +863,13 @@
 - **依赖**：阶段 0–8
 - **功能目标**：确认关键路径日志字段齐全、脱敏有效、清理/恢复任务可观测。
 - **实现清单**：
-  - [ ] 核对上传创建/续传/上报/续期/完成/取消/删除/清理/恢复关键日志包含 `storageType`、`sessionId`、`fileId`、`objectKey`（随机键）、`requestId` 与结果/耗时
-  - [ ] 全量检索日志代码与测试输出：无永久 AccessKey/Secret、SecurityToken、签名 URL 查询参数、Authorization、Cookie、分片请求体、`.env` 内容
-  - [ ] 清理任务输出每步成功/失败计数与耗时；错误原因截断脱敏
+  - [x] 核对上传创建/续传/上报/续期/完成/取消/删除/清理/恢复关键日志包含 `storageType`、`sessionId`、`fileId`、`objectKey`（随机键）、`requestId` 与结果/耗时
+  - [x] 全量检索日志代码与测试输出：无永久 AccessKey/Secret、SecurityToken、签名 URL 查询参数、Authorization、Cookie、分片请求体、`.env` 内容
+  - [x] 清理任务输出每步成功/失败计数与耗时；错误原因截断脱敏
 - **独立交付测试 / 完成标准**：
-  - [ ] 新增/更新日志脱敏自动化测试通过；抽查真实运行日志（本地/真实 OSS 联调）输出附件记录无敏感信息
-  - [ ] 本任务记录复核结论
+  - [x] 新增/更新日志脱敏自动化测试通过；抽查真实运行日志（本地/真实 OSS 联调）输出附件记录无敏感信息
+  - [x] 本任务记录复核结论
+- **交付记录（2026-12-24）**：复核 0.1–8.3 全部关键路径日志并补齐缺口：上传/续传/上报/续期/完成/取消/删除/清理/恢复含 storageType/sessionId/fileId/objectKey/requestId/outcome/durationMs（按适用性；HTTP 或 OSS RequestId），清理每步计数/耗时/≤512 截断脱敏失败原因；修复 child logger bindings 泄漏（pino 10 child 重置 formatters，改用 `redactLogLine` 逐行 `JSON.parse`→递归脱敏→`JSON.stringify`，保证合法 JSON 并覆盖 msg/err/req/child 嵌套字段）、驼峰敏感键深层脱敏与 HEADER_VALUE_PATTERN 转义引号尾串问题；新增 `test-utils/logs.ts` 与真实 pino/pino-http 回归测试；全量检索无 console/debugger、无 .env/签名 URL/Authorization/Cookie/分片体泄漏；本地启动抽查 health/401 日志无敏感信息。server 98 套件 881 用例、lint、typecheck、format:check 通过。剩余风险：部分 OSS RequestId 与 HTTP requestId 同名字段（7.1/7.4 已用 ossRequestId）；cleanup/recovery 非 HTTP 无 HTTP requestId；8.3 recoverStaleMerging skipped 统计已有备注。交接见 `docs/handoffs/9.1-log-observability-review.md`。
 
 ### 9.2 安全核查（需求第 7 章）与自动化测试补齐
 - **依赖**：阶段 0–8

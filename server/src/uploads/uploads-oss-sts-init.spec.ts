@@ -17,6 +17,7 @@ import { createTestUser, loginTestUser } from '../test-utils/auth';
 import { resetTestDatabase } from '../test-utils/database';
 import { OssFakeClient } from '../test-utils/oss-fake.client';
 import { StsFakeClient } from '../test-utils/sts-fake.client';
+import { findLogFields } from '../test-utils/logs';
 import { resetTestStorage } from '../test-utils/storage';
 import { UploadInitResult } from './uploads.service';
 
@@ -363,6 +364,20 @@ describe('OSS 上传 STS 凭证签发与 init 响应字段', () => {
     expect(logs).not.toContain('accessKeyId');
     expect(logs).not.toContain('accessKeySecret');
     expect(logs).not.toContain('securityToken');
+    const initLog = findLogFields(
+      infoSpy,
+      '上传会话初始化完成',
+      (fields) => fields.sessionId === response.sessionId,
+    );
+    expect(initLog).toMatchObject({
+      storageType: 'OSS',
+      sessionId: response.sessionId,
+      objectKey: oss?.objectKey,
+      bucket: BUCKET,
+      operation: 'initUpload',
+      outcome: 'created',
+    });
+    expect(typeof initLog?.durationMs).toBe('number');
   });
 
   it('不同 OSS 会话使用唯一会话名与各自精确的 objectKey Session Policy', async () => {

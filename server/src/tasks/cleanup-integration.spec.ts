@@ -897,6 +897,7 @@ describe('清理任务整合：OSS 步骤顺序/失败隔离/单飞/批量/退�
       requestId: 'cleanup-integration-abort-503',
       retryable: true,
     });
+    expect(typeof abortFailureLog?.durationMs).toBe('number');
     expectNoCredentialLeaks(serializedLogs());
 
     // 故障恢复后下一次清理重试 Abort 成功并清空待中止信息；本次仍不删除记录。

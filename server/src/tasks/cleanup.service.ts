@@ -411,6 +411,7 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
       select: { id: true, storageType: true },
     });
     for (const item of candidates) {
+      const startedAt = Date.now();
       const updated = await this.prisma.uploadSession.updateMany({
         where: {
           id: item.id,
@@ -431,8 +432,10 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
             step: 'expireUploadSessions',
             storageType: item.storageType,
             sessionId: item.id,
+            operation: 'expireUploadSession',
             outcome: 'failure',
             err: sanitizeLogErrorReason(error),
+            durationMs: Date.now() - startedAt,
           },
           '清理过期会话分片目录失败',
         );
@@ -461,13 +464,14 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
         status: UploadSessionStatus.ACTIVE,
         expiresAt: { lte: now },
       },
-      select: { id: true },
+      select: { id: true, ossObjectKey: true },
       orderBy: [{ expiresAt: 'asc' }, { id: 'asc' }],
       take: OSS_CLEANUP_BATCH_LIMIT,
     });
 
     const newlyExpiredIds: string[] = [];
     await forEachWithConcurrency(expiredActive, OSS_ABORT_CONCURRENCY, async (item) => {
+      const startedAt = Date.now();
       try {
         const updated = await this.prisma.uploadSession.updateMany({
           where: {
@@ -484,8 +488,8 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
         newlyExpiredIds.push(item.id);
         stats.expiredSessions += 1;
         stats.expiredOssSessions += 1;
-        await this.deleteOssSessionChunkRecords(item.id);
-        await this.abortOssSession(item.id, stats);
+        await this.deleteOssSessionChunkRecords(item.id, item.ossObjectKey ?? undefined);
+        await this.abortOssSession(item.id, stats, item.ossObjectKey ?? undefined);
       } catch (error) {
         stats.failedOssAborts += 1;
         this.logger.warn(
@@ -493,8 +497,11 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
             step: 'cleanupOssUploadSessions',
             storageType: StorageType.OSS,
             sessionId: item.id,
+            ...(item.ossObjectKey ? { objectKey: item.ossObjectKey } : {}),
+            operation: 'cleanupOssUploadSessions',
             outcome: 'failure',
             err: sanitizeLogErrorReason(error),
+            durationMs: Date.now() - startedAt,
           },
           '清理过期 OSS 上传会话失败',
         );
@@ -512,14 +519,15 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
         ossUploadId: { not: null },
         ...(newlyExpiredIds.length > 0 ? { id: { notIn: newlyExpiredIds } } : {}),
       },
-      select: { id: true },
+      select: { id: true, ossObjectKey: true },
       orderBy: [{ updatedAt: 'asc' }, { id: 'asc' }],
       take: remainingBudget,
     });
     await forEachWithConcurrency(pendingAbort, OSS_ABORT_CONCURRENCY, async (item) => {
+      const startedAt = Date.now();
       try {
-        await this.deleteOssSessionChunkRecords(item.id);
-        await this.abortOssSession(item.id, stats);
+        await this.deleteOssSessionChunkRecords(item.id, item.ossObjectKey ?? undefined);
+        await this.abortOssSession(item.id, stats, item.ossObjectKey ?? undefined);
       } catch (error) {
         stats.failedOssAborts += 1;
         this.logger.warn(
@@ -527,8 +535,11 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
             step: 'cleanupOssUploadSessions',
             storageType: StorageType.OSS,
             sessionId: item.id,
+            ...(item.ossObjectKey ? { objectKey: item.ossObjectKey } : {}),
+            operation: 'cleanupOssUploadSessions',
             outcome: 'failure',
             err: sanitizeLogErrorReason(error),
+            durationMs: Date.now() - startedAt,
           },
           '重试清理已结束 OSS 上传会话失败',
         );
@@ -636,7 +647,8 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
     );
   }
 
-  private async deleteOssSessionChunkRecords(sessionId: string): Promise<void> {
+  private async deleteOssSessionChunkRecords(sessionId: string, objectKey?: string): Promise<void> {
+    const startedAt = Date.now();
     try {
       await this.prisma.uploadChunk.deleteMany({ where: { sessionId } });
     } catch (error) {
@@ -645,8 +657,11 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
           step: 'cleanupOssUploadSessions',
           storageType: StorageType.OSS,
           sessionId,
+          ...(objectKey ? { objectKey } : {}),
+          operation: 'deleteOssChunkRecords',
           outcome: 'failure',
           err: sanitizeLogErrorReason(error),
+          durationMs: Date.now() - startedAt,
         },
         '清理 OSS 上传会话分片记录失败',
       );
@@ -654,7 +669,12 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
   }
 
   /** 调用 3.12 中止重试方法并归类统计；异常在单个会话内隔离并记录脱敏日志。 */
-  private async abortOssSession(sessionId: string, stats: CleanupStats): Promise<void> {
+  private async abortOssSession(
+    sessionId: string,
+    stats: CleanupStats,
+    objectKey?: string,
+  ): Promise<void> {
+    const startedAt = Date.now();
     try {
       const result = await this.uploadsService.retryAbortEndedOssSession(sessionId);
       if (result === 'aborted') {
@@ -671,8 +691,11 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
           step: 'cleanupOssUploadSessions',
           storageType: StorageType.OSS,
           sessionId,
+          ...(objectKey ? { objectKey } : {}),
+          operation: 'abortEndedOssUpload',
           outcome: 'failure',
           err: sanitizeLogErrorReason(error),
+          durationMs: Date.now() - startedAt,
         },
         '重试中止 OSS 上传会话异常',
       );
@@ -691,6 +714,7 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
    * 5. 配置未就绪（STORAGE_NOT_CONFIGURED）时安全跳过，不记为步骤失败。
    */
   private async cleanupOrphanOssUploads(stats: CleanupStats): Promise<void> {
+    const stepStartedAt = Date.now();
     let prefix: string;
     try {
       prefix = resolveOssObjectKeyPrefix(this.config.ossUploadPrefix);
@@ -905,6 +929,7 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
           abortLimit: OSS_ORPHAN_ABORT_LIMIT,
           truncated: scanTruncatedAtLimit,
           outcome: 'success',
+          durationMs: Date.now() - stepStartedAt,
         },
         '孤儿 OSS 分片上传任务扫描完成',
       );
@@ -918,6 +943,7 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
         storageType: StorageType.OSS,
         outcome: 'skipped',
         reason: 'storage_not_configured',
+        durationMs: 0,
       },
       'OSS 配置未就绪，跳过孤儿 OSS 分片上传任务清理',
     );
@@ -970,6 +996,7 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
       if (status === UploadSessionStatus.ACTIVE || status === UploadSessionStatus.MERGING) {
         continue;
       }
+      const itemStartedAt = Date.now();
       try {
         await this.storage.deleteChunkSessionDir(name);
         stats.orphanChunkDirs += 1;
@@ -978,8 +1005,10 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
           {
             step: 'cleanupOrphanChunkDirs',
             dir: name,
+            operation: 'cleanupOrphanChunkDirs',
             outcome: 'failure',
             err: sanitizeLogErrorReason(error),
+            durationMs: Date.now() - itemStartedAt,
           },
           '清理孤儿分片目录失败',
         );
@@ -1006,6 +1035,7 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
       if (file.mtimeMs > cutoffMs) {
         continue;
       }
+      const itemStartedAt = Date.now();
       try {
         await this.storage.deleteFile(file.storageKey);
         stats.orphanFiles += 1;
@@ -1014,8 +1044,10 @@ export class CleanupService implements OnApplicationBootstrap, OnModuleDestroy {
           {
             step: 'cleanupOrphanFiles',
             key: file.storageKey,
+            operation: 'cleanupOrphanFiles',
             outcome: 'failure',
             err: sanitizeLogErrorReason(error),
+            durationMs: Date.now() - itemStartedAt,
           },
           '清理孤儿最终文件失败',
         );

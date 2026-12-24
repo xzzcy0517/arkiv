@@ -659,6 +659,7 @@ describe('卡住 MERGING OSS 会话恢复（TODO 4.7）', () => {
       result: 'kept_merging',
       outcome: 'failure',
     });
+    expect(typeof keptLog?.durationMs).toBe('number');
     expect(typeof keptLog?.err).toBe('string');
     const logs = serializedLogs();
     for (const marker of [

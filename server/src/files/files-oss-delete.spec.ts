@@ -277,6 +277,7 @@ describe('DELETE /api/files/:id：OSS 文件删除与待删除任务', () => {
       operation: 'deleteOssObject',
       trigger: 'file_delete',
     });
+    expect(typeof successLog?.durationMs).toBe('number');
 
     expect((await request(server).get(`/api/files/${id}`).set('Cookie', cookie)).status).toBe(404);
     expect(

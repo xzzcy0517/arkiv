@@ -26,6 +26,7 @@ import { createTestUser, loginTestUser } from '../test-utils/auth';
 import { resetTestDatabase } from '../test-utils/database';
 import { OssFakeClient } from '../test-utils/oss-fake.client';
 import { StsFakeClient } from '../test-utils/sts-fake.client';
+import { findLogFields } from '../test-utils/logs';
 import { getTestDataDir, resetTestStorage } from '../test-utils/storage';
 import { OssCompleteService } from './oss-complete.service';
 import { toUploadCompleteResult, UploadCompleteResult } from './uploads-complete.types';
@@ -476,6 +477,23 @@ describe('POST /api/uploads/:sessionId/complete 状态机与存储类型分发',
     expect(logs).toContain(seeded.objectKey ?? '');
     expect(logs).toContain('"storageType":"OSS"');
     expectNoCredentialLeaks(logs);
+    const completeLog = findLogFields(
+      infoSpy,
+      '上传完成',
+      (fields) =>
+        fields.sessionId === seeded.sessionId &&
+        fields.outcome === 'success' &&
+        fields.fileId === (body as { id: string }).id,
+    );
+    expect(completeLog).toMatchObject({
+      storageType: 'OSS',
+      sessionId: seeded.sessionId,
+      objectKey: seeded.objectKey,
+      fileId: (body as { id: string }).id,
+      operation: 'completeUpload',
+      outcome: 'success',
+    });
+    expect(typeof completeLog?.durationMs).toBe('number');
 
     // 完成后重复 complete 幂等返回同一文件，不再访问 OSS 或重复合并。
     const retry = await completeRequest(app, cookie, seeded.sessionId);

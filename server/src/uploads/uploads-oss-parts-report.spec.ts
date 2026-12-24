@@ -18,6 +18,7 @@ import { createTestUser, loginTestUser } from '../test-utils/auth';
 import { resetTestDatabase } from '../test-utils/database';
 import { OssFakeClient } from '../test-utils/oss-fake.client';
 import { StsFakeClient } from '../test-utils/sts-fake.client';
+import { findLogFields } from '../test-utils/logs';
 import { resetTestStorage } from '../test-utils/storage';
 import type { OssPartReportResult, UploadSessionQueryResult } from './uploads.service';
 
@@ -378,6 +379,21 @@ describe('PUT /api/uploads/:sessionId/parts/:index OSS 分片上报接口', () =
     expectNoCredentialLeaks(logs);
     expect(logs).not.toContain('accessKeyId');
     expect(logs).not.toContain('securityToken');
+    const reportLog = findLogFields(
+      debugSpy,
+      'OSS 分片上报完成',
+      (fields) => fields.sessionId === session.sessionId && fields.chunkIndex === 0,
+    );
+    expect(reportLog).toMatchObject({
+      storageType: 'OSS',
+      sessionId: session.sessionId,
+      objectKey: session.objectKey,
+      chunkIndex: 0,
+      size: 4,
+      operation: 'reportOssPart',
+      outcome: 'success',
+    });
+    expect(typeof reportLog?.durationMs).toBe('number');
   });
 
   it('重复上报幂等：归一化后相同值成功且不重复；可补齐空 etag 并规范化历史值', async () => {

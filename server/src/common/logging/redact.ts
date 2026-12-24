@@ -18,8 +18,11 @@ const SENSITIVE_KEY_SOURCE = [
   'cookie',
   'set[-_]?cookie',
   '(?:access|refresh|id|session|auth|csrf|xsrf)[-_]?token',
-  '(?:[a-z0-9]+[-_])*(?:password|passwd|passphrase)',
+  '(?:[a-z0-9]+[-_])*(?:password|passwd|passphrase)(?:[-_]?(?:hash|key|digest|value))?',
+  // 兼容 oldPassword/confirmPassword/apiToken/clientSecret 等驼峰键名。
+  '[a-z0-9]*(?:password|passwd|passphrase)(?:[-_]?(?:hash|key|digest|value))?',
   '(?:[a-z0-9]+[-_])*(?:secret|token)(?:[-_]?(?:key|id|hash|value))?',
+  '[a-z0-9]*(?:secret|token)(?:[-_]?(?:key|id|hash|value))?',
 ].join('|');
 
 /** 匹配方括号数组值，允许引号内出现 `]`、`[`、转义字符与换行，避免提前截断泄漏尾部。 */
@@ -48,9 +51,16 @@ const SINGLE_QUOTED_PAIR_PATTERN = new RegExp(
   'gi',
 );
 
-/** Authorization / Cookie 头的值可能包含空格、分号、数组等，优先整体脱敏到行尾或常见分隔符。 */
+/**
+ * Authorization / Cookie 等头部值单元：
+ * - 支持引号字符串（含反斜杠转义）、数组与其他非换行字符；
+ * - 仅在逗号后紧跟下一个 `key:`/`key=` 时停止，避免只脱敏引号内片段而泄漏尾串，
+ *   同时不吞掉 JS/JSON 风格对象中的后续字段。
+ */
+const HEADER_VALUE_UNIT_SOURCE = String.raw`"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|(?!,\s*(?:\\?["']?[A-Za-z0-9_.-]+\\?["']?\s*\]?\s*[:=]))[^\r\n]`;
+/** Authorization / Cookie 头的值优先整体脱敏到行尾或下一个字段边界。 */
 const HEADER_VALUE_PATTERN = new RegExp(
-  `(?<![A-Za-z0-9])(${HEADER_KEY_SOURCE})(${KEY_SUFFIX_SOURCE})(\\s*[:=]\\s*)(?!\\[REDACTED\\])("[^"]*"|'[^']*'|${ARRAY_VALUE_PATTERN}|[^\\r\\n,}]+)`,
+  `(?<![A-Za-z0-9])(${HEADER_KEY_SOURCE})(${KEY_SUFFIX_SOURCE})(\\s*[:=]\\s*)(?!\\[REDACTED\\])((?:${ARRAY_VALUE_PATTERN}|${HEADER_VALUE_UNIT_SOURCE})+)`,
   'gi',
 );
 

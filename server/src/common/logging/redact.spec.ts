@@ -301,6 +301,45 @@ describe('敏感信息脱敏工具', () => {
     expect(redactSensitiveText(benign)).toBe(benign);
   });
 
+  it('脱敏驼峰敏感键（oldPassword/clientSecret/apiToken 等）及深层嵌套', () => {
+    const value = {
+      oldPassword: 'old-password-secret',
+      nested: {
+        level2: {
+          level3: {
+            confirmPassword: 'confirm-password-secret',
+            clientSecret: 'client-secret-value',
+            clientSecretKey: 'client-secret-key-value',
+            apiToken: 'api-token-value',
+            passwordHash: 'password-hash-value',
+            safeField: 'keep-me',
+          },
+        },
+      },
+    };
+    const serialized = JSON.stringify(redactSensitiveValue(value));
+    for (const secret of [
+      'old-password-secret',
+      'confirm-password-secret',
+      'client-secret-value',
+      'client-secret-key-value',
+      'api-token-value',
+      'password-hash-value',
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+    expect(serialized).toContain('"safeField":"keep-me"');
+
+    const text = redactSensitiveText(
+      JSON.stringify({
+        oldPassword: 'old-password-secret',
+        nested: { clientSecret: 'client-secret-value' },
+      }),
+    );
+    expect(text).not.toContain('old-password-secret');
+    expect(text).not.toContain('client-secret-value');
+  });
+
   it('递归脱敏结构化数据中的敏感键与字符串', () => {
     const result = redactSensitiveValue({
       accessKeyId: 'LTAI5tMockAccessKeyId123456',

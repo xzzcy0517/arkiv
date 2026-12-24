@@ -8,6 +8,7 @@ import { AppConfigModule } from '../../config/app-config.module';
 import { RequestWithId, resolveRequestId } from '../middleware/request-id.middleware';
 import {
   LOG_REDACT_PATHS,
+  redactLogLine,
   redactLogMessage,
   redactLogRecord,
   serializeLogErrorForPino,
@@ -57,6 +58,11 @@ export function buildPinoHttpOptions(
     },
     formatters: {
       log: (object) => redactLogRecord(object),
+      // 根 bindings 防御性脱敏；child logger bindings 由 hooks.streamWrite 最终兜底。
+      bindings: (bindings) => redactLogRecord(bindings),
+    },
+    hooks: {
+      streamWrite: (line) => redactLogLine(line),
     },
     redact: {
       paths: [...LOG_REDACT_PATHS],

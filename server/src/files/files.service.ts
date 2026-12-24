@@ -165,18 +165,30 @@ export class FilesService {
       const removed = await this.storage.deleteFile(file.storageKey);
       if (!removed) {
         this.logger.warn(
-          { ...baseLogFields, storageKey: file.storageKey, outcome: 'partial' },
+          {
+            ...baseLogFields,
+            operation: 'deleteFile',
+            storageKey: file.storageKey,
+            outcome: 'partial',
+            durationMs: Date.now() - startedAt,
+          },
           '删除文件记录成功但磁盘文件已不存在',
         );
       }
       this.logger.info(
-        { ...baseLogFields, outcome: 'success', durationMs: Date.now() - startedAt },
+        {
+          ...baseLogFields,
+          operation: 'deleteFile',
+          outcome: 'success',
+          durationMs: Date.now() - startedAt,
+        },
         '文件删除完成',
       );
     } catch (error) {
       this.logger.warn(
         {
           ...baseLogFields,
+          operation: 'deleteFile',
           storageKey: file.storageKey,
           outcome: 'failure',
           durationMs: Date.now() - startedAt,
@@ -260,6 +272,7 @@ export class FilesService {
               storageType: StorageType.OSS,
               objectKey,
               taskId: taskId.toString(),
+              operation: 'deleteOssObject',
               outcome: 'failure',
               err: sanitizeLogErrorReason(error),
               durationMs: Date.now() - startedAt,

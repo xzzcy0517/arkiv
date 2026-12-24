@@ -880,6 +880,7 @@ export class OssMergingRecoveryService {
     sessionId: string,
     baseFields: RecoveryLogFields,
   ): Promise<void> {
+    const startedAt = Date.now();
     try {
       await this.prisma.uploadChunk.deleteMany({ where: { sessionId } });
     } catch (error) {
@@ -890,6 +891,7 @@ export class OssMergingRecoveryService {
           result: 'cleanup_chunks_failed',
           outcome: 'failure',
           err: sanitizeLogErrorReason(error),
+          durationMs: Date.now() - startedAt,
         },
         '恢复卡住的 OSS 合并会话：清理分片记录失败',
       );

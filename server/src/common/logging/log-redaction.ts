@@ -270,6 +270,51 @@ export function redactLogMessage(message: unknown): unknown {
   return redactLogValue(message);
 }
 
+function splitLineEnding(line: string): { body: string; ending: string } {
+  if (line.endsWith('\r\n')) return { body: line.slice(0, -2), ending: '\r\n' };
+  if (line.endsWith('\n')) return { body: line.slice(0, -1), ending: '\n' };
+  return { body: line, ending: '' };
+}
+
+/**
+ * 最终日志行兜底脱敏：pino child logger 的 bindings 不经过 formatters.bindings，
+ * 通过 streamWrite hook 对每行做结构化脱敏。
+ * - 合法 JSON 行：JSON.parse 后递归脱敏对象（msg/err/req/嵌套字段/child bindings 等），
+ *   再 JSON.stringify，保证输出始终是合法 JSON，且中文/转义字符不会被正则破坏；
+ * - 非 JSON 行：按文本规则脱敏原样返回；
+ * - JSON 形态但解析失败：包装为安全 JSON 对象并保留脱敏后的原始片段，避免输出坏 JSON。
+ */
+export function redactLogLine(line: string): string {
+  if (line.length === 0) return line;
+  const { body, ending } = splitLineEnding(line);
+  const trimmed = body.trim();
+  if (trimmed.length === 0) return line;
+
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
+    return `${redactSensitiveText(body)}${ending}`;
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return `${JSON.stringify({
+      level: 50,
+      msg: '日志行 JSON 解析失败，已安全兜底',
+      raw: redactSensitiveText(trimmed),
+    })}${ending}`;
+  }
+
+  try {
+    return `${JSON.stringify(redactLogValue(parsed))}${ending}`;
+  } catch {
+    return `${JSON.stringify({
+      level: 50,
+      msg: '日志行序列化失败，已安全兜底',
+    })}${ending}`;
+  }
+}
+
 /**
  * 清理任务/错误日志失败原因：脱敏、折叠空白并截断，避免泄露凭证或输出超长堆栈。
  */

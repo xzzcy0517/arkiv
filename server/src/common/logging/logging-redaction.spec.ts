@@ -7,6 +7,7 @@ import { buildPinoHttpOptions } from './logging.module';
 import {
   LOG_REDACT_PATHS,
   LOG_ERROR_REASON_MAX_LENGTH,
+  redactLogLine,
   redactLogValue,
   sanitizeLogErrorReason,
 } from './log-redaction';
@@ -185,6 +186,39 @@ describe('结构化日志脱敏与 OSS 可观测字段', () => {
     expect(output).not.toContain('x-oss-security-token":"CAIS');
   });
 
+  it('Error 消息/堆栈中的 .env 内容、签名 URL 与凭证文本在实际 pino 输出中也被脱敏', () => {
+    const lines: string[] = [];
+    const logger = createLogger(lines);
+    const envContent = [
+      `OSS_ACCESS_KEY_ID=${SECRET_ACCESS_KEY_ID}`,
+      `OSS_ACCESS_KEY_SECRET=${SECRET_ACCESS_KEY_SECRET}`,
+      `OSS_SECURITY_TOKEN=${SECURITY_TOKEN}`,
+      `DATABASE_URL=mysql://arkiv:${DB_PASSWORD}@127.0.0.1:3306/arkiv`,
+    ].join('\n');
+    const error = new Error(
+      [
+        '启动失败：环境变量内容如下',
+        envContent,
+        `签名地址：${SIGNED_URL}`,
+        `Authorization: OSS ${SECRET_ACCESS_KEY_ID}:${AUTHORIZATION_SIGNATURE}`,
+        `Cookie: ${COOKIE_VALUE}`,
+      ].join('\n'),
+    );
+
+    logger.error(error, '读取配置失败');
+    const output = lines.join('');
+    for (const secret of ALL_SECRETS) {
+      expect(output).not.toContain(secret);
+    }
+    expect(output).toContain(REDACTED_VALUE);
+    expect(output).toContain('OSS_ACCESS_KEY_SECRET=[REDACTED]');
+    expect(output).not.toContain('mysql://arkiv:');
+    expect(output).toContain('mysql://***');
+    const parsed = JSON.parse(output.trim()) as Record<string, unknown>;
+    expect(parsed.msg).toBe('读取配置失败');
+    expect(JSON.stringify(parsed.err)).not.toContain('LTAI');
+  });
+
   it('错误类普通对象与子 logger 绑定字段中的敏感信息也被脱敏', () => {
     const lines: string[] = [];
     const logger = createLogger(lines);
@@ -217,6 +251,65 @@ describe('结构化日志脱敏与 OSS 可观测字段', () => {
     expect(output).toContain('"sessionId":"child-session-1"');
     expect(output).toContain('"fileId":"7"');
     expect(output).toContain('"objectKey":"arkiv/files/child-session-1/random.bin"');
+  });
+
+  it('child logger 绑定字段（含签名 URL、嵌套驼峰密码与密钥）在实际 pino 输出中也被脱敏', () => {
+    const lines: string[] = [];
+    const logger = createLogger(lines);
+    const child = logger.child({
+      url: SIGNED_URL,
+      oldPassword: 'child-old-password-secret',
+      nested: {
+        confirmPassword: 'child-confirm-password-secret',
+        clientSecret: 'child-client-secret',
+        apiToken: 'child-api-token',
+        clientSecretKey: 'child-client-secret-key',
+        headers: {
+          cookie: COOKIE_VALUE,
+          'x-oss-security-token': X_OSS_SECURITY_TOKEN,
+        },
+      },
+      headers: {
+        authorization: `OSS ${SECRET_ACCESS_KEY_ID}:${AUTHORIZATION_SIGNATURE}`,
+        cookie: COOKIE_VALUE,
+      },
+      note: 'Cookie: "child-binding-quoted-secret" child-binding-tail-secret',
+      storageType: 'OSS',
+      sessionId: 'child-binding-session-1',
+    });
+    child.info(
+      {
+        fileId: '99',
+        objectKey: 'arkiv/files/child-binding-session-1/random.pdf',
+        outcome: 'success',
+        durationMs: 12,
+      },
+      'child logger 日志',
+    );
+
+    const output = lines.join('');
+    for (const secret of [
+      ...ALL_SECRETS,
+      'child-old-password-secret',
+      'child-confirm-password-secret',
+      'child-client-secret',
+      'child-client-secret-key',
+      'child-api-token',
+      'child-binding-quoted-secret',
+      'child-binding-tail-secret',
+    ]) {
+      expect(output).not.toContain(secret);
+    }
+    const parsed = JSON.parse(output.trim()) as Record<string, unknown>;
+    expect(parsed).toMatchObject({
+      storageType: 'OSS',
+      sessionId: 'child-binding-session-1',
+      fileId: '99',
+      objectKey: 'arkiv/files/child-binding-session-1/random.pdf',
+      outcome: 'success',
+      durationMs: 12,
+      msg: 'child logger 日志',
+    });
   });
 
   it('允许 storageType/sessionId/fileId/objectKey/requestId 与结果耗时正常输出', () => {
@@ -336,6 +429,257 @@ describe('结构化日志脱敏与 OSS 可观测字段', () => {
     expect(output).toContain('Signature=[REDACTED]');
     expect(output).toContain('req-middleware-1');
     expect(output).toContain('"statusCode":200');
+  });
+
+  it('pino-http 请求内业务日志含 requestId 与关键字段，且不泄漏 Cookie/Authorization/请求体/签名参数', async () => {
+    const capture = createCapture();
+    const app = express();
+    const options = buildPinoHttpOptions({ nodeEnv: 'development', logLevel: 'info' });
+    app.use(
+      pinoHttp(
+        {
+          ...options,
+          level: 'info',
+        },
+        capture.write,
+      ),
+    );
+    app.post('/api/uploads/:sessionId/parts/0', (req, res) => {
+      req.log.info(
+        {
+          storageType: 'OSS',
+          sessionId: req.params.sessionId,
+          objectKey: 'arkiv/files/session-obs/random.bin',
+          operation: 'reportOssPart',
+          outcome: 'success',
+          durationMs: 8,
+        },
+        'OSS 分片上报完成',
+      );
+      res.status(200).json({ ok: true });
+    });
+
+    await request(app)
+      .post(
+        `/api/uploads/session-obs/parts/0?Signature=${SIGNATURE}&OSSAccessKeyId=${TEMP_ACCESS_KEY_ID}`,
+      )
+      .set('x-request-id', 'req-observable-http-1')
+      .set('Cookie', COOKIE_VALUE)
+      .set('Authorization', `OSS ${SECRET_ACCESS_KEY_ID}:${AUTHORIZATION_SIGNATURE}`)
+      .set('x-oss-security-token', X_OSS_SECURITY_TOKEN)
+      .send({ chunk: CHUNK_BODY_SECRET });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const output = capture.lines.join('');
+    for (const secret of [
+      SIGNATURE,
+      TEMP_ACCESS_KEY_ID,
+      SECURITY_TOKEN,
+      SECRET_ACCESS_KEY_ID,
+      AUTHORIZATION_SIGNATURE,
+      COOKIE_VALUE,
+      X_OSS_SECURITY_TOKEN,
+      CHUNK_BODY_SECRET,
+    ]) {
+      expect(output).not.toContain(secret);
+    }
+    const lines = output
+      .split('\n')
+      .filter((line) => line.trim().length > 0)
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    const businessLog = lines.find((line) => line.msg === 'OSS 分片上报完成');
+    expect(businessLog).toMatchObject({
+      requestId: 'req-observable-http-1',
+      storageType: 'OSS',
+      sessionId: 'session-obs',
+      objectKey: 'arkiv/files/session-obs/random.bin',
+      operation: 'reportOssPart',
+      outcome: 'success',
+      durationMs: 8,
+    });
+    expect(businessLog).not.toHaveProperty('body');
+    expect(businessLog?.req).toMatchObject({
+      id: 'req-observable-http-1',
+      method: 'POST',
+      url: '/api/uploads/session-obs/parts/0?Signature=[REDACTED]&OSSAccessKeyId=[REDACTED]',
+    });
+    expect(businessLog?.req).not.toHaveProperty('headers');
+    expect(businessLog?.req).not.toHaveProperty('body');
+  });
+
+  it('pino 输出含 User-Agent: Cookie:/Authorization: 与转义引号时每行均为合法 JSON 且不泄漏尾串', () => {
+    const lines: string[] = [];
+    const logger = createLogger(lines);
+    const tailSecrets = [
+      'ua-cookie-tail-secret-1',
+      'quoted-cookie-tail-secret-2',
+      'quoted-message-tail-secret-3',
+      'error-message-tail-secret-4',
+      'auth-quoted-tail-secret-5',
+    ];
+
+    logger.info(
+      {
+        storageType: 'OSS',
+        sessionId: 'json-line-session-1',
+        objectKey: 'arkiv/files/json-line-session-1/random.bin',
+        outcome: 'success',
+        durationMs: 6,
+        nested: {
+          Cookie: `arkiv_session=${tailSecrets[0]}; theme=dark`,
+          Authorization: `OSS ${SECRET_ACCESS_KEY_ID}:${AUTHORIZATION_SIGNATURE}`,
+          note: `User-Agent: Cookie: "quoted\\"${tailSecrets[1]}" ${tailSecrets[2]}`,
+        },
+      },
+      `User-Agent: Cookie: ${tailSecrets[0]}`,
+    );
+    logger.warn(
+      {
+        note: `Cookie: "quoted\\"${tailSecrets[1]}" ${tailSecrets[2]}`,
+      },
+      `Authorization: OSS ${SECRET_ACCESS_KEY_ID}:${AUTHORIZATION_SIGNATURE} "auth\\"${tailSecrets[4]}"`,
+    );
+    logger.error(
+      Object.assign(
+        new Error(
+          [
+            `User-Agent: Cookie: "abc\\"${tailSecrets[1]}" ${tailSecrets[3]}`,
+            `Authorization: OSS ${SECRET_ACCESS_KEY_ID}:${AUTHORIZATION_SIGNATURE}`,
+            `Cookie: ${COOKIE_VALUE}`,
+          ].join('\n'),
+        ),
+        {
+          nested: {
+            headers: {
+              Cookie: `a=${tailSecrets[0]}`,
+              'x-oss-security-token': X_OSS_SECURITY_TOKEN,
+            },
+            note: `Authorization: Bearer "quoted\\"${tailSecrets[4]}"`,
+          },
+        },
+      ),
+      `请求失败 Cookie: "escaped\\"${tailSecrets[2]}"`,
+    );
+
+    const output = lines.join('');
+    const parsedLines = output
+      .split('\n')
+      .filter((line) => line.trim().length > 0)
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(parsedLines).toHaveLength(3);
+    for (const secret of [...ALL_SECRETS, ...tailSecrets]) {
+      expect(output).not.toContain(secret);
+    }
+    expect(parsedLines[0]).toMatchObject({
+      storageType: 'OSS',
+      sessionId: 'json-line-session-1',
+      objectKey: 'arkiv/files/json-line-session-1/random.bin',
+      outcome: 'success',
+      durationMs: 6,
+    });
+    expect(typeof parsedLines[0]?.level).toBe('number');
+    expect(typeof parsedLines[0]?.time).toBe('number');
+    expect(typeof parsedLines[0]?.msg).toBe('string');
+    expect(output).toContain(REDACTED_VALUE);
+  });
+
+  it('pino-http 输出含 User-Agent: Cookie: 与转义引号时每行可 JSON.parse 且不泄漏', async () => {
+    const capture = createCapture();
+    const app = express();
+    const options = buildPinoHttpOptions({ nodeEnv: 'development', logLevel: 'info' });
+    app.use(
+      pinoHttp(
+        {
+          ...options,
+          level: 'info',
+        },
+        capture.write,
+      ),
+    );
+    const uaCookieSecret = 'http-ua-cookie-secret-1';
+    const quotedTailSecret = 'http-quoted-tail-secret-2';
+    app.get('/api/log-json', (req, res) => {
+      req.log.info(
+        {
+          storageType: 'OSS',
+          sessionId: 'http-json-session-1',
+          objectKey: 'arkiv/files/http-json-session-1/random.bin',
+          outcome: 'success',
+          durationMs: 9,
+          nested: {
+            headers: {
+              Cookie: `arkiv_session=${COOKIE_VALUE}`,
+              authorization: `OSS ${SECRET_ACCESS_KEY_ID}:${AUTHORIZATION_SIGNATURE}`,
+            },
+            note: `User-Agent: Cookie: "quoted\\"${quotedTailSecret}" tail`,
+          },
+        },
+        `Authorization: OSS ${SECRET_ACCESS_KEY_ID}:${AUTHORIZATION_SIGNATURE} "escaped\\"${quotedTailSecret}"`,
+      );
+      res.json({ ok: true });
+    });
+
+    await request(app)
+      .get(`/api/log-json?Signature=${SIGNATURE}&OSSAccessKeyId=${TEMP_ACCESS_KEY_ID}`)
+      .set('x-request-id', 'req-json-line-http-1')
+      .set('User-Agent', `Cookie: ${uaCookieSecret}`)
+      .set('Cookie', COOKIE_VALUE)
+      .set('Authorization', `OSS ${SECRET_ACCESS_KEY_ID}:${AUTHORIZATION_SIGNATURE}`)
+      .set('x-oss-security-token', X_OSS_SECURITY_TOKEN);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const output = capture.lines.join('');
+    for (const secret of [...ALL_SECRETS, uaCookieSecret, quotedTailSecret]) {
+      expect(output).not.toContain(secret);
+    }
+    const parsedLines = output
+      .split('\n')
+      .filter((line) => line.trim().length > 0)
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(parsedLines.length).toBeGreaterThanOrEqual(2);
+    const businessLog = parsedLines.find((line) => line.sessionId === 'http-json-session-1');
+    expect(businessLog).toMatchObject({
+      requestId: 'req-json-line-http-1',
+      storageType: 'OSS',
+      sessionId: 'http-json-session-1',
+      objectKey: 'arkiv/files/http-json-session-1/random.bin',
+      outcome: 'success',
+      durationMs: 9,
+    });
+    expect(businessLog?.nested).toMatchObject({ headers: REDACTED_VALUE });
+    expect(JSON.stringify(businessLog?.nested)).not.toContain('cookie');
+    expect(JSON.stringify(businessLog?.nested)).not.toContain('authorization');
+    expect(typeof businessLog?.level).toBe('number');
+    expect(typeof businessLog?.time).toBe('number');
+  });
+
+  it('redactLogLine 对非 JSON 与损坏 JSON 行安全兜底', () => {
+    const broken = redactLogLine('{"level":30,"msg":"Cookie: broken-json-secret\n');
+    const parsedBroken = JSON.parse(broken) as Record<string, unknown>;
+    expect(parsedBroken).toMatchObject({ level: 50 });
+    expect(broken).not.toContain('broken-json-secret');
+    expect(broken.endsWith('\n')).toBe(true);
+
+    const plain = redactLogLine('Cookie: plain-text-secret\n');
+    expect(plain).toBe(`Cookie: ${REDACTED_VALUE}\n`);
+    expect(plain).not.toContain('plain-text-secret');
+
+    const valid = redactLogLine(
+      JSON.stringify({
+        level: 30,
+        time: 1798076000000,
+        msg: '正常日志',
+        storageType: 'OSS',
+        sessionId: 's-1',
+      }),
+    );
+    expect(JSON.parse(valid)).toEqual({
+      level: 30,
+      time: 1798076000000,
+      msg: '正常日志',
+      storageType: 'OSS',
+      sessionId: 's-1',
+    });
   });
 
   it('URL 脱敏兼容编码键名、用户信息与片段，同时保留非敏感参数', () => {

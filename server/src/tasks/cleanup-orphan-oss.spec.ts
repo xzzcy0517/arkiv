@@ -303,7 +303,9 @@ describe('清理任务：孤儿 OSS 分片上传任务清理（TODO 3.14）', ()
     expect(remaining.every((upload) => upload.key.startsWith(`${UPLOAD_PREFIX}fresh/`))).toBe(true);
 
     // 扫描汇总日志计数正确，且不泄露凭证。
-    expect(findLog(infoSpy, '孤儿 OSS 分片上传任务扫描完成')).toMatchObject({
+    const scanSummaryLog = findLog(infoSpy, '孤儿 OSS 分片上传任务扫描完成');
+    expect(typeof scanSummaryLog?.durationMs).toBe('number');
+    expect(scanSummaryLog).toMatchObject({
       step: 'cleanupOrphanOssUploads',
       storageType: 'OSS',
       prefix: UPLOAD_PREFIX,

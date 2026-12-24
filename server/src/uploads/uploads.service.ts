@@ -843,19 +843,55 @@ export class UploadsService implements OnApplicationBootstrap {
    *   绝不返回错误的缺失分片列表；对账期间会话变化返回 CONFLICT（409）。
    * 对账只执行一次并直接使用本次结果，避免损坏记录清理后重复对账被 OSS 有效分片自动补写。
    */
+  private logOssReconcileFailure(
+    session: UploadSession,
+    failure: AppException,
+    startedAt: number,
+    operation: 'resumeUpload' | 'queryUpload',
+    rawError?: unknown,
+  ): void {
+    const details =
+      failure.details && typeof failure.details === 'object' && !Array.isArray(failure.details)
+        ? (failure.details as Record<string, unknown>)
+        : undefined;
+    const ossCode = typeof details?.ossCode === 'string' ? details.ossCode : undefined;
+    const ossRequestId = typeof details?.requestId === 'string' ? details.requestId : undefined;
+    const retryable = typeof details?.retryable === 'boolean' ? details.retryable : undefined;
+    this.logger.warn(
+      {
+        storageType: session.storageType,
+        sessionId: session.id,
+        ...(session.ossObjectKey ? { objectKey: session.ossObjectKey } : {}),
+        operation,
+        outcome: 'failure',
+        errorCode: failure.code,
+        ...(ossCode ? { ossCode } : {}),
+        ...(ossRequestId ? { requestId: ossRequestId } : {}),
+        ...(retryable !== undefined ? { retryable } : {}),
+        err: sanitizeLogErrorReason(rawError ?? failure),
+        durationMs: Date.now() - startedAt,
+      },
+      operation === 'resumeUpload' ? 'OSS 上传会话续传对账失败' : 'OSS 上传会话查询对账失败',
+    );
+  }
+
   private async resumePreparedOssSession(
     session: UploadSession,
     meta: { fileCrc64: string | null; bucket: string },
     startedAt: number,
   ): Promise<UploadInitResult> {
+    const reconcileStartedAt = Date.now();
     let result: OssPartReconcileResult;
     try {
       result = await this.ossPartReconciler.reconcile(session);
     } catch (error) {
       if (error instanceof AppException) {
+        this.logOssReconcileFailure(session, error, reconcileStartedAt, 'resumeUpload', error);
         throw error;
       }
-      throw ossUploadFailed(error, { message: '访问 OSS 服务失败，请稍后重试' });
+      const failure = ossUploadFailed(error, { message: '访问 OSS 服务失败，请稍后重试' });
+      this.logOssReconcileFailure(session, failure, reconcileStartedAt, 'resumeUpload', error);
+      throw failure;
     }
 
     if (result.status === 'no_such_upload') {
@@ -868,22 +904,28 @@ export class UploadsService implements OnApplicationBootstrap {
         ...(result.error?.ossCode ? { ossCode: result.error.ossCode } : {}),
         ...(result.error?.requestId ? { requestId: result.error.requestId } : {}),
       };
-      throw createStorageError('OSS_UPLOAD_FAILED', {
+      const failure = createStorageError('OSS_UPLOAD_FAILED', {
         message: result.error?.message ?? '访问 OSS 服务失败，请稍后重试',
         details,
       });
+      this.logOssReconcileFailure(session, failure, reconcileStartedAt, 'resumeUpload');
+      throw failure;
     }
     if (result.status === 'session_changed') {
-      throw new AppException(
+      const failure = new AppException(
         ErrorCode.CONFLICT,
         result.error?.message ?? '上传会话已变更，请刷新后重试',
         409,
       );
+      this.logOssReconcileFailure(session, failure, reconcileStartedAt, 'resumeUpload');
+      throw failure;
     }
 
     const refreshed = await this.refreshResumedOssSession(session, meta);
     if (!refreshed) {
-      throw new AppException(ErrorCode.CONFLICT, '上传会话状态已变化，请重试', 409);
+      const failure = new AppException(ErrorCode.CONFLICT, '上传会话状态已变化，请重试', 409);
+      this.logOssReconcileFailure(session, failure, reconcileStartedAt, 'resumeUpload');
+      throw failure;
     }
     return this.buildOssInitResult(
       refreshed,
@@ -1091,6 +1133,7 @@ export class UploadsService implements OnApplicationBootstrap {
     uploadId: string,
     sessionId: string,
   ): Promise<void> {
+    const startedAt = Date.now();
     try {
       await this.ossClient.abortMultipartUpload({ objectKey, uploadId });
       this.logger.info(
@@ -1100,6 +1143,7 @@ export class UploadsService implements OnApplicationBootstrap {
           objectKey,
           operation: 'abortStaleOssUpload',
           outcome: 'success',
+          durationMs: Date.now() - startedAt,
         },
         '已清理已失效的 OSS 分片上传任务',
       );
@@ -1112,6 +1156,7 @@ export class UploadsService implements OnApplicationBootstrap {
           operation: 'abortStaleOssUpload',
           outcome: 'failure',
           err: sanitizeLogErrorReason(error),
+          durationMs: Date.now() - startedAt,
         },
         '清理已失效的 OSS 分片上传任务失败，将由清理任务兜底',
       );
@@ -1131,6 +1176,7 @@ export class UploadsService implements OnApplicationBootstrap {
         sessionId: session.id,
         ...(session.ossObjectKey ? { objectKey: session.ossObjectKey } : {}),
         ...(oss ? { bucket: oss.bucket } : {}),
+        operation: 'initUpload',
         outcome: resumed ? 'resumed' : 'created',
         totalSize: Number(session.totalSize),
         totalChunks: session.totalChunks,
@@ -1476,6 +1522,7 @@ export class UploadsService implements OnApplicationBootstrap {
     uploadId: string,
     sessionId: string,
   ): Promise<void> {
+    const startedAt = Date.now();
     try {
       await this.ossClient.abortMultipartUpload({ objectKey, uploadId });
       this.logger.info(
@@ -1485,6 +1532,7 @@ export class UploadsService implements OnApplicationBootstrap {
           objectKey,
           operation: 'abortMultipartUpload',
           outcome: 'success',
+          durationMs: Date.now() - startedAt,
         },
         '已清理未使用的 OSS 分片上传任务',
       );
@@ -1497,6 +1545,7 @@ export class UploadsService implements OnApplicationBootstrap {
           operation: 'abortMultipartUpload',
           outcome: 'failure',
           err: sanitizeLogErrorReason(error),
+          durationMs: Date.now() - startedAt,
         },
         '清理未使用的 OSS 分片上传任务失败，将由清理任务兜底',
       );
@@ -1670,6 +1719,7 @@ export class UploadsService implements OnApplicationBootstrap {
               ...(session.ossObjectKey ? { objectKey: session.ossObjectKey } : {}),
               chunkIndex,
               size: expectedSize,
+              operation: 'uploadChunk',
               outcome: 'idempotent',
               durationMs: Date.now() - startedAt,
             },
@@ -1804,6 +1854,7 @@ export class UploadsService implements OnApplicationBootstrap {
           ...(session.ossObjectKey ? { objectKey: session.ossObjectKey } : {}),
           chunkIndex,
           size: expectedSize,
+          operation: 'uploadChunk',
           outcome: 'success',
           durationMs: Date.now() - startedAt,
         },
@@ -2101,6 +2152,7 @@ export class UploadsService implements OnApplicationBootstrap {
       storageType: session.storageType,
       sessionId,
       ...(session.ossObjectKey ? { objectKey: session.ossObjectKey } : {}),
+      operation: 'cancelUpload',
     };
     const logCanceled = (outcome: string, ossAbortScheduled = false): void => {
       this.logger.info(
@@ -2124,6 +2176,7 @@ export class UploadsService implements OnApplicationBootstrap {
             ...baseLogFields,
             outcome: 'failure',
             err: sanitizeLogErrorReason(error),
+            durationMs: Date.now() - startedAt,
           },
           '取消上传后清理磁盘分片失败',
         );
@@ -2152,6 +2205,7 @@ export class UploadsService implements OnApplicationBootstrap {
             operation: 'abortEndedOssUpload',
             outcome: 'failure',
             reason: 'missing_upload_id',
+            durationMs: Date.now() - startedAt,
           },
           'OSS 上传会话缺少 uploadId，无法调用 AbortMultipartUpload',
         );
@@ -2165,6 +2219,7 @@ export class UploadsService implements OnApplicationBootstrap {
             operation: 'abortEndedOssUpload',
             outcome: 'failure',
             reason: 'missing_object_key',
+            durationMs: Date.now() - startedAt,
           },
           'OSS 上传会话缺少对象键，无法调用 AbortMultipartUpload',
         );
@@ -2249,6 +2304,7 @@ export class UploadsService implements OnApplicationBootstrap {
       return;
     }
     this.abortRetriesInFlight.add(sessionId);
+    const startedAt = Date.now();
     void (async () => {
       try {
         await this.retryAbortEndedOssSession(sessionId);
@@ -2260,6 +2316,7 @@ export class UploadsService implements OnApplicationBootstrap {
             operation: 'abortEndedOssUpload',
             outcome: 'failure',
             err: sanitizeLogErrorReason(error),
+            durationMs: Date.now() - startedAt,
           },
           '取消上传后异步中止 OSS 分片任务异常，会话保留待清理信息',
         );
@@ -2281,6 +2338,7 @@ export class UploadsService implements OnApplicationBootstrap {
    * - 供取消接口后台触发与 3.13 清理任务共用。
    */
   async retryAbortEndedOssSession(sessionId: string): Promise<OssAbortRetryResult> {
+    const startedAt = Date.now();
     const session = await this.prisma.uploadSession.findUnique({ where: { id: sessionId } });
     if (
       !session ||
@@ -2309,6 +2367,7 @@ export class UploadsService implements OnApplicationBootstrap {
           operation: 'abortEndedOssUpload',
           outcome: 'failure',
           reason: 'missing_upload_id',
+          durationMs: Date.now() - startedAt,
         },
         'OSS 上传会话缺少 uploadId，无法调用 AbortMultipartUpload',
       );
@@ -2323,6 +2382,7 @@ export class UploadsService implements OnApplicationBootstrap {
           operation: 'abortEndedOssUpload',
           outcome: 'failure',
           reason: 'missing_object_key',
+          durationMs: Date.now() - startedAt,
         },
         'OSS 上传会话缺少对象键，无法调用 AbortMultipartUpload',
       );
@@ -2346,6 +2406,7 @@ export class UploadsService implements OnApplicationBootstrap {
             ...(info?.requestId ? { requestId: info.requestId } : {}),
             ...(info !== undefined ? { retryable: info.retryable } : {}),
             err: sanitizeLogErrorReason(error),
+            durationMs: Date.now() - startedAt,
           },
           'OSS 分片上传任务中止失败，会话保留待清理信息',
         );
@@ -2374,6 +2435,7 @@ export class UploadsService implements OnApplicationBootstrap {
           operation: 'abortEndedOssUpload',
           outcome: 'failure',
           err: sanitizeLogErrorReason(error),
+          durationMs: Date.now() - startedAt,
         },
         'OSS 分片上传任务已中止，但清空会话 uploadId/对象键失败',
       );
@@ -2388,6 +2450,7 @@ export class UploadsService implements OnApplicationBootstrap {
         status: session.status,
         operation: 'abortEndedOssUpload',
         outcome: 'success',
+        durationMs: Date.now() - startedAt,
       },
       '已中止 OSS 上传会话的分片上传任务',
     );
@@ -2432,6 +2495,7 @@ export class UploadsService implements OnApplicationBootstrap {
       if (this.activeMerges.has(item.id)) {
         continue;
       }
+      const startedAt = Date.now();
       const updated = await this.prisma.uploadSession.updateMany({
         where: {
           id: item.id,
@@ -2444,6 +2508,16 @@ export class UploadsService implements OnApplicationBootstrap {
       if (updated.count > 0) {
         recovered += 1;
         await this.storage.deleteTempMergeFiles(item.id).catch(() => 0);
+        this.logger.info(
+          {
+            storageType: StorageType.LOCAL,
+            sessionId: item.id,
+            operation: 'recoverStaleMerging',
+            outcome: 'recovered',
+            durationMs: Date.now() - startedAt,
+          },
+          '恢复卡住的本地合并会话：已回退 ACTIVE 允许继续上传/完成',
+        );
       }
     }
     return recovered;
@@ -2463,7 +2537,7 @@ export class UploadsService implements OnApplicationBootstrap {
         status: UploadSessionStatus.MERGING,
         updatedAt: { lte: cutoff },
       },
-      select: { id: true },
+      select: { id: true, ossObjectKey: true },
       orderBy: [{ updatedAt: 'asc' }, { id: 'asc' }],
     });
     let recovered = 0;
@@ -2471,6 +2545,7 @@ export class UploadsService implements OnApplicationBootstrap {
       if (this.activeMerges.has(item.id)) {
         continue;
       }
+      const startedAt = Date.now();
       let result: OssMergingRecoveryResult;
       try {
         result = await this.mergeLocks.runExclusive(item.id, async () => {
@@ -2493,14 +2568,16 @@ export class UploadsService implements OnApplicationBootstrap {
           {
             storageType: StorageType.OSS,
             sessionId: item.id,
+            ...(item.ossObjectKey ? { objectKey: item.ossObjectKey } : {}),
             operation: 'recoverStaleOssMerging',
             result: 'failure',
             outcome: 'failure',
             err: sanitizeLogErrorReason(error),
+            durationMs: Date.now() - startedAt,
           },
           '恢复卡住的 OSS 合并会话异常',
         );
-        await this.markOssSessionStaleForRetry(item.id, cutoff);
+        await this.markOssSessionStaleForRetry(item.id, cutoff, item.ossObjectKey ?? undefined);
         continue;
       }
       if (result.recovered) {
@@ -2508,7 +2585,7 @@ export class UploadsService implements OnApplicationBootstrap {
       }
       if (result.outcome === 'kept_merging' || result.outcome === 'storage_not_configured') {
         // 未收敛且仍为 MERGING：恢复其陈旧标记，使下次启动/清理可立即重试，避免因认领刷新 updatedAt 而等待额外阈值。
-        await this.markOssSessionStaleForRetry(item.id, cutoff);
+        await this.markOssSessionStaleForRetry(item.id, cutoff, item.ossObjectKey ?? undefined);
       }
       if (result.stopBatch) {
         break;
@@ -2517,7 +2594,12 @@ export class UploadsService implements OnApplicationBootstrap {
     return recovered;
   }
 
-  private async markOssSessionStaleForRetry(sessionId: string, cutoff: Date): Promise<void> {
+  private async markOssSessionStaleForRetry(
+    sessionId: string,
+    cutoff: Date,
+    objectKey?: string,
+  ): Promise<void> {
+    const startedAt = Date.now();
     try {
       await this.prisma.uploadSession.updateMany({
         where: {
@@ -2532,10 +2614,12 @@ export class UploadsService implements OnApplicationBootstrap {
         {
           storageType: StorageType.OSS,
           sessionId,
+          ...(objectKey ? { objectKey } : {}),
           operation: 'recoverStaleOssMerging',
           result: 'reset_stale_marker_failed',
           outcome: 'failure',
           err: sanitizeLogErrorReason(error),
+          durationMs: Date.now() - startedAt,
         },
         '恢复卡住的 OSS 合并会话：重置陈旧标记失败，等待下个阈值周期重试',
       );
@@ -2546,6 +2630,7 @@ export class UploadsService implements OnApplicationBootstrap {
     sessionId: string,
     storageType?: UploadSession['storageType'],
   ): Promise<void> {
+    const startedAt = Date.now();
     try {
       await this.prisma.uploadSession.updateMany({
         where: { id: sessionId, status: UploadSessionStatus.MERGING },
@@ -2556,8 +2641,10 @@ export class UploadsService implements OnApplicationBootstrap {
         {
           ...(storageType ? { storageType } : {}),
           sessionId,
+          operation: 'revertMergingToActive',
           outcome: 'failure',
           err: sanitizeLogErrorReason(error),
+          durationMs: Date.now() - startedAt,
         },
         '回退上传会话状态失败',
       );
@@ -2680,6 +2767,7 @@ export class UploadsService implements OnApplicationBootstrap {
       storageType: session.storageType,
       sessionId,
       ...(session.ossObjectKey ? { objectKey: session.ossObjectKey } : {}),
+      operation: 'completeUpload',
     };
     const existing = await this.resolveCompleteState(session);
     if (existing) {
@@ -2973,14 +3061,18 @@ export class UploadsService implements OnApplicationBootstrap {
     }
 
     this.assertOssConfigured();
+    const startedAt = Date.now();
     let result: OssPartReconcileResult;
     try {
       result = await this.ossPartReconciler.reconcile(session);
     } catch (error) {
       if (error instanceof AppException) {
+        this.logOssReconcileFailure(session, error, startedAt, 'queryUpload', error);
         throw error;
       }
-      throw ossUploadFailed(error, { message: '访问 OSS 服务失败，请稍后重试' });
+      const failure = ossUploadFailed(error, { message: '访问 OSS 服务失败，请稍后重试' });
+      this.logOssReconcileFailure(session, failure, startedAt, 'queryUpload', error);
+      throw failure;
     }
     if (result.status === 'ok') {
       return {
@@ -2989,14 +3081,22 @@ export class UploadsService implements OnApplicationBootstrap {
       };
     }
     if (result.status === 'session_changed') {
-      throw new AppException(
+      const failure = new AppException(
         ErrorCode.CONFLICT,
         result.error?.message ?? '上传会话已变更，请刷新后重试',
         409,
       );
+      this.logOssReconcileFailure(session, failure, startedAt, 'queryUpload');
+      throw failure;
     }
     if (result.noSuchUpload && options.noSuchUploadAsSessionExpired) {
-      throw new AppException(ErrorCode.SESSION_EXPIRED, '上传会话已过期，请重新上传', 410);
+      const failure = new AppException(
+        ErrorCode.SESSION_EXPIRED,
+        '上传会话已过期，请重新上传',
+        410,
+      );
+      this.logOssReconcileFailure(session, failure, startedAt, 'queryUpload');
+      throw failure;
     }
 
     const details: Record<string, unknown> = {
@@ -3005,10 +3105,12 @@ export class UploadsService implements OnApplicationBootstrap {
       ...(result.error?.ossCode ? { ossCode: result.error.ossCode } : {}),
       ...(result.error?.requestId ? { requestId: result.error.requestId } : {}),
     };
-    throw createStorageError('OSS_UPLOAD_FAILED', {
+    const failure = createStorageError('OSS_UPLOAD_FAILED', {
       message: result.error?.message ?? '访问 OSS 服务失败，请稍后重试',
       details,
     });
+    this.logOssReconcileFailure(session, failure, startedAt, 'queryUpload');
+    throw failure;
   }
 
   /**
