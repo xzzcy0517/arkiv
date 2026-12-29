@@ -17,6 +17,9 @@ data/
 logs/
 *.log
 
+# 本地视频与中间素材（仅本地使用，不提交）
+video-upload-cdn/
+
 # 系统与编辑器
 .DS_Store
 Thumbs.db
