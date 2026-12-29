@@ -37,6 +37,8 @@ const SNAPSHOT: OssConfigSnapshot = {
   useInternalEndpoint: false,
   internalEndpointConfigured: true,
   customDomain: 'https://oss.iwujiang.cc',
+  cdnDomain: null,
+  signedUrlDomain: 'https://oss.iwujiang.cc',
   uploadPrefix: 'dev/',
   accessKeyConfigured: true,
   roleArn: 'acs:ram::1234567890123456:role/arkiv-oss-upload-role',

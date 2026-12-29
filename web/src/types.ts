@@ -185,7 +185,8 @@ export type OssVariableName =
   | 'OSS_USE_INTERNAL_ENDPOINT'
   | 'OSS_UPLOAD_PREFIX'
   | 'OSS_STS_DURATION_SECONDS'
-  | 'OSS_SIGNED_URL_TTL_SECONDS';
+  | 'OSS_SIGNED_URL_TTL_SECONDS'
+  | 'OSS_CDN_DOMAIN';
 
 export interface OssConfigIssue {
   variable: OssVariableName;
@@ -209,6 +210,10 @@ export interface OssConfigSnapshot {
   useInternalEndpoint: boolean;
   internalEndpointConfigured: boolean;
   customDomain: string | null;
+  /** OSS_CDN_DOMAIN：预览/下载签名加速域名；未配置时为 null。 */
+  cdnDomain: string | null;
+  /** 实际生效的签名 URL 域名：OSS_CDN_DOMAIN 优先，否则回退 customDomain。 */
+  signedUrlDomain: string | null;
   uploadPrefix: string;
   /** 仅表示 AccessKey 是否已配置（不包含 AccessKey ID/Secret 值）。 */
   accessKeyConfigured: boolean;

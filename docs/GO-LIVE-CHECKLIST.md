@@ -2,17 +2,18 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 文档版本 | v1.2 |
+| 文档版本 | v1.3 |
 | 编写日期 | 2026-12-24 |
-| 最近更新 | 2026-12-24（同步 2026-12-24 验收状态：角色 `oss:GetObject` 与 CORS 3000 源已补充并实测；9.5 已完成、9.6/9.9 仅剩 Safari/Firefox、短 TTL 长上传手工、生命周期等控制台确认与 `response-content-type` 偏差确认；总进度 73/75 完整、2 项部分） |
-| 对应需求 | [需求文档.md](../需求文档.md) v0.6（4.10.3、第 9/10/11 章） |
-| 对应任务 | [TODO.md](../TODO.md) 10.1、10.2（阶段 10：上线准备，仅文档核对，不执行实际部署） |
-| 关联文档 | [docs/DEPLOYMENT.md](./DEPLOYMENT.md)、[docs/OSS-PREPARATION.md](./OSS-PREPARATION.md)、[README.md](../README.md)、[AGENTS.md](../AGENTS.md) |
-| 当前状态 | **v1.0 上线前清单 + v1.1 上线后验证/回滚/持续提醒章节 + v1.2 状态同步；未执行任何服务器、DNS、Nginx、systemd、生产数据库或阿里云控制台操作。** 角色 `oss:GetObject` 与 CORS 3000 已补充并实测（2026-12-24）；生命周期/证书提醒/预算/AccessKey 轮换等控制台项与 `response-content-type` 偏差仍待用户确认。其余核对项默认未勾选，须在用户授权后逐项执行并填写证据。 |
+| 最近更新日期 | 2026-12-30（增补需求 v0.7 CDN 加速项：`cdn.iwujiang.cc` 仅预览/下载读取、`OSS_CDN_DOMAIN`、缓存/回源/CORS 红线、证书/费用提醒与回退；v0.6 交接链接改指 `docs/archive/oss-v0.6/handoffs/`） |
+| 最近更新 | 2026-12-30（新增需求 v0.7 OSS CDN 加速扩展核对项：CDN 仅用于预览/下载读取、`OSS_CDN_DOMAIN=https://cdn.iwujiang.cc`、上传仍走 `oss.iwujiang.cc`、0 秒不缓存/私有 Bucket 回源关闭/CDN 鉴权关闭、双证书与费用提醒、回退演练；2026-12-29 外部只读验证结果见 `docs/CDN-ACCELERATION.md` 3.8；带签名 URL 的 CDN 验收与生产部署仍未执行） |
+| 对应需求 | [需求文档.md](../需求文档.md) v0.7（4.10.3、第 9/10/11 章；v0.6 基线已归档至 `docs/archive/oss-v0.6/`） |
+| 对应任务 | [TODO.md](../TODO.md) v0.7 阶段 3.2（真实 CDN 人工验收）、3.3（生产部署与上线后验证）；v0.6 10.1/10.2 清单继续有效（本文档保留并增补 CDN 项，仅文档核对，不执行实际部署） |
+| 关联文档 | [docs/DEPLOYMENT.md](./DEPLOYMENT.md)、[docs/OSS-PREPARATION.md](./OSS-PREPARATION.md)、[docs/CDN-ACCELERATION.md](./CDN-ACCELERATION.md)、[README.md](../README.md)、[AGENTS.md](../AGENTS.md) |
+| 当前状态 | **v1.0 上线前清单 + v1.1 上线后验证/回滚/持续提醒章节 + v1.2 状态同步 + v1.3 CDN 增补；未执行任何服务器、DNS、Nginx、systemd、生产数据库或阿里云控制台操作。** 角色 `oss:GetObject` 与 CORS 3000 已补充并实测（2026-12-24）；CDN 已开通（`cdn.iwujiang.cc`，2026-12-29 外部只读验证通过：DNS/HTTPS 证书/TLS/HTTP 301/未签名 403/CORS/`X-Cache: MISS`）；CDN 真实签名链路验收、生产 `.env` 增加 `OSS_CDN_DOMAIN` 并部署、生命周期/双证书/预算提醒、AccessKey 轮换与 `response-content-type` 偏差仍待用户确认/执行。其余核对项默认未勾选，须在用户授权后逐项执行并填写证据。 |
 
 > 重要声明：
-> - 本清单是上线前核对（第 0–7 章）与上线后验证/回滚/持续提醒（第 8–11 章）的逐项核对与证据记录表，不替代 [docs/DEPLOYMENT.md](./DEPLOYMENT.md) 第 13 章与 [docs/OSS-PREPARATION.md](./OSS-PREPARATION.md)；控制台逐步操作以 OSS 准备手册为准，服务器操作以部署文档为准。若本清单与需求文档或上述文档存在差异，以 `需求文档.md` 与 `docs/DEPLOYMENT.md`、`docs/OSS-PREPARATION.md` 为准。
-> - 截至 2026-12-24，本次编写**未核查或修改**服务器 `/opt/arkiv`、DNS、Nginx、systemd、生产数据库或阿里云控制台；服务器实际部署、迁移与线上状态以现场核查为准。
+> - 本清单是上线前核对（第 0–7 章）与上线后验证/回滚/持续提醒（第 8–11 章）的逐项核对与证据记录表，不替代 [docs/DEPLOYMENT.md](./DEPLOYMENT.md) 第 13 章、[docs/OSS-PREPARATION.md](./OSS-PREPARATION.md) 与 [docs/CDN-ACCELERATION.md](./CDN-ACCELERATION.md)；控制台逐步操作以 OSS/CDN 手册为准，服务器操作以部署文档为准。若本清单与需求文档或上述文档存在差异，以 `需求文档.md` 与上述文档为准。
+> - 截至 2026-12-30，本次编写**未核查或修改**服务器 `/opt/arkiv`、DNS、Nginx、systemd、生产数据库或阿里云控制台；2026-12-29 CDN 控制台配置与外部只读验证结果由用户/手册记录，带签名 URL 的 CDN 链路、生产部署与服务器实际状态以现场核查为准。
 > - 标注 **上线前须用户确认/执行** 的事项涉及阿里云控制台、RAM/费用/证书/提醒或用户决策，必须由用户确认或授权执行；标注 **待用户授权后在服务器执行** 的事项涉及服务器命令/服务/数据库操作，均须用户明确授权后按部署文档执行。本清单不构成执行记录，也不代表任何一项已通过。
 > - 第 8–11 章为上线后验证、回滚与证书/生命周期/凭据持续提醒（TODO 10.2），**所有生产验证、服务器命令/重启、数据库只读查询、OSS 控制台操作、证书/生命周期/RAM/费用设置均须用户明确授权或由用户执行**；文档编写时未执行任何上述动作。
 
@@ -44,6 +45,7 @@
 | 7 | 真实短 TTL 长上传自动续期未单独手工复现 | 自动化测试覆盖 STS Session Policy/续期单飞/403 刷新；9.4 验证 STS 越权 403/零泄露；2026-12-24 真实 `/credentials` 续期返回 200 no-store 新凭证且 `uploadId`/`objectKey`/`bucket` 不变、取消 204；**连续 >10 分钟长上传自动续期尚未单独手工复现**（9.9 第 7 项部分） | 用户确认是否需要在 Go 前单独手工复现（建议纳入第 8 章验收或使用测试环境缩短 TTL 验证）；自动化与真实凭证续期证据作为参考 | **上线前须用户确认/执行** |
 | 8 | 生产服务器部署、迁移与备份状态未核查 | 9.10 记录本机开发库仍只有旧 2 个迁移，本机未擅自迁移；生产 `/opt/arkiv` 部署、构建、备份与迁移状态以现场为准 | 用户授权后在服务器核对/执行 `npm run db:migrate`、构建、备份与权限检查（见 §3）；本清单未执行 | **上线前须用户确认/执行（授权后）** |
 | 9 | Prisma CLI 传递依赖 audit 残余 | `npm audit` 有 4 个 high 来自 Prisma CLI 传递依赖（运行时未加载，修复需升级 Prisma 破坏性变更），9.2/9.10 已记录 | 记录为后续评估项；若团队安全策略要求零 high，须在 Go 前另行决策（不阻塞常规上线，但需在签署记录中注明） | 记录/后续评估 |
+| 10 | CDN 加速扩展（需求 v0.7） | 2026-12-29 用户已开通 CDN，加速域名 `cdn.iwujiang.cc`；控制台配置与外部只读验证通过（DNS/CNAME、HTTPS 证书 `cert-3jzxf` 到期 2027-03-29、TLS1.2/1.3、HTTP 301、未签名 403、CORS 预检、`X-Cache: MISS`/`x-swift-cachetime: 0`）。应用侧已支持 `OSS_CDN_DOMAIN`（未配置/留空回退 `OSS_CUSTOM_DOMAIN`；上传仍直传 `oss.iwujiang.cc`）。**2026-12-30 已用本地 `.env` + `dev/` 对象完成真实签名 URL 经 CDN 验证**（预览 200/字节一致/Range 206/中文名/篡改 403/临时对象删除后 404/不缓存/CORS；临时对象已清理）；**浏览器端整链路、缓存规则状态变为配置成功、控制台证书/费用提醒、回退重启演练与生产 `.env` 增加 `OSS_CDN_DOMAIN` 尚未完成** | 按 `docs/CDN-ACCELERATION.md` 第 3/5 章与本文 §3.4（3.18）、§8.4（8.4.9）、§8.5（8.5.6）、§9.6 执行并记录；上线前须用户确认/执行 | **上线前须用户确认/执行（CDN 已开通，签名链路待验收）** |
 
 > 以上为编写时已知事项，不代表完整清单；现场核对可能发现其他问题，均须按本清单记录并按 7.1 判定 Go/No-Go。**2026-12-24 验收更新**：9.5 已完成（真实 OSS 预览/下载/续期/取消/清理复验通过）；9.6/9.9 部分完成，仅剩 Safari/Firefox、真实短 TTL 长上传自动续期手工复现、生命周期等控制台确认与 `response-content-type` 偏差确认；总进度 73/75 完整、2 项部分（TODO 勾选与交接记录由主任务维护）。
 
@@ -52,7 +54,7 @@
 | TODO 10.1 / 阶段 10 要求 | 本清单章节 |
 | --- | --- |
 | 生产 `.env` OSS 配置（`arkiv/`、内网 Endpoint、自定义域名、TTL、占位符、密钥仅存服务器 `.env`、`root:arkiv 640` 与更新流程） | §1 |
-| 运维前置：生命周期、AccessKey 轮换/CSV、预算与证书提醒、角色 `oss:GetObject`、CORS/本地端口、Bucket 私有/公共访问阻止/版本控制/防盗链/HTTPS、Nginx 不代理/不缓冲、CDN 不配置、数据库迁移、备份恢复、服务启动权限 | §2、§3 |
+| 运维前置：生命周期、AccessKey 轮换/CSV、预算与证书提醒（`oss.iwujiang.cc` + `cdn.iwujiang.cc`）、角色 `oss:GetObject`、CORS/本地端口、Bucket 私有/公共访问阻止/版本控制/防盗链/HTTPS、Nginx 不代理/不缓冲、CDN 已开通仅预览/下载（不缓存/私有回源关闭）、数据库迁移、备份恢复、服务启动权限 | §2、§3 |
 | 上线后 `/api/health`（`storage.mode/ready`）与系统设置页状态、测试连接与切换 OSS/LOCAL 前置 | §4 |
 | `response-content-type` 实际限制与 disposition 策略、真实 OSS 已知验证/阻塞（9.9 对照）、未完成/待用户控制台操作标注 | §0.2、§5、§7.3 |
 | 需求 4.10.3 / 第 10/11 章确认事项覆盖 | §6 |
@@ -288,8 +290,8 @@ curl -i -X OPTIONS 'https://oss.iwujiang.cc/' \
 
 | # | 核对项与上线要求 | 核对方法 | 结果 | 证据/记录 | 责任人 | 日期 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 2.17 | 阿里云费用中心已设置月度预算/余额提醒（阈值与通知方式按团队要求），用于监控 OSS 存储与请求费用；确认当前无异常欠费/资源 | 阿里云费用中心 → 预算管理/余额预警；设置并保存；记录阈值/通知人/截图；定期查看 Bucket 用量与请求费用；**上线前须用户确认/执行** | - [ ] 待核对 | （填写：预算阈值/通知人/截图） | （填写） | （填写） |
-| 2.18 | 已设置 `oss.iwujiang.cc` 证书续期提醒：**2027-02-20 开始申请新证书**、**2027-03-15 前完成 OSS 证书托管**（当前证书到期 2027-03-22 23:59）；续期按 `docs/OSS-PREPARATION.md` 5.5 执行 | 在手机日历/提醒事项/团队提醒中创建两次提醒并截图；确认当前证书到期日（§2.1 `openssl`）；到期前重新申请免费证书并在 OSS 完成证书托管，续期后更新提醒与记录；**上线前须用户确认/执行** | - [ ] 待核对 | （填写：提醒截图/当前 notAfter） | （填写） | （填写） |
+| 2.17 | 阿里云费用中心已设置月度预算/余额提醒（阈值与通知方式按团队要求），用于监控 OSS 存储/请求/回源流量与 CDN 流量费用；确认当前无异常欠费/资源 | 阿里云费用中心 → 预算管理/余额预警；设置并保存；记录阈值/通知人/截图；定期查看 Bucket 用量与请求费用；**上线前须用户确认/执行** | - [ ] 待核对 | （填写：预算阈值/通知人/截图） | （填写） | （填写） |
+| 2.18 | 已设置双证书续期提醒：① `oss.iwujiang.cc`：**2027-02-20 开始申请新证书**、**2027-03-15 前完成 OSS 证书托管**（到期 2027-03-22 23:59，按 `docs/OSS-PREPARATION.md` 5.5）；② `cdn.iwujiang.cc`：**2027-02-25 开始关注、2027-03-20 前完成 CDN 新证书部署**（`cert-3jzxf` 到期 2027-03-29 07:59:59，按 `docs/CDN-ACCELERATION.md` 2.3/5） | 在手机日历/提醒事项/团队提醒中创建两次提醒并截图；确认当前证书到期日（§2.1 `openssl`）；到期前重新申请免费证书并在 OSS 完成证书托管，续期后更新提醒与记录；**上线前须用户确认/执行** | - [ ] 待核对 | （填写：提醒截图/当前 notAfter） | （填写） | （填写） |
 | 2.19 | 已了解证书到期影响与续期方式：免费证书 90 天、不支持续费/自动同步，到期需重新申请并覆盖 OSS 证书托管；过期会导致直传、预览、下载全部失败 | 阅读 `docs/OSS-PREPARATION.md` 5.4/5.5 与 `docs/DEPLOYMENT.md` 13.7；在 Go 记录确认 | - [ ] 待核对 | （填写） | （填写） | （填写） |
 
 ### 2.7 防盗链与公共读前缀
@@ -299,7 +301,7 @@ curl -i -X OPTIONS 'https://oss.iwujiang.cc/' \
 | 2.20 | 防盗链默认保持**未启用/未配置**（当前内部文档采用私有 Bucket + 登录鉴权 + 短期签名 URL，不依赖 Referer 防护）；不新增公开读前缀/公共读链接。如后续确需启用防盗链，属于产品范围调整，须先经用户确认并按 `docs/OSS-PREPARATION.md` 14.4 配置（白名单、开启「允许空 Referer」等，否则直接打开链接会 403） | OSS 控制台 → 数据安全 → 防盗链，确认当前状态并记录；检查未配置公开读前缀/Bucket Policy 公共读；**上线前须用户确认/执行**（保持未配置或按确认方案配置） | - [ ] 待核对 | （填写：当前状态/确认日期） | （填写） | （填写） |
 | 2.21 | 未在应用内或控制台提供公开链接/公共读能力；免登录分享链接不在本期需求范围，不因 OSS 上线而放宽 Bucket 私有策略 | 核对 Bucket 私有/阻止公共访问状态（§2.1）；确认需求第 10 章范围；**上线前须用户确认/执行** | - [ ] 待核对 | （填写） | （填写） | （填写） |
 
-> CDN 保持不配置的核对在 §3.4（同时涉及 OSS 控制台域名管理）；Nginx 无需为 OSS 文件流量增加代理/缓冲也见 §3.4。
+> `oss.iwujiang.cc` 不绑定 CDN、独立加速域名 `cdn.iwujiang.cc` 仅用于预览/下载读取的核对在 §3.4；Nginx 无需为 OSS/CDN 文件流量增加代理/缓冲也见 §3.4。
 
 ## 3. 服务器部署、迁移、备份与服务启动权限（待用户授权后在服务器执行）
 
@@ -365,8 +367,8 @@ ss -lntp | grep -E ':(80|443|3306|3000)\b'
 | # | 核对项与上线要求 | 核对方法 | 结果 | 证据/记录 | 责任人 | 日期 |
 | --- | --- | --- | --- | --- | --- | --- |
 | 3.16 | Nginx 配置正确且运行中：`nginx -t` 通过；HTTPS 443 正常、HTTP→HTTPS 301；`certbot.timer` 已启用、`certbot renew --dry-run` 通过；`arkiv.iwujiang.cc` 证书由 Let's Encrypt/Certbot 管理 | `nginx -t`；`systemctl is-active nginx`；`certbot renew --dry-run`；`systemctl list-timers certbot.timer`；`curl -I http://arkiv.iwujiang.cc` 应 301；**待用户授权后在服务器执行**（`certbot renew --dry-run` 只读演练） | - [ ] 待核对 | （填写） | （填写） | （填写） |
-| 3.17 | **Nginx 无需为 OSS 文件流量增加代理/缓冲配置**：OSS 文件体流量（分片 PUT 直传、预览签名 URL、下载 302）直达 `https://oss.iwujiang.cc`，不经过 ECS/Nginx；未新增 OSS 代理、缓冲、大 body 或额外 `location`；现有 `arkiv-proxy.conf` 由 `location /` 引入，反代整个应用（`/api` 与前端 SPA；含本地上传/下载、SVG 服务端代理、设置与签名接口），`proxy_buffering off`/长超时保持现状；OSS 大流量不经过 Nginx；SVG 预览为唯一小流量例外（走 `/content` 服务端流式代理并带 CSP sandbox/nosniff，支持 Range） | 只读查看 `/etc/nginx/sites-available/arkiv` 与 `/etc/nginx/snippets/arkiv-proxy.conf`（或以 `nginx -T` 摘要核对）；确认没有为 `oss.iwujiang.cc` 增加 upstream/location/proxy_buffer/大 `client_max_body_size`；`client_max_body_size` 只需覆盖本地分片上传（默认 16m 足够，OSS 直传不受限制）；**待用户授权后在服务器执行** | - [ ] 待核对 | （填写：配置核对摘要） | （填写） | （填写） |
-| 3.18 | **CDN 保持不配置**：OSS 控制台 Bucket 域名管理中「阿里云 CDN 加速」为未配置；`oss.iwujiang.cc` 的 CNAME 直接指向 OSS 而非 CDN；不在 Nginx/应用层新增 CDN 相关配置 | OSS 控制台 → Bucket 配置 → 域名管理，核对 CDN 状态与 CNAME；`docs/OSS-PREPARATION.md` 5.6；**上线前须用户确认/执行** | - [ ] 待核对 | （填写） | （填写） | （填写） |
+| 3.17 | **Nginx 无需为 OSS/CDN 文件流量增加代理/缓冲配置**：分片 PUT 直传直达 `https://oss.iwujiang.cc`（不经过 CDN）；预览/下载签名 URL 与 302 跳转经 `https://cdn.iwujiang.cc`（或未配置 CDN 时直连 `https://oss.iwujiang.cc`）回源 OSS，均不经过 ECS/Nginx；未新增 OSS 代理、缓冲、大 body 或额外 `location`；现有 `arkiv-proxy.conf` 由 `location /` 引入，反代整个应用（`/api` 与前端 SPA；含本地上传/下载、SVG 服务端代理、设置与签名接口），`proxy_buffering off`/长超时保持现状；OSS 大流量不经过 Nginx；SVG 预览为唯一小流量例外（走 `/content` 服务端流式代理并带 CSP sandbox/nosniff，支持 Range） | 只读查看 `/etc/nginx/sites-available/arkiv` 与 `/etc/nginx/snippets/arkiv-proxy.conf`（或以 `nginx -T` 摘要核对）；确认没有为 `oss.iwujiang.cc` 增加 upstream/location/proxy_buffer/大 `client_max_body_size`；`client_max_body_size` 只需覆盖本地分片上传（默认 16m 足够，OSS 直传不受限制）；**待用户授权后在服务器执行** | - [ ] 待核对 | （填写：配置核对摘要） | （填写） | （填写） |
+| 3.18 | **CDN 已开通但仅用于预览/下载读取**：`cdn.iwujiang.cc` 已添加 CDN 且状态正常；`oss.iwujiang.cc` 未绑定 CDN，CNAME 仍指向 OSS；CDN 源站 HTTPS/443、回源 HOST/SNI 匹配、Range 回源开启、缓存 `/*` 0 秒、忽略参数=否且保留回源参数=是、重写回源参数关闭、私有 Bucket 回源关闭/未授权、CDN URL 鉴权/远程鉴权/防盗链关闭、压缩/页面优化关闭、CORS 透传 OSS Bucket CORS；`oss.iwujiang.cc` CNAME/证书/CORS 未改动；应用 `.env` 配置 `OSS_CDN_DOMAIN=https://cdn.iwujiang.cc`（生产部署后） | 按 `docs/CDN-ACCELERATION.md` 第 2/3/5 章逐项核对并记录（只记录参数值与脱敏结果）；核对 `dig +short oss.iwujiang.cc CNAME` 未变；2026-12-29 外部只读验证已通过（DNS/证书/TLS/HTTP 301/未签名 403/CORS/`X-Cache: MISS`）；带签名 URL 验收与缓存规则最终状态仍待完成；**上线前须用户确认/执行** | - [ ] 待核对 | （填写：核对摘要/日期） | （填写） | （填写） |
 | 3.19 | 网络与防火墙/安全组：公网仅放行 22（建议限制来源）、80、443；**禁止公网访问 3000、3306、33060**；应用监听 `0.0.0.0:3000` 因此必须由云安全组 + UFW 阻断；从外部验证 `120.76.43.51:3000` 与 `:3306` 不可达 | 服务器 `ufw status`；云控制台安全组入方向规则；在服务器外执行端口探测（只读，见下）；记录结果；**待用户授权后在服务器/云控制台核对** | - [ ] 待核对 | （填写） | （填写） | （填写） |
 | 3.20 | 服务器时间同步与 UTC 时区：`timedatectl` 显示时区 UTC、NTP 已同步，避免 TLS/STS 签名因时钟偏移失败；出方向可访问 STS 与 OSS API（生产使用内网 Endpoint 时 ECS 同地域可访问；安全组出方向允许对应 HTTPS） | 服务器 `timedatectl status`；确认 NTP 服务/时钟同步状态；通过设置页测试连接验证 STS/OSS 可达（§4.3）；**待用户授权后在服务器执行** | - [ ] 待核对 | （填写） | （填写） | （填写） |
 | 3.21 | 安全收尾：`/setup` 已初始化并关闭（`/api/setup/status` 返回 `initialized:true`，匿名访问 `/setup` 跳转登录）；已创建超级管理员并妥善保存密码；登录 Cookie 在 HTTPS 下带 `Secure`；可选 Nginx 登录限流已评估 | `curl -fsS https://arkiv.iwujiang.cc/api/setup/status`；无痕访问 `/setup`；检查浏览器 Cookie 属性；阅读部署文档 5.5/6.1；**待用户授权后核对** | - [ ] 待核对 | （填写） | （填写） | （填写） |
@@ -422,7 +424,7 @@ OSS 就绪示例：
 | --- | --- | --- | --- | --- | --- | --- |
 | 4.1 | 公开 HTTPS 与本机 `/api/health` 均可访问；响应不含密钥、Bucket 内部错误详情或签名 URL；`checks.database/storage` 均为 `ok`；`storage.mode` 与当前模式一致、`ready=true` | `curl -fsS http://127.0.0.1:3000/api/health` 与 `curl -fsS https://arkiv.iwujiang.cc/api/health`；记录 JSON 摘要；**待用户授权后在服务器/受信环境执行** | - [ ] 待核对 | （填写） | （填写） | （填写） |
 | 4.2 | 切换到 OSS 后 `/api/health` 返回 200 且 `storage: { mode: "OSS", ready: true }`；`systemctl restart arkiv` 后仍保持 OSS/ready=true（模式持久化） | 切换 OSS 后执行健康检查；重启后复查；记录切换时间/重启时间；**待用户授权后执行（与第 8 章联动）** | - [ ] 待核对 | （填写） | （填写） | （填写） |
-| 4.3 | 已知异常分支已通过自动化/9.9 测试覆盖（OSS 配置缺失 → health 503/ready=false、应用仍启动、可登录切回 LOCAL；LOCAL 缺少 OSS 配置仍可上传）；生产不要求人为破坏 `.env` 演练，如需演练须用户同意并先备份 `.env`、在维护窗口执行并恢复 | 参考 `docs/handoffs/9.9-full-regression.md`；如做生产演练，记录审批/备份/恢复时间与结果；**上线前须用户确认/执行** | - [ ] 待核对 | （填写：接受测试证据或演练记录） | （填写） | （填写） |
+| 4.3 | 已知异常分支已通过自动化/9.9 测试覆盖（OSS 配置缺失 → health 503/ready=false、应用仍启动、可登录切回 LOCAL；LOCAL 缺少 OSS 配置仍可上传）；生产不要求人为破坏 `.env` 演练，如需演练须用户同意并先备份 `.env`、在维护窗口执行并恢复 | 参考 `docs/archive/oss-v0.6/handoffs/9.9-full-regression.md`；如做生产演练，记录审批/备份/恢复时间与结果；**上线前须用户确认/执行** | - [ ] 待核对 | （填写：接受测试证据或演练记录） | （填写） | （填写） |
 
 ### 4.2 系统设置页（`/settings/storage`）与接口
 
@@ -502,7 +504,7 @@ OSS 就绪示例：
 
 ### 5.2 9.9 全量回归与需求第 9 章 14 项对照
 
-> 来源：`docs/handoffs/9.9-full-regression.md` 与 2026-12-24 后续真实 OSS 复验记录（TODO 勾选与交接记录由主任务同步）。**2026-12-24 更新：角色 `oss:GetObject` 与 CORS 3000 已解决并实测；9.5 已完成；9.9 剩余部分仅限真实短 TTL 长上传自动续期手工复现、生命周期规则控制台确认、`response-content-type` 偏差确认与 Safari/Firefox 复验。** 以下为对照摘要；未关闭的待确认项不得表述为全部通过。
+> 来源：`docs/archive/oss-v0.6/handoffs/9.9-full-regression.md` 与 2026-12-24 后续真实 OSS 复验记录（TODO 勾选与交接记录由主任务同步）。**2026-12-24 更新：角色 `oss:GetObject` 与 CORS 3000 已解决并实测；9.5 已完成；9.9 剩余部分仅限真实短 TTL 长上传自动续期手工复现、生命周期规则控制台确认、`response-content-type` 偏差确认与 Safari/Firefox 复验。** 以下为对照摘要；未关闭的待确认项不得表述为全部通过。
 
 | 需求第 9 章验收项 | 当前结论 | 说明/待确认 | 本清单覆盖 |
 | --- | --- | --- | --- |
@@ -525,10 +527,10 @@ OSS 就绪示例：
 
 ### 5.3 9.4/9.5/9.6 已验证事实与未完成项
 
-- **9.4 真实 OSS CRC64 一致性（已完成）**：使用真实 OSS 验证 0 字节、约 1.5MB、12MB、66MB 四文件，客户端 `fileCrc64` 与 OSS `x-oss-hash-crc64ecma` 全部一致；分片 ListParts ETag/Size 核对通过；错误 CRC 返回 422 `FILE_HASH_MISMATCH`、错误 Content-MD5 被 OSS 拒绝、STS 临时凭证上传其他对象键 403 `AccessDenied`；取消后 ListParts 返回 `NoSuchUpload`；修复了真实 OSS HEAD 404/403 响应体为空、从 `x-oss-err` 解析错误的缺陷。算法确认无需降级。详见 [9.4 交接](./handoffs/9.4-real-oss-crc64.md)。
-- **9.5 真实 OSS 端到端（2026-12-24 复验通过）**：真实上传 11.17MB 3 分片直达 `https://oss.iwujiang.cc/dev/files/...`，携带 STS/`x-oss-security-token`/`Content-MD5`，同批 API 请求体总计 565B、`/chunks` 0 次；暂停/继续、刷新重选、断网恢复、服务重启、外部 Abort 后重建会话均通过；缺片/坏片自动补传、同名去重、并发 complete 幂等通过；SVG 代理、Office/zip 信息卡通过；删除/待办重试/取消/过期/孤儿清理通过；本地回归通过。**2026-12-24 角色补充 `oss:GetObject` 后复验**：PDF Range/pdf.js 翻页缩放、JPG/PNG、视频 seek、音频、SVG 服务端代理 `CSP sandbox` 无直链、Office/ZIP 信息卡、签名过期重试、对象缺失友好提示；下载 302 自定义域名、中文重命名、Range 206、字节一致、不经 ECS、匿名 401；真实 `/credentials` 续期 200 no-store 返回新凭证且 `uploadId`/`objectKey`/`bucket` 不变，取消 204；`dev/` 测试对象/分片/临时库已清理。已发现并修复 `response-content-type` 400 缺陷（当前实现移除该参数、依赖上传 MIME + disposition；偏差仍待用户确认）。详见 [9.5 交接](./handoffs/9.5-real-oss-e2e.md)（交接记录由主任务同步更新）。
-- **9.6 浏览器兼容与本地直传（2026-12-24 复验更新，仅剩 Safari/Firefox）**：Chrome 159/Edge 159 完成分片直传、暂停续传、预览、下载（含本地 5173 与默认 3000 同源、本地视频/PDF Range、本地中文名下载）；本地 `127.0.0.1:5173`/`localhost:5173` 通过；`PORT=5173 npm run start` 与默认 `PORT=3000` 同源链路均通过（3000 源已加入 Bucket CORS，预检 200；未配置的 5174 返回 403）；证书 `CN=oss.iwujiang.cc` 有效至 2027-03-22；无 CORS/签名/证书/混合内容错误；**仅剩 Safari/Firefox 未验证**（Safari 远程自动化关闭、Firefox 未安装）。详见 [9.6 交接](./handoffs/9.6-browser-compat.md)（交接记录由主任务同步更新）。
-- **9.3 性能与 9.9 回归基线**：10k 混合列表（LOCAL/OSS 各 5000）各筛选/游标查询 P95 均远低于 500ms；200MB 上传/下载/合并内存稳定、不随文件线性增长；服务端 98 套件 901 用例、前端 31 文件 339 用例连续 2 轮通过；`lint`/`typecheck`/`format:check`/`build` 通过。详见 [9.3 交接](./handoffs/9.3-performance-stability.md)、[9.9 交接](./handoffs/9.9-full-regression.md)、[9.10 交接](./handoffs/9.10-final-check.md)。
+- **9.4 真实 OSS CRC64 一致性（已完成）**：使用真实 OSS 验证 0 字节、约 1.5MB、12MB、66MB 四文件，客户端 `fileCrc64` 与 OSS `x-oss-hash-crc64ecma` 全部一致；分片 ListParts ETag/Size 核对通过；错误 CRC 返回 422 `FILE_HASH_MISMATCH`、错误 Content-MD5 被 OSS 拒绝、STS 临时凭证上传其他对象键 403 `AccessDenied`；取消后 ListParts 返回 `NoSuchUpload`；修复了真实 OSS HEAD 404/403 响应体为空、从 `x-oss-err` 解析错误的缺陷。算法确认无需降级。详见 [9.4 交接](./archive/oss-v0.6/handoffs/9.4-real-oss-crc64.md)。
+- **9.5 真实 OSS 端到端（2026-12-24 复验通过）**：真实上传 11.17MB 3 分片直达 `https://oss.iwujiang.cc/dev/files/...`，携带 STS/`x-oss-security-token`/`Content-MD5`，同批 API 请求体总计 565B、`/chunks` 0 次；暂停/继续、刷新重选、断网恢复、服务重启、外部 Abort 后重建会话均通过；缺片/坏片自动补传、同名去重、并发 complete 幂等通过；SVG 代理、Office/zip 信息卡通过；删除/待办重试/取消/过期/孤儿清理通过；本地回归通过。**2026-12-24 角色补充 `oss:GetObject` 后复验**：PDF Range/pdf.js 翻页缩放、JPG/PNG、视频 seek、音频、SVG 服务端代理 `CSP sandbox` 无直链、Office/ZIP 信息卡、签名过期重试、对象缺失友好提示；下载 302 自定义域名、中文重命名、Range 206、字节一致、不经 ECS、匿名 401；真实 `/credentials` 续期 200 no-store 返回新凭证且 `uploadId`/`objectKey`/`bucket` 不变，取消 204；`dev/` 测试对象/分片/临时库已清理。已发现并修复 `response-content-type` 400 缺陷（当前实现移除该参数、依赖上传 MIME + disposition；偏差仍待用户确认）。详见 [9.5 交接](./archive/oss-v0.6/handoffs/9.5-real-oss-e2e.md)（交接记录由主任务同步更新）。
+- **9.6 浏览器兼容与本地直传（2026-12-24 复验更新，仅剩 Safari/Firefox）**：Chrome 159/Edge 159 完成分片直传、暂停续传、预览、下载（含本地 5173 与默认 3000 同源、本地视频/PDF Range、本地中文名下载）；本地 `127.0.0.1:5173`/`localhost:5173` 通过；`PORT=5173 npm run start` 与默认 `PORT=3000` 同源链路均通过（3000 源已加入 Bucket CORS，预检 200；未配置的 5174 返回 403）；证书 `CN=oss.iwujiang.cc` 有效至 2027-03-22；无 CORS/签名/证书/混合内容错误；**仅剩 Safari/Firefox 未验证**（Safari 远程自动化关闭、Firefox 未安装）。详见 [9.6 交接](./archive/oss-v0.6/handoffs/9.6-browser-compat.md)（交接记录由主任务同步更新）。
+- **9.3 性能与 9.9 回归基线**：10k 混合列表（LOCAL/OSS 各 5000）各筛选/游标查询 P95 均远低于 500ms；200MB 上传/下载/合并内存稳定、不随文件线性增长；服务端 98 套件 901 用例、前端 31 文件 339 用例连续 2 轮通过；`lint`/`typecheck`/`format:check`/`build` 通过。详见 [9.3 交接](./archive/oss-v0.6/handoffs/9.3-performance-stability.md)、[9.9 交接](./archive/oss-v0.6/handoffs/9.9-full-regression.md)、[9.10 交接](./archive/oss-v0.6/handoffs/9.10-final-check.md)。
 - **生产上线仍需完成**：上述证据不能替代生产环境实测；须按 §7.2/§7.3 完成剩余控制台确认与生产配置，并按第 8 章做上线后验证。
 
 ### 5.4 健康检查/连接测试不能替代的验证与日志脱敏抽查
@@ -565,11 +567,11 @@ journalctl -u arkiv --since "2026-12-24 00:00:00" --no-pager \
 | 4.10.3 文档同步 | 实现后同步更新 `.env.example`、`README.md`、`docs/DEPLOYMENT.md`、`AGENTS.md`、新阶段 TODO；OSS-PREPARATION 保持参考 | §0、§1 | 9.7/9.8 已完成相关文档更新；本清单为 10.1 新增，TODO 勾选与交接由主任务维护 |
 | 4.10.3 Nginx | Nginx 不需要为 OSS 文件流量增加代理/缓冲；现有本地上传/下载配置保持不变 | §3.4（3.17） | 上线前须核对服务器 Nginx 配置，确认未新增 OSS 代理/缓冲；SVG 代理沿用现有 `/api` 代理 |
 | 4.10.3 证书维护 | `oss.iwujiang.cc` 证书 90 天（2027-03-22 到期），到期前按 `docs/OSS-PREPARATION.md` 5.5 重新申请并做 OSS 证书托管；属上线运行前置提醒 | §2.1、§2.6 | 当前证书有效期需上线前用控制台/`openssl` 确认；提醒设置须用户完成 |
-| 4.10.3 CDN | CDN 保持不配置；如后续需要单独阶段设计 | §3.4（3.18） | 上线前在 OSS 控制台域名管理确认未配置 CDN、CNAME 直连 OSS；**上线前须用户确认/执行** |
+| 4.10.3 CDN / v0.7 | CDN 已开通仅用于 OSS 预览/下载读取（`cdn.iwujiang.cc`，`OSS_CDN_DOMAIN` 可选，未配置回退 `OSS_CUSTOM_DOMAIN`）；上传仍直传 `oss.iwujiang.cc`；0 秒不缓存、私有 Bucket 回源关闭、CDN 鉴权关闭、`oss.iwujiang.cc` 不绑定 CDN | §3.4（3.18）、§8.4（8.4.9）、§8.5（8.5.6）、§9.6 | 2026-12-29 外部只读验证通过；应用侧已支持 `OSS_CDN_DOMAIN` 与设置页展示；带签名 URL 的真实验收、缓存规则最终状态与生产部署仍待用户确认/执行；**不得把未验收项勾选为通过** |
 | 4.10.3 上线前运维前置 | 确认生命周期 7 天规则已保存；按 OSS-PREPARATION 8.5 轮换曾暴露 AccessKey 并删除含明文密钥 CSV；生产 `.env` 设置 `OSS_UPLOAD_PREFIX=arkiv/`、`OSS_USE_INTERNAL_ENDPOINT=true` | §1.2、§2.3、§2.5 | 角色 `oss:GetObject` 与 CORS 3000 已于 2026-12-24 补充并实测；生命周期规则、AccessKey 轮换/CSV、预算/证书提醒仍为待用户确认/执行项，截至 2026-12-24 未确认；**上线前须用户确认/执行** |
 | 4.10.1 环境变量 | OSS 变量完整表、默认值/范围/条件校验；LOCAL 缺失不阻塞启动；OSS 缺失/非法仍可启动并可切回；错误不回显值 | §1、§4 | 实现/自动化与 9.9 已覆盖；生产需按 §1/§4 核对实际 `.env` 与健康/设置页行为 |
 | 4.10.2 启动/健康/日志 | 启动自检输出缺失变量/规则；健康检查 `storage.mode/ready` 且不调用远端；日志脱敏、不打印密钥/请求头/分片体 | §4、§5.4 | 自动化/9.9 已覆盖；生产需按 §4 与日志抽查复核 |
-| 第 10 章后续事项 | 实际代码实现已完成；上线前运维前置与生产 `.env` 更新/部署属本清单；迁移工具、CDN、分享链接、统计排行等可选优化不在本期，不配置 | §0、§1、§2、§3 | 不擅自执行可选优化；上线前仍以用户授权为准 |
+| 第 10 章后续事项 | 实际代码实现已完成；上线前运维前置与生产 `.env` 更新/部署属本清单；v0.7 CDN 扩展仅限预览/下载读取（0 秒不缓存、无私有回源/CDN 鉴权/多 CDN）；迁移工具、分享链接、统计排行等可选优化不在本期 | §0、§1、§2、§3 | 不擅自执行可选优化；上线前仍以用户授权为准 |
 
 ### 6.2 第 11 章已确认事项（2026-12-24）
 
@@ -579,7 +581,7 @@ journalctl -u arkiv --since "2026-12-24 00:00:00" --no-pager \
 | 2 | 切换权限 | 仅超级管理员；子管理员只读看到当前上传目标，接口越权 403 | §4.2（4.5） | 生产按 §4.5 核对（可用现有子管理员或授权后临时创建并删除） |
 | 3 | 整文件完整性校验 | 分片 MD5（Content-MD5）+ ListParts ETag/Size + HeadObject 大小 + CRC64-ECMA；SHA-256 作为文件哈希记录；不采用服务端回读计算 SHA-256 | §5.2 第 6 项、§5.3 | 9.4 真实 OSS 四文件 CRC64 已验证一致，无需降级；生产按第 8 章复验 |
 | 4 | 合并调用方 | 服务端调用 `CompleteMultipartUpload`（浏览器 STS 仅 `UploadPart`） | §5.2 第 6 项 | 实现/9.4/9.5 通过；生产业务验收复验 |
-| 5 | 预览取址方式 | 新增 `/api/files/:id/signed-url`，前端直连 OSS；`/content`、`/download` 支持 302；SVG 走服务端代理 | §5.1、§5.2 第 8 项 | 接口/302 规则与前端测试通过；**2026-12-24 真实图片/PDF/音视频预览与 OSS 下载已复验通过**（角色已补 `oss:GetObject`）；生产按第 8 章复验 |
+| 5 | 预览取址方式 | 新增 `/api/files/:id/signed-url`，前端使用生效签名域名（`OSS_CDN_DOMAIN ?? OSS_CUSTOM_DOMAIN`）直连；`/content`、`/download` 支持 302；SVG 走服务端代理 | §5.1、§5.2 第 8 项、§8.4.1/8.5.1 | 接口/302 规则与前端测试通过；**2026-12-24 真实图片/PDF/音视频预览与 OSS 下载已复验通过**（角色已补 `oss:GetObject`）；**2026-12-30 应用侧已支持 CDN 域名（`OSS_CDN_DOMAIN`），真实 CDN 签名链路待人工验收**；生产按第 8 章复验 |
 | 6 | SVG 等主动内容安全 | OSS 模式下 SVG 由服务端代理流式返回并加 CSP sandbox（支持 Range），不暴露无沙箱直链 | §5.1、§5.2 第 8 项 | 9.5 与 2026-12-24 真实 SVG 代理通过（CSP sandbox、无直链）；生产按第 8 章复验 |
 | 7 | 列表按存储类型筛选 | 支持 `storageType=LOCAL/OSS` 筛选，与关键字/类型/游标组合；列表与预览展示存储位置 | §5.2 第 10 项 | 自动化/9.3/9.9 通过；真实 OSS 预览/下载已于 2026-12-24 复验通过；生产按第 8 章复验 |
 | 8 | 上传耗时/平均速度 | 任务完成后展示本次上传耗时与平均速度 | §5.2 第 4 项 | 9.5/9.6 实测通过；生产业务验收复验 |
@@ -587,7 +589,7 @@ journalctl -u arkiv --since "2026-12-24 00:00:00" --no-pager \
 | 10 | 默认 TTL | STS `3600` 秒、签名 URL `3600` 秒、上传会话 7 天不变（可配置） | §1.1、§1.2（1.9） | 生产 `.env` 设置 3600/3600；上传会话保持 7 天；范围校验由服务端保证 |
 | 11 | OSS 故障降级 | 不自动降级；明确报错，管理员可切回本地后重试/重新上传 | §4.1、§4.2、§4.4 | 行为已实现/9.9 通过；生产需确认超管可登录并切回 LOCAL（第 8/9 章） |
 | 12 | OSS 分片参数超限 | 默认 5MB/10GB 无需调整；若 >10000 片或非末尾分片 <100KB，创建会话拒绝并返回 `OSS_PART_LIMIT_EXCEEDED`（不自动调整分片大小） | §5.2 第 6/12 项 | 默认配置保持不变；代码/测试已覆盖；生产不调整默认分片参数 |
-| 13 | 服务端内网 Endpoint 开关 | 新增 `OSS_USE_INTERNAL_ENDPOINT`：默认 false；生产 true，本地 false；浏览器/签名始终用 `https://oss.iwujiang.cc` | §1.2（1.4）、§4.3（4.13） | 生产 `.env` 必须 `true` + 合法内网 Endpoint；测试连接验证可达；浏览器/签名始终自定义域名 |
+| 13 | 服务端内网 Endpoint 开关 | 新增 `OSS_USE_INTERNAL_ENDPOINT`：默认 false；生产 true，本地 false；浏览器直传始终用 `https://oss.iwujiang.cc`，预览/下载签名用 `OSS_CDN_DOMAIN ?? OSS_CUSTOM_DOMAIN`（当前 `https://cdn.iwujiang.cc`） | §1.2（1.4）、§4.3（4.13）、§3.4（3.18） | 生产 `.env` 必须 `true` + 合法内网 Endpoint；测试连接验证可达；浏览器/签名不使用 Bucket 默认域名；CDN 仅预览/下载读取且 0 秒不缓存 |
 | 14 | 数据模型 | 按第 5 章实现：`files.storage_type` 及索引、`upload_sessions.{storage_type,oss_upload_id,oss_object_key,oss_bucket,file_crc64}`、`upload_chunks.etag`、`system_settings`、`storage_deletion_tasks` | §3.1（3.4） | 第 3 个迁移 `20261224030000_add_oss_storage_support`；生产执行 `npm run db:migrate` 并核对 `db:status` 与旧数据 `LOCAL` |
 | 15 | 上线前运维前置 | 生命周期 7 天规则已保存；按 OSS-PREPARATION 8.5 轮换曾暴露 AccessKey 并删除明文 CSV；生产 `.env` 设置 `arkiv/`、`OSS_USE_INTERNAL_ENDPOINT=true` | §2.3、§2.5、§1.2 | 角色 `oss:GetObject` 与 CORS 3000 已于 2026-12-24 补充并复验；生命周期、AccessKey 轮换/CSV、预算/证书提醒仍须上线前用户确认/执行（见 §0.2/§7.3） |
 
@@ -597,9 +599,9 @@ journalctl -u arkiv --since "2026-12-24 00:00:00" --no-pager \
 
 **Go（须全部满足，或用户书面接受例外并记录在 7.4）：**
 
-1. **用户控制台前置**：§2 中所有必填项已由用户确认/执行并记录证据——Bucket 私有/阻止公共访问/版本控制关闭/自定义域名 HTTPS 有效；CORS 来源与本地端口约定确认（含 3000 源，2026-12-24 已加入并预检）；生命周期规则「7 天清理碎片、不删除正常文件」已保存；曾暴露 AccessKey 已按 8.5 轮换且明文 CSV 已删除；预算/证书提醒已设置；**角色 `arkiv-oss-upload-role` 已补最小 `oss:GetObject` 且真实预览/下载复验通过（2026-12-24）**；`response-content-type` 限制处理已确认；Safari/Firefox 范围已确认；防盗链/公共读/CDN 状态确认。
-2. **生产 `.env`**：§1 全部核对通过——`root:arkiv 640`；生产 OSS 变量完整合法（`arkiv/`、`OSS_USE_INTERNAL_ENDPOINT=true`、合法内网 Endpoint、自定义域名、TTL 3600/3600、真实 AK/Role ARN 仅存服务器 `.env`）；启动日志无 OSS 配置错误；无密钥进入仓库/文档/日志。
-3. **服务器部署**：§3 核对通过——代码/构建产物就绪；**迁移前备份完成**；`npm run db:migrate` 成功且 `db:status` 3 个迁移已应用、旧数据 `LOCAL`；运行用户/数据目录/`.env`/systemd 权限正确；服务 active；`/api/health` 200 且 `storage.mode/ready` 正确；Nginx/证书正常且**未为 OSS 增加代理/缓冲**；**CDN 未配置**；3000/3306 公网不可达；NTP/UTC 正常；`/setup` 已关闭且超管已创建。
+1. **用户控制台前置**：§2 中所有必填项已由用户确认/执行并记录证据——Bucket 私有/阻止公共访问/版本控制关闭/自定义域名 HTTPS 有效；CORS 来源与本地端口约定确认（含 3000 源，2026-12-24 已加入并预检）；生命周期规则「7 天清理碎片、不删除正常文件」已保存；曾暴露 AccessKey 已按 8.5 轮换且明文 CSV 已删除；预算/证书提醒已设置；**角色 `arkiv-oss-upload-role` 已补最小 `oss:GetObject` 且真实预览/下载复验通过（2026-12-24）**；`response-content-type` 限制处理已确认；Safari/Firefox 范围已确认；防盗链/公共读确认；CDN 已按 `docs/CDN-ACCELERATION.md` 配置且 `oss.iwujiang.cc` 未绑定 CDN（或已清空 `OSS_CDN_DOMAIN` 显式回退直连），CDN 真实签名链路验收见 7.3 第 12 项。
+2. **生产 `.env`**：§1 全部核对通过——`root:arkiv 640`；生产 OSS 变量完整合法（`arkiv/`、`OSS_USE_INTERNAL_ENDPOINT=true`、合法内网 Endpoint、自定义域名、`OSS_CDN_DOMAIN=https://cdn.iwujiang.cc`（启用 CDN 时）、TTL 3600/3600、真实 AK/Role ARN 仅存服务器 `.env`）；启动日志无 OSS 配置错误；无密钥进入仓库/文档/日志。
+3. **服务器部署**：§3 核对通过——代码/构建产物就绪；**迁移前备份完成**；`npm run db:migrate` 成功且 `db:status` 3 个迁移已应用、旧数据 `LOCAL`；运行用户/数据目录/`.env`/systemd 权限正确；服务 active；`/api/health` 200 且 `storage.mode/ready` 正确；Nginx/证书正常且**未为 OSS/CDN 增加代理/缓冲**；CDN 已按手册配置（仅预览/下载读取，0 秒不缓存、私有 Bucket 回源关闭、CDN 鉴权关闭）且 `oss.iwujiang.cc` 未绑定 CDN；3000/3306 公网不可达；NTP/UTC 正常；`/setup` 已关闭且超管已创建。
 4. **设置与连接测试**：§4 核对通过——超管可访问 `/settings/storage`、快照无密钥且与 `.env` 一致；子管理员 403/无入口、未登录 401；「测试 OSS 连接」成功；切换 OSS 后 `/api/health` 为 `storage.mode=OSS, ready=true` 且重启保持；配置缺失/非法时 503/ready=false 的已知行为已由测试覆盖。
 5. **上线后验证（第 8 章，TODO 10.2）**：真实 OSS 上传（0 字节/小文件/多分片/续传）、预览（PDF/图片/音视频/SVG 代理安全头/Range）、下载（中文名/内容一致/Range/302）、删除与清理、切回 LOCAL 回归均通过或例外已明确记录；预览/下载项已于 2026-12-24 在 `dev/` 复验通过，生产上线后仍按第 8 章复验并记录，不得跳过；日志脱敏抽查通过。
 6. **记录与签署**：§7.3 待确认事项全部有结论/证据；§7.4 已由用户/责任人签署 Go 结论；无未关闭的阻塞项。
@@ -609,7 +611,7 @@ journalctl -u arkiv --since "2026-12-24 00:00:00" --no-pager \
 - 任一必填 OSS `.env` 缺失/非法，或生产模式 OSS 时 `/api/health` 为 503/`ready=false`，或测试连接/切换 OSS 失败。
 - 角色 `arkiv-oss-upload-role` 的 `oss:GetObject` 被误删/收回（应保持 2026-12-24 已补充状态）或未完成真实预览/下载复验；仍将生产预览/下载项视为就绪。
 - 生命周期规则未在控制台确认保存；曾暴露 AccessKey 未轮换或明文 CSV 未删除；证书/预算提醒未设置；证书已过期或即将到期未安排续期。
-- `response-content-type` 偏差未获用户确认；安全/存储策略仍为公共读、CDN 被误配置、防盗链/公共读范围未经确认。
+- `response-content-type` 偏差未获用户确认；安全/存储策略仍为公共读、CDN 缓存/私有 Bucket 回源/鉴权被误配置、`oss.iwujiang.cc` 被改绑 CDN、防盗链/公共读范围未经确认。
 - 未完成迁移前备份/恢复演练或 OSS 对象保护方案；`npm run db:migrate` 未成功/未核对；服务用户权限或 `.env` 权限错误；Nginx 被错误添加 OSS 代理/缓冲；公网暴露 3000/3306；`/setup` 未关闭。
 - Safari/Firefox 覆盖被用户列为上线条件但未完成且未记录接受（本地 3000 源已加入并实测，不再阻塞）；真实短 TTL 长上传续期被列为上线条件但未验证且未记录接受。
 
@@ -617,14 +619,14 @@ journalctl -u arkiv --since "2026-12-24 00:00:00" --no-pager \
 
 ### 7.2 建议执行顺序（须用户授权）
 
-1. **用户确认/执行控制台前置（§2）**：生命周期、AccessKey 轮换/CSV 清理、预算/证书提醒、`response-content-type` 确认、Safari/Firefox 范围、防盗链/公共读/CDN 状态、证书有效期核对；**2026-12-24 已完成**：RAM 角色 `oss:GetObject` 及真实预览/下载复验、CORS 3000 源补充与预检（上线前复核记录）；如已轮换 AK，更新本地与服务器 `.env`。
+1. **用户确认/执行控制台前置（§2）**：生命周期、AccessKey 轮换/CSV 清理、预算/证书提醒、`response-content-type` 确认、Safari/Firefox 范围、防盗链/公共读确认、CDN 控制台状态与真实签名验收、双证书有效期核对；**2026-12-24 已完成**：RAM 角色 `oss:GetObject` 及真实预览/下载复验、CORS 3000 源补充与预检（上线前复核记录）；如已轮换 AK，更新本地与服务器 `.env`。
 2. **准备生产 `.env` 与权限（§1）**：填好生产 OSS 变量（真实值仅写服务器 `.env`），保持 `root:arkiv 640`；不打印/不提交；确认本地 `.env` 保持 `dev/`。
-3. **服务器部署与备份（§3）**：获授权后先做迁移前备份（DB + `data/` + `.env`，并确认 OSS 对象保护方案）→ `git` 确认提交 → `npm ci` → `npm run db:generate` → `npm run db:migrate` → `npm run build` → 核对 dist 权限 → 重启/启动 systemd → 健康检查/日志 → 核对 Nginx/CDN/网络/权限。
+3. **服务器部署与备份（§3）**：获授权后先做迁移前备份（DB + `data/` + `.env`，并确认 OSS 对象保护方案）→ `git` 确认提交 → `npm ci` → `npm run db:generate` → `npm run db:migrate` → `npm run build` → 核对 dist 权限 → 重启/启动 systemd → 健康检查/日志 → 核对 Nginx/CDN 回源/网络/权限。
 4. **设置页测试与切换（§4）**：超管登录 `/settings/storage` → 核对快照与缺失变量/问题为空 → 「测试 OSS 连接」成功 → 确认切换 OSS（二次确认）→ `/api/health` 验证 `OSS/ready=true` → 重启服务确认模式持久化 → 核对子管理员/未登录权限矩阵。
 5. **上线后真实业务验证（第 8 章，TODO 10.2）**：按 `docs/DEPLOYMENT.md` 13.6 与本清单第 8 章验证上传、续传、完成、预览（含 SVG 代理与 Range）、下载（中文名/Range）、删除/清理、切回 LOCAL 回归、日志脱敏与清理统计；收集证据并处理例外。
 6. **签署与放行（§7.4）**：确认 §7.3 全部有结论，无未关闭阻塞；填写 Go/No-Go 结论、条件与日期；通知相关人员与回滚责任人。
 
-> 上述步骤**均未在本清单编写时执行**；每一步实际执行须用户明确授权，服务器操作按 `docs/DEPLOYMENT.md`，控制台操作按 `docs/OSS-PREPARATION.md`，并遵守变更窗口与备份要求。
+> 上述步骤**均未在本清单编写时执行**；每一步实际执行须用户明确授权，服务器操作按 `docs/DEPLOYMENT.md`，控制台操作按 `docs/OSS-PREPARATION.md` 与 `docs/CDN-ACCELERATION.md`，并遵守变更窗口与备份要求。
 
 ### 7.3 上线前须用户确认/执行事项汇总表
 
@@ -634,13 +636,14 @@ journalctl -u arkiv --since "2026-12-24 00:00:00" --no-pager \
 | 2 | `response-content-type` 限制处理 | 用户确认接受当前「上传 MIME + disposition + SVG 代理」策略，或决定另行调整需求/实现并开任务 | **待用户确认**（2026-12-24 真实 OSS 复验确认当前实现预览/下载正常，但偏差仍待确认） | - [ ] 待核对 | （填写） | （填写） | （填写） |
 | 3 | 生命周期规则 `arkiv-incomplete-multipart-cleanup` | 控制台确认已保存：整个 Bucket、文件执行策略不启用、碎片 7 天、对象标签/文件大小/排除/前缀重叠关闭；只清未完成碎片不删正常文件 | **待用户确认**（保存状态未核验） | - [ ] 待核对 | （填写） | （填写） | （填写） |
 | 4 | 曾暴露 AccessKey 轮换 + 明文 CSV 清理 | 按 OSS-PREPARATION 8.5 禁用/删除旧 AK、生成新 AK、更新本地与服务器 `.env`（`root:arkiv 640`）、重启并验证新可用/旧失效；彻底删除明文 CSV | **待用户确认/执行**（完成状态未确认） | - [ ] 待核对 | （填写） | （填写） | （填写） |
-| 5 | 预算与证书到期提醒 | 阿里云费用中心设置预算/余额提醒；设置 2027-02-20 开始申请新证书、2027-03-15 前完成 OSS 证书托管提醒；确认当前证书 2027-03-22 23:59 到期 | **待用户确认/执行**（提醒未确认） | - [ ] 待核对 | （填写） | （填写） | （填写） |
+| 5 | 预算与证书到期提醒 | 阿里云费用中心设置预算/余额提醒（含 CDN 流量与 OSS 回源费用）；设置 `oss.iwujiang.cc`（2027-02-20 申请、2027-03-15 前托管，到期 2027-03-22）与 `cdn.iwujiang.cc`（2027-02-25 关注、2027-03-20 前部署，`cert-3jzxf` 到期 2027-03-29）提醒 | **待用户确认/执行**（提醒未确认） | - [ ] 待核对 | （填写） | （填写） | （填写） |
 | 6 | CORS 来源与本地端口约定 | 生产 `https://arkiv.iwujiang.cc` + `http://localhost:5173`/`http://127.0.0.1:5173` + `http://localhost:3000`/`http://127.0.0.1:3000`；不使用 `*` | **已完成并实测（2026-12-24）**：3000 源已加入现有规则并保存；3000/5173/生产来源预检 200，未配置的 5174 返回 403；Chrome/Edge 3000 同源直传/暂停续传/预览/下载通过；上线前复核并记录证据 | - [x] 通过（2026-12-24，上线前复核） | （填写：上线前复核证据） | （填写） | （填写） |
 | 7 | Safari/Firefox 复验范围 | 用户确认是否将 Safari/Firefox 核心链路验收列为上线条件（如列则完成，否则记录接受范围） | **待用户确认**（Safari/Firefox 未验证；3000 本地预览已加入 CORS 并实测） | - [ ] 待核对 | （填写） | （填写） | （填写） |
 | 8 | 真实短 TTL 长上传自动续期 | 用户确认是否需要在 Go 前单独手工复现（自动化与真实 `/credentials` 续期/取消已覆盖），或纳入第 8 章/后续测试并记录接受；如需缩短 TTL 验证，在测试环境/授权窗口执行，不直接改生产 `.env` | **待用户确认**（自动化+真实凭证续期覆盖；连续 >10 分钟长上传自动续期未手工复现） | - [ ] 待核对 | （填写） | （填写） | （填写） |
-| 9 | 生产服务器部署/迁移/备份/启动权限 | 获授权后按 §3 核对/执行：代码构建、迁移前备份、`npm run db:migrate`/`db:status`、`root:arkiv 640`/data 权限、systemd 启动、`/api/health`、Nginx 无 OSS 代理、CDN 未配置、端口封闭、时间同步、`/setup` 关闭 | **待用户授权后执行**（本次未核查服务器） | - [ ] 待核对 | （填写） | （填写） | （填写） |
-| 10 | 防盗链、公共读与 CDN 状态 | 确认防盗链保持未启用（或按 OSS-PREPARATION 14.4 配置并获用户确认）；无公共读前缀/公共读 Policy；CDN 保持未配置；Bucket 私有/阻止公共访问/版本控制关闭 | **待用户确认**（默认未配置防盗链/CDN，复核控制台状态） | - [ ] 待核对 | （填写） | （填写） | （填写） |
+| 9 | 生产服务器部署/迁移/备份/启动权限 | 获授权后按 §3 核对/执行：代码构建、迁移前备份、`npm run db:migrate`/`db:status`、`root:arkiv 640`/data 权限、systemd 启动、`/api/health`、Nginx 无 OSS/CDN 代理、CDN 已按手册配置并验证、端口封闭、时间同步、`/setup` 关闭 | **待用户授权后执行**（本次未核查服务器） | - [ ] 待核对 | （填写） | （填写） | （填写） |
+| 10 | 防盗链、公共读与 CDN 状态 | 确认防盗链保持未启用（或按 OSS-PREPARATION 14.4 配置并获用户确认）；无公共读前缀/公共读 Policy；Bucket 私有/阻止公共访问/版本控制关闭；CDN 已配置仅预览/下载读取（0 秒不缓存、Range 回源、query 透传、私有 Bucket 回源关闭、CDN 鉴权关闭、CORS 透传），`oss.iwujiang.cc` 未绑定 CDN | **CDN 已开通（2026-12-29 外部只读验证通过）；待用户确认控制台最终状态（含缓存规则状态）与签名链路验收** | - [ ] 待核对 | （填写） | （填写） | （填写） |
 | 11 | 真实 OSS 业务验收与上线后复验（第 8 章，TODO 10.2） | 完成上传/续传/完成/预览/下载/删除/清理/切回 LOCAL 真实验收；日志脱敏抽查 | **角色/CORS 前置已就绪（2026-12-24）**；生产上线后仍须按第 8 章执行并记录（9.9 剩余短 TTL 长上传手工、生命周期控制台确认、Safari/Firefox、`response-content-type` 确认） | - [ ] 待核对 | （填写） | （填写） | （填写） |
+| 12 | CDN 真实签名链路与回退验收（v0.7） | 登录后验证 `/api/files/:id/signed-url`、`/content`、`/download` 的 Host 为 `cdn.iwujiang.cc`（配置 `OSS_CDN_DOMAIN` 时）；预览 200/Range 206/视频拖动/中文文件名/字节一致；删除 query、篡改 Signature、过期签名、删除后访问 403/404；`X-Cache: MISS`、`x-swift-cachetime: 0`；CORS 预检与 Expose Headers 正常；上传 `UploadPart` 仍直达 `oss.iwujiang.cc`；SVG 仍服务端代理无 CDN 直链；清空 `OSS_CDN_DOMAIN` 重启后回退 `oss.iwujiang.cc` | **部分完成/待人工验收**：2026-12-29 外部只读通过；2026-12-30 本地 `.env` + `dev/` 对象真实签名 URL 层验证通过（200/Range 206/中文名/字节一致/篡改与未签名 403/删除后 404/不缓存/CORS，临时对象已清理）；浏览器整链路、生产部署与回退重启演练待执行 | - [ ] 待核对 | （填写：脱敏结果/日期） | （填写） | （填写） |
 
 ### 7.4 签署记录
 
@@ -673,7 +676,7 @@ journalctl -u arkiv --since "2026-12-24 00:00:00" --no-pager \
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 8.1.1 | 初始化状态与登录 | `curl -fsS https://arkiv.iwujiang.cc/api/setup/status`；无痕访问 `/setup` 与 `/login`；超管登录并在开发者工具查看 Cookie 属性（不复制值）；子管理员登录查看菜单并调用 `GET /api/settings/storage`；无痕未登录调用 `GET /api/files` | 返回 `initialized: true`；`/setup` 不再显示初始化表单（未登录跳转 `/login`、已登录跳转 `/files`）；超管登录成功并进入文件管理；Cookie 带 `HttpOnly` 与 `Secure`；超管可见「系统设置」；子管理员无入口且设置接口 403；未登录业务接口 401 | - [ ] 待验证 | （填写：时间/结果摘要） | （填写） | （填写） |
 | 8.1.2 | 服务与 `/api/health`（当前模式） | 服务器执行 `systemctl is-active arkiv mysql nginx`；`curl -fsS http://127.0.0.1:3000/api/health \| python3 -m json.tool`；`curl -fsS https://arkiv.iwujiang.cc/api/health \| python3 -m json.tool`；与设置页当前模式对照 | 三个服务均 `active`；健康检查 HTTP 200、`status=ok`、`checks.database=ok`、`checks.storage=ok`；`storage.mode` 与当前模式一致、`storage.ready=true`；响应不含密钥、Bucket 内部错误详情或签名 URL。注意 `checks.storage` 检查的是本地 `DATA_DIR` 可写（OSS 模式同样检查） | - [ ] 待验证 | （填写：JSON 摘要/时间） | （填写） | （填写） |
-| 8.1.3 | 配置缺失/非法时健康检查 503（异常分支） | **生产不人为破坏 `.env`**。核对自动化测试与 [9.9 交接](./handoffs/9.9-full-regression.md) 中「DB 为 OSS 且配置缺失时 health 503/ready=false、应用仍启动、可登录切回 LOCAL」证据；如需生产演练，须用户授权、维护窗口、先做 `.env` 600 备份，演练后立即恢复并重启 | 应用仍启动可登录；`/api/health` 返回 503、`status=error`、`storage.mode=OSS`、`storage.ready=false`；设置页列出缺失变量/格式问题；新 OSS 上传初始化返回 503 `STORAGE_NOT_CONFIGURED` 且不静默降级；超管仍可切回 LOCAL；恢复 `.env` 并重启后健康检查恢复 200/ready=true。未做生产演练时按「不适用：生产不破坏配置；以自动化/9.9 证据为准」记录并附证据链接 | - [ ] 待验证 | （填写：证据链接/是否演练） | （填写） | （填写） |
+| 8.1.3 | 配置缺失/非法时健康检查 503（异常分支） | **生产不人为破坏 `.env`**。核对自动化测试与 [9.9 交接](./archive/oss-v0.6/handoffs/9.9-full-regression.md) 中「DB 为 OSS 且配置缺失时 health 503/ready=false、应用仍启动、可登录切回 LOCAL」证据；如需生产演练，须用户授权、维护窗口、先做 `.env` 600 备份，演练后立即恢复并重启 | 应用仍启动可登录；`/api/health` 返回 503、`status=error`、`storage.mode=OSS`、`storage.ready=false`；设置页列出缺失变量/格式问题；新 OSS 上传初始化返回 503 `STORAGE_NOT_CONFIGURED` 且不静默降级；超管仍可切回 LOCAL；恢复 `.env` 并重启后健康检查恢复 200/ready=true。未做生产演练时按「不适用：生产不破坏配置；以自动化/9.9 证据为准」记录并附证据链接 | - [ ] 待验证 | （填写：证据链接/是否演练） | （填写） | （填写） |
 
 ### 8.2 系统设置页：测试连接与切换 OSS/LOCAL
 
@@ -703,30 +706,32 @@ journalctl -u arkiv --since "2026-12-24 00:00:00" --no-pager \
 
 | # | 验证项 | 验证方法 | 预期结果（通过判定） | 结果 | 证据/记录 | 责任人 | 日期 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 8.4.1 | PDF 预览与 Range | 预览 OSS PDF；Network 查看 `/api/files/:id/signed-url?purpose=preview` 与后续 OSS 请求；翻页、页码跳转、缩放、适应宽度；核对预览信息区显示文件名、大小、上传人、上传时间、类型与存储位置 | `/signed-url` 200 且 `Cache-Control: no-store`；返回 URL Host 为 `https://oss.iwujiang.cc`，参数含 STS 临时凭证（`OSSAccessKeyId` 为 `STS.` 开头、带 `security-token`；只记录参数名，不记录值），不含 `response-content-type`；PDF 分段请求以 Range 直达 OSS 并返回 206；支持翻页/缩放/页码跳转；不经过 `/content` 文件流；元数据完整正确 | - [ ] 待验证 | （填写：Network 摘要，脱敏） | （填写） | （填写） |
-| 8.4.2 | 栅格图片预览 | 预览 jpg/jpeg/png/gif/webp/bmp 图片；放大/缩小/重置/全屏；观察 Network 与页面兜底 | `/signed-url?purpose=preview` 获取地址后由浏览器直连 OSS 加载图片，不经过 ECS 文件流；显示与缩放/全屏正常；失败时展示友好兜底与重试（仅 OSS），重试会重新请求签名地址 | - [ ] 待验证 | （填写：结果摘要） | （填写） | （填写） |
-| 8.4.3 | 视频预览与拖动进度 | 预览 OSS 视频；播放/暂停；拖到中间与末尾；查看 Network | 视频由浏览器直连 OSS 播放；拖动/跳转时产生 Range 请求并返回 206；声音/画面正常；不经过 ECS 文件流；失败时提示并支持重试重新获取签名地址 | - [ ] 待验证 | （填写：Range/结果摘要） | （填写） | （填写） |
-| 8.4.4 | 音频预览与拖动 | 预览 OSS 音频；播放、暂停、拖动进度；查看 Network | 由浏览器直连 OSS 播放；Range 206 正常；进度拖动生效；失败兜底与重试正常 | - [ ] 待验证 | （填写：结果摘要） | （填写） | （填写） |
+| 8.4.1 | PDF 预览与 Range | 预览 OSS PDF；Network 查看 `/api/files/:id/signed-url?purpose=preview` 与后续 OSS 请求；翻页、页码跳转、缩放、适应宽度；核对预览信息区显示文件名、大小、上传人、上传时间、类型与存储位置 | `/signed-url` 200 且 `Cache-Control: no-store`；返回 URL Host 为 `https://cdn.iwujiang.cc`（配置 `OSS_CDN_DOMAIN` 时；未配置则回退 `https://oss.iwujiang.cc`），参数含 STS 临时凭证（`OSSAccessKeyId` 为 `STS.` 开头、带 `security-token`；只记录参数名，不记录值），不含 `response-content-type`；PDF 分段请求经 CDN 回源 OSS（或未配置 CDN 时直达 OSS）以 Range 返回 206，响应 `X-Cache: MISS`/`x-swift-cachetime: 0`；支持翻页/缩放/页码跳转；不经过 `/content` 文件流；元数据完整正确 | - [ ] 待验证 | （填写：Network 摘要，脱敏） | （填写） | （填写） |
+| 8.4.2 | 栅格图片预览 | 预览 jpg/jpeg/png/gif/webp/bmp 图片；放大/缩小/重置/全屏；观察 Network 与页面兜底 | `/signed-url?purpose=preview` 获取地址后由浏览器经生效签名域名（CDN 或未配置时直连 OSS）加载图片，不经过 ECS 文件流；显示与缩放/全屏正常；失败时展示友好兜底与重试（仅 OSS），重试会重新请求签名地址 | - [ ] 待验证 | （填写：结果摘要） | （填写） | （填写） |
+| 8.4.3 | 视频预览与拖动进度 | 预览 OSS 视频；播放/暂停；拖到中间与末尾；查看 Network | 视频由浏览器经生效签名域名（CDN 或未配置时直连 OSS）播放；拖动/跳转时产生 Range 请求并返回 206；声音/画面正常；不经过 ECS 文件流；失败时提示并支持重试重新获取签名地址 | - [ ] 待验证 | （填写：Range/结果摘要） | （填写） | （填写） |
+| 8.4.4 | 音频预览与拖动 | 预览 OSS 音频；播放、暂停、拖动进度；查看 Network | 由浏览器经生效签名域名（CDN 或未配置时直连 OSS）播放；Range 206 正常；进度拖动生效；失败兜底与重试正常 | - [ ] 待验证 | （填写：结果摘要） | （填写） | （填写） |
 | 8.4.5 | SVG 服务端代理与安全头 | 预览 OSS SVG；Network 观察是否仅请求同源 `/api/files/:id/content`、是否直连 OSS；在已登录页面用 fetch/DevTools 请求 `GET /api/files/:id/signed-url?purpose=preview` 并查看 `/content` 响应头与 Range | `/signed-url?purpose=preview` 返回 409 且 `details.reason=svg_preview_requires_proxy`；预览不直连 OSS、不暴露无沙箱直链；`/content` 由服务端从 OSS 流式代理并带 `Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'`、`X-Content-Type-Options: nosniff`、`Cache-Control: private, no-store`、`Accept-Ranges: bytes`，Range 请求返回 206；SVG 可正常渲染 | - [ ] 待验证 | （填写：响应头摘要，脱敏） | （填写） | （填写） |
 | 8.4.6 | Office/压缩包信息卡与下载入口 | 预览 .doc/.docx/.xls/.xlsx/.ppt/.pptx/.zip 等；查看信息卡字段与下载按钮 | 展示信息卡（文件名、大小、上传人、上传时间、类型、存储位置 OSS）与下载入口；不尝试内联渲染文件体；下载入口可用并符合 8.5；页面不报错 | - [ ] 待验证 | （填写：截图/摘要） | （填写） | （填写） |
 | 8.4.7 | 签名 URL 过期失败与重试恢复 | 生产默认 TTL 3600 秒，不建议为验证修改生产 `.env`；可让预览页保持打开超过 TTL 后再操作，或使用测试环境缩短 `OSS_SIGNED_URL_TTL_SECONDS`/自动化与 9.5 证据；过期后观察兜底文案与「重试」按钮，点击重试并查看 Network 是否重新请求 `/signed-url` | 过期后 OSS 返回 403（如 `Request has expired`）或请求失败时，页面展示友好提示（图片/PDF/媒体加载失败，可能是签名地址已过期或文件不可用）并提供「重试」；点击重试重新请求 `/signed-url` 获取新地址并恢复预览；不出现白屏/未捕获异常；不要求改变生产 TTL | - [ ] 待验证 | （填写：证据链接/TTL 说明） | （填写） | （填写） |
 | 8.4.8 | 对象缺失/403 异常提示（证据/授权测试） | **生产不手工删除 Bucket 对象**；核对自动化/9.5 证据（对象缺失友好提示、缺 `oss:GetObject` 时 403 的历史证据；角色 `oss:GetObject` 已于 2026-12-24 补充并复验）；如需生产演练，须用户授权并在测试对象/测试环境执行；失败时抽查应用日志（requestId/fileId/storageType，无签名 URL） | 对象缺失/不可达/签名失败时返回友好中文提示，不泄露内部凭证或敏感错误详情；服务端日志含 requestId/fileId/storageType 且无签名 URL；若后续策略误删 `oss:GetObject`，不得将预览项标记为通过，须先修复权限并复验 | - [ ] 待验证 | （填写：证据链接/日志摘要） | （填写） | （填写） |
+| 8.4.9 | CDN 预览链路、缓存与安全验证（v0.7） | 配置 `OSS_CDN_DOMAIN=https://cdn.iwujiang.cc` 并重启后，预览 OSS 图片/PDF/视频，Network 核对资源 Host 为 `cdn.iwujiang.cc` 且携带签名参数（只记录参数名）；查看响应头 `X-Cache: MISS`/`x-swift-cachetime: 0`、`Accept-Ranges`/`Content-Range`；用本地只读命令验证未签名/删除 query/篡改 `Signature` 访问 `cdn.iwujiang.cc` 返回 403，直连 `oss.iwujiang.cc` 同签名正常；核对 CORS 响应头单一 ACAO、Expose Headers 6 项、`Vary: Origin` | 资源请求走 `cdn.iwujiang.cc` 并返回 200/206；不出现缓存命中或正数 cachetime；未签名/篡改/过期/删除后访问 403/404；CORS 预检通过且无重复 ACAO；SVG 仍走 `/content` 且有 `CSP sandbox`/`nosniff`、无 CDN 直链；设置页「预览 / 下载签名域名」显示「CDN 加速」 | - [ ] 待验证 | （填写：脱敏摘要/响应头） | （填写） | （填写） |
 
 ### 8.5 文件下载（OSS 为主）
 
 | # | 验证项 | 验证方法 | 预期结果（通过判定） | 结果 | 证据/记录 | 责任人 | 日期 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 8.5.1 | 302 下载、中文原名与内容一致 | 点击下载 OSS 中文名文件（含重命名后的 `(1)` 文件）；Network 查看 `/api/files/:id/download` 的 302 响应与 `Location`（只看 Host/参数名与 disposition，不复制完整 URL）；浏览器跟随下载；对比下载文件大小与 SHA-256 与原文件；核对保存的文件名 | `/download` 返回 302、响应体 0、`Cache-Control: no-store`；`Location` Host 为 `https://oss.iwujiang.cc`，带 STS 临时凭证参数（`OSSAccessKeyId` 为 `STS.` 开头、带 `security-token`；只记录参数名，不出现永久 AccessKey），带 `response-content-disposition=attachment` 与 RFC 5987 编码的原中文文件名，不含 `response-content-type`；浏览器从 OSS 下载，保存文件名为原中文名；大小与 SHA-256 与原文件完全一致；未登录 401 | - [ ] 待验证 | （填写：状态码/文件名/SHA 摘要，已脱敏） | （填写） | （填写） |
-| 8.5.2 | 下载不经过 ECS 文件流 | 下载一个较大 OSS 文件（如 20–50MB），Network 按域名筛选并观察 `/api` 与 `oss.iwujiang.cc` 的传输；可同时在服务器授权查看 `journalctl`/资源摘要（无需高负载压测） | `/api` 仅返回 302（响应体 0）；文件字节流量全部来自 `oss.iwujiang.cc`；ECS/Node 不承载该文件体流；无 `*.aliyuncs.com` 默认域名下载；下载过程服务健康、其他接口可用 | - [ ] 待验证 | （填写：请求摘要/观察结果） | （填写） | （填写） |
+| 8.5.1 | 302 下载、中文原名与内容一致 | 点击下载 OSS 中文名文件（含重命名后的 `(1)` 文件）；Network 查看 `/api/files/:id/download` 的 302 响应与 `Location`（只看 Host/参数名与 disposition，不复制完整 URL）；浏览器跟随下载；对比下载文件大小与 SHA-256 与原文件；核对保存的文件名 | `/download` 返回 302、响应体 0、`Cache-Control: no-store`；`Location` Host 为 `https://cdn.iwujiang.cc`（配置 `OSS_CDN_DOMAIN` 时；未配置回退 `https://oss.iwujiang.cc`），带 STS 临时凭证参数（`OSSAccessKeyId` 为 `STS.` 开头、带 `security-token`；只记录参数名，不出现永久 AccessKey），带 `response-content-disposition=attachment` 与 RFC 5987 编码的原中文文件名，不含 `response-content-type`；浏览器从 OSS 下载，保存文件名为原中文名；大小与 SHA-256 与原文件完全一致；未登录 401 | - [ ] 待验证 | （填写：状态码/文件名/SHA 摘要，已脱敏） | （填写） | （填写） |
+| 8.5.2 | 下载不经过 ECS 文件流 | 下载一个较大 OSS 文件（如 20–50MB），Network 按域名筛选并观察 `/api` 与 `cdn.iwujiang.cc`（未配置 CDN 时为 `oss.iwujiang.cc`）的传输；可同时在服务器授权查看 `journalctl`/资源摘要（无需高负载压测） | `/api` 仅返回 302（响应体 0）；文件字节流量全部来自 `cdn.iwujiang.cc`（未配置 CDN 时来自 `oss.iwujiang.cc`）；ECS/Node 不承载该文件体流；无 `*.aliyuncs.com` 默认域名下载；下载过程服务健康、其他接口可用 | - [ ] 待验证 | （填写：请求摘要/观察结果） | （填写） | （填写） |
 | 8.5.3 | Range 与浏览器续传 | 对较大 OSS 文件验证 Range/续传：可在浏览器下载管理器中暂停/继续，或使用测试脚本在内存中跟随 302 并发送 `Range: bytes=...`（只输出状态码/字节数，不打印签名 URL）；如需命令行只读查看 `/download` 状态码与非敏感头（将 `FILE_ID` 替换为实际文件 ID；不打印/不保存 `Location` 完整值）：`curl -sS -o /dev/null -D - https://arkiv.iwujiang.cc/api/files/FILE_ID/download \| grep -E '^(HTTP/\|Cache-Control:\|Content-Length:)'` | `/download` 对 GET/HEAD 返回 302；跟随到 OSS 的 Range 请求返回 206 且 `Content-Range` 正确；下载/续传后总字节与 SHA-256 与原文件一致；不在终端历史/文档中保存完整签名 URL | - [ ] 待验证 | （填写：206/字节摘要，脱敏） | （填写） | （填写） |
 | 8.5.4 | 不可内联类型强制附件 | 对 HTML、Office、压缩包等 OSS 文件从预览信息卡或列表点击下载；如有条件检查 `/content` 的 302/下载 disposition | 下载响应为 `attachment`，浏览器不内联渲染/执行 HTML；文件名保留原中文名；内容正确；SVG 下载同样走 attachment 且不暴露无沙箱直链（SVG 预览仍走 `/content` 代理） | - [ ] 待验证 | （填写：文件名/行为摘要） | （填写） | （填写） |
 | 8.5.5 | 签名过期后重新点击下载 | 若下载中断/过期，再次点击下载；观察是否重新请求 `/download` 并返回新的 302 签名地址（不对比/记录旧 URL 值）；或核对自动化/9.5 证据与 `download.spec` 每次点击重新请求 | 每次点击下载重新请求 `/download` 生成新签名 URL，不复用已过期链接；重新下载成功，内容/中文名正确；响应始终 `no-store` | - [ ] 待验证 | （填写：结果/证据链接） | （填写） | （填写） |
+| 8.5.6 | CDN 下载链路与字节一致性（v0.7） | 配置 CDN 后下载 OSS 中文名文件，核对 `/download` 302 Location Host 为 `cdn.iwujiang.cc`；分别经 CDN 与直连 `oss.iwujiang.cc` 下载同一测试小文件并比较 SHA-256（`/tmp` 临时文件验证后删除，不记录完整签名 URL）；用 `Range: bytes=0-1023` 验证 206 与 `Content-Range`；确认 `Content-Disposition: attachment` 与 RFC 5987 中文文件名；删除文件后立即访问 CDN 签名地址应 403/404 | Location Host 为 `cdn.iwujiang.cc`；字节与直连一致、SHA-256 相同；Range 206、中文名正确；`X-Cache: MISS`/`x-swift-cachetime: 0`；删除后旧签名立即失效；未登录 401 | - [ ] 待验证 | （填写：SHA/状态码摘要，脱敏） | （填写） | （填写） |
 
 ### 8.6 删除与 OSS 清理操作
 
 | # | 验证项 | 验证方法 | 预期结果（通过判定） | 结果 | 证据/记录 | 责任人 | 日期 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 8.6.1 | 删除 OSS 测试文件、立即失效与对象删除 | 在界面删除一个 OSS 测试文件并确认；立即检查列表/搜索结果、直接请求详情/`/content`/`/download`/`/signed-url`；查看应用日志中的删除记录；经授权在 OSS 控制台核对 `arkiv/files/...` 对象不存在；确认 `storage_deletion_tasks` 无该测试任务残留 | 删除返回成功（204）；列表与搜索立即消失；详情/预览/下载/签名接口立即 404；OSS 对象被删除（日志 `文件删除完成` 成功，或控制台确认对象不存在）；待删除任务被移除（计数 0）；其他文件/本地文件不受影响 | - [ ] 待验证 | （填写：时间/404 摘要/日志摘要） | （填写） | （填写） |
+| 8.6.1 | 删除 OSS 测试文件、立即失效与对象删除 | 在界面删除一个 OSS 测试文件并确认；立即检查列表/搜索结果、直接请求详情/`/content`/`/download`/`/signed-url`；并访问此前经 CDN 的签名 URL（本地 shell 验证后不保留 URL）确认立即 403/404；查看应用日志中的删除记录；经授权在 OSS 控制台核对 `arkiv/files/...` 对象不存在；确认 `storage_deletion_tasks` 无该测试任务残留 | 删除返回成功（204）；列表与搜索立即消失；详情/预览/下载/签名接口立即 404；OSS 对象被删除（日志 `文件删除完成` 成功，或控制台确认对象不存在）；待删除任务被移除（计数 0）；其他文件/本地文件不受影响 | - [ ] 待验证 | （填写：时间/404 摘要/日志摘要） | （填写） | （填写） |
 | 8.6.2 | 删除失败待办重试机制（异常分支证据） | **生产不模拟 OSS 故障**；核对自动化/9.5 证据：模拟 OSS 故障时删除接口仍 204、数据库记录立即删除、写入 `storage_deletion_tasks`，清理任务按退避重试并在恢复后删除对象/任务；生产只读核对待删除任务数量与日志 `failedDeletionTasks`/`completedDeletionTasks`；如需生产演练须用户授权测试环境/维护窗口 | 删除不因 OSS 临时不可用阻塞或回滚数据库删除；待办持久化、attempts 递增、`next_retry_at` 退避；恢复后 `DeleteObject` 成功并移除任务；只删精确对应对象键，不误删其他对象；失败日志已脱敏；证据记录完整 | - [ ] 待验证 | （填写：SQL 计数/证据链接） | （填写） | （填写） |
 | 8.6.3 | 取消 OSS 上传的 AbortMultipartUpload | 发起多分片 OSS 上传并至少完成 1 片，暂停后点击取消；观察界面与 Network（DELETE 会话）；查看应用日志与只读 DB 会话/分片记录；经授权在 OSS 控制台查看该前缀下无对应未完成分片任务（或记录清理日志/自动化证据） | 取消接口立即返回 204（不等待慢 OSS）；会话变为 CANCELED、分片记录清理；`AbortMultipartUpload` 成功（NoSuchUpload 视为成功）后清空 `oss_upload_id`/`oss_object_key`；无残留分片任务；若首次中止失败则保留信息供后续重试且日志脱敏 | - [ ] 待验证 | （填写：取消结果/日志摘要） | （填写） | （填写） |
 | 8.6.4 | 过期/外部中止会话重试（异常分支证据） | 生产通过清理任务统计与只读 DB 观察：`status in (CANCELED, EXPIRED, FAILED)` 且 `oss_upload_id` 非空的 OSS 会话应逐步减少；`cleanupOssUploadSessions` 日志与 `failedOssAborts`/`abortedOssSessions` 统计正常；外部 Abort/过期 NoSuchUpload 重建场景以自动化/9.5 证据为准，生产不缩短 TTL/不手动 Abort | 过期 OSS 会话被标记 EXPIRED 并重试 Abort；失败保留待清理信息并计数，不无限阻塞/不误删活动会话；NoSuchUpload 视为成功并清空信息；相关分片记录清理；无需人工删 Bucket 对象 | - [ ] 待验证 | （填写：SQL 趋势/日志摘要） | （填写） | （填写） |
@@ -784,7 +789,7 @@ journalctl -u arkiv --since "2026-12-24 00:00:00" --no-pager \
 
 ### 8.10 验证收尾与通过判定
 
-- [ ] §8.1–§8.9 所有适用项均已执行并记录结果；阻塞/未通过项已列明原因、责任人与完成期限（生命周期确认、`response-content-type` 确认、Safari/Firefox、真实短 TTL 长上传自动续期手工复现等未解除项不得标记通过；角色 `oss:GetObject` 与 3000 CORS 已于 2026-12-24 解决并实测）。
+- [ ] §8.1–§8.9 所有适用项均已执行并记录结果；阻塞/未通过项已列明原因、责任人与完成期限（生命周期确认、`response-content-type` 确认、Safari/Firefox、真实短 TTL 长上传自动续期手工复现等未解除项不得标记通过；角色 `oss:GetObject` 与 3000 CORS 已于 2026-12-24 解决并实测；**CDN 真实签名链路、缓存规则最终状态与回退演练为 v0.7 新增未关闭项，不得标记通过**）。
 - [ ] 所有验证测试文件与 OSS 分片/待办已清理，`arkiv/` 下无验证残留；无手工删除 Bucket 对象/数据库记录；证据中无密钥、SecurityToken、Cookie、`.env` 内容或完整签名 URL。
 - [ ] 最终存储模式符合上线决定（OSS 或 LOCAL），`/api/health` 与设置页一致；在下一个清理周期确认 `failedSteps=0`（如验证窗口覆盖清理任务）。
 - [ ] 在 §11.3 填写验证结论、例外与签署记录；如存在阻塞，按第 9 章评估回滚或临时切回 LOCAL，并按用户决策记录。
@@ -803,6 +808,7 @@ journalctl -u arkiv --since "2026-12-24 00:00:00" --no-pager \
 | 新版本缺陷，目标版本仍支持 OSS | §9.2.1–§9.2.3 版本回滚并重新构建 | 先备份并记录 Git 版本；不盲目执行 `db:migrate`（仅向前）；切换代码后重新 `npm ci`、`db:generate`、`build` 并重启；保留 `arkiv/` 对象、待办与 OSS 配置 |
 | 需回滚到不支持 OSS 的旧版本（如 MVP） | §9.2.4：先切 LOCAL → 取消/清理 OSS 会话并确认无 ACTIVE/MERGING 及待 Abort 会话（`CANCELED`/`EXPIRED`/`FAILED` 且 `oss_upload_id` 非空）→ 备份/冻结 → 再切旧版本 | 旧版本不执行 OSS 清理且无法访问 OSS 文件；其通用清理/MERGING 恢复不按 `storage_type` 过滤，残留 OSS 会话可能被改动/删除并丢失待 abort 信息，必须先清理干净；保留 `arkiv/` 对象与 `storage_deletion_tasks` 待办；重新升级后清理继续 |
 | 迁移损坏/需旧 schema | §9.3 与 `docs/DEPLOYMENT.md` 7.4 恢复升级前备份 | 数据库、`data/`、`.env` 必须同一时间点；OSS 对象按 OSS 保护方案核对；恢复后检查 `db:status`、待办与对象一致性 |
+| CDN 链路异常/需回退预览下载直连 | §9.6：删除或清空 `/opt/arkiv/.env` 的 `OSS_CDN_DOMAIN` → 保持 `root:arkiv 640` → 重启 → 验证签名 Host 回退 `https://oss.iwujiang.cc` | 无需改代码/数据；不要改 `oss.iwujiang.cc` 的 CNAME/证书/CORS；如控制台侧停用 CDN 域名，确认不影响直传与直连；真实 CDN 签名验收后再恢复配置 |
 
 ### 9.1 业务回滚：设置页切回 LOCAL（优先、随时可回退）
 
@@ -846,7 +852,7 @@ runuser -u arkiv -- test -r /opt/arkiv/.env && echo "arkiv can read .env"
 ```
 
 - 恢复后 `systemctl restart arkiv`，检查 `/api/health`、设置页快照与测试 OSS 连接（如保留 OSS 配置）；如恢复的是旧 `.env`（旧 AccessKey/旧配置），须确认与当前代码/角色权限一致并做真实上传/预览/下载验证；仅改 `.env` 不需重新构建，但**版本回滚切换代码后必须重新构建**。
-- 若只需回滚 `.env` 中错误项（如错误 OSS 配置），用备份恢复并保持 `root:arkiv 640`；若当前模式为 OSS 且配置非法，应用仍启动但健康检查 503，可登录切回 LOCAL（见 9.1）。
+- 若只需回滚 `.env` 中错误项（如错误 OSS 配置），用备份恢复并保持 `root:arkiv 640`；若当前模式为 OSS 且配置非法，应用仍启动但健康检查 503，可登录切回 LOCAL（见 9.1）。仅回退 CDN 时无需恢复整份 `.env`，删除/清空 `OSS_CDN_DOMAIN` 并重启即可（见 9.6）。
 
 #### 9.2.3 代码版本回滚（目标版本仍支持 OSS 时）
 
@@ -924,6 +930,20 @@ curl -fsS http://127.0.0.1:3000/api/health | python3 -m json.tool
 
 ---
 
+### 9.6 CDN 回退（仅预览/下载读取）
+
+- **适用场景**：CDN 故障、费用异常、配置错误或需要临时直连 OSS 验证；不影响上传、本地存储、列表、删除与清理。
+- **应用侧回退（推荐优先；需用户授权）**：
+  1. 先备份 `/opt/arkiv/.env`（`install -m 600 /opt/arkiv/.env "/root/arkiv-env.backup.$(date -u +%Y%m%dT%H%M%SZ)"`）。
+  2. 删除或清空 `/opt/arkiv/.env` 中 `OSS_CDN_DOMAIN`（保持 `OSS_CUSTOM_DOMAIN=https://oss.iwujiang.cc` 不变）。
+  3. 保持 `chown root:arkiv /opt/arkiv/.env && chmod 640 /opt/arkiv/.env`，确认 `runuser -u arkiv -- test -r /opt/arkiv/.env`。
+  4. `systemctl restart arkiv`，核对 `/api/health` 与设置页「预览 / 下载签名域名」显示「OSS 直连」且为 `https://oss.iwujiang.cc`；做一次预览/下载验证（浏览器 Network 直接请求 `oss.iwujiang.cc`）。
+  5. 上传/续传不受影响（始终走 `https://oss.iwujiang.cc`）；无数据库/文件迁移；之后恢复 `OSS_CDN_DOMAIN=https://cdn.iwujiang.cc` 并重启即可重新走 CDN。
+- **控制台侧回退（可选）**：停用/删除 CDN 加速域名 `cdn.iwujiang.cc`，在云解析删除 `cdn` 的 CNAME；**不要动 `oss` 的 CNAME、`oss.iwujiang.cc` 证书托管、Bucket CORS、Bucket 私有/阻止公共访问或 `arkiv/` 对象**；`cdn` 相关证书/费用提醒记录保留。
+- **不要做**：不要把 `OSS_CUSTOM_DOMAIN` 改为 `https://cdn.iwujiang.cc`（会破坏浏览器分片直传与 CORS）；不要开启 CDN 缓存/私有 Bucket 回源/鉴权作为“修复”；不要修改 Bucket 权限或删除对象。
+
+---
+
 ## 10. 证书续期后续操作与生命周期规则复核提醒
 
 > 本章为上线后的持续运维提醒清单，与 [docs/OSS-PREPARATION.md](./OSS-PREPARATION.md) 5.4/5.5、7、8.5、17 及 [docs/DEPLOYMENT.md](./DEPLOYMENT.md) 8.2/8.3/13.7 保持一致。**证书申请/托管覆盖、生命周期规则查看/修改、RAM/AccessKey/费用提醒设置均须由用户授权或在阿里云控制台执行**；本文档未执行任何控制台操作。
@@ -935,7 +955,7 @@ curl -fsS http://127.0.0.1:3000/api/health | python3 -m json.tool
 - **续期与后续操作（按 OSS-PREPARATION 5.5 执行；用户授权/操作）**：
   1. **确认当前到期时间**：OSS 控制台 → Bucket 配置 → 域名管理 → `oss.iwujiang.cc` 证书托管，或 `openssl` 命令（见下）核对 `notAfter`；记录旧证书到期日。
   2. **申请新免费证书**：数字证书管理服务控制台领取个人测试证书（免费版），证书绑定域名填 `oss.iwujiang.cc`（单域名，需完全一致）；完成 DNS 验证（优先自动 DNS 验证；手动 TXT 记录沿用控制台值，签发后可清理手动记录，自动 `_dnsauth.oss` 记录保留），等待状态变为「已签发」，记录新证书到期日（约 90 天后）。
-  3. **OSS 证书托管覆盖**：Bucket 配置 → 域名管理 → `oss.iwujiang.cc` → 证书托管 → 选择**新签发**证书 → 上传/上传并覆盖/确定（以控制台文案为准）；等待数分钟生效；不需要重新绑定域名或修改 CNAME，不配置 CDN。旧证书先保留至新证书确认生效后再删除（可选）。
+  3. **OSS 证书托管覆盖**：Bucket 配置 → 域名管理 → `oss.iwujiang.cc` → 证书托管 → 选择**新签发**证书 → 上传/上传并覆盖/确定（以控制台文案为准）；等待数分钟生效；不需要重新绑定域名或修改 CNAME，不把 `oss.iwujiang.cc` 绑定到 CDN（独立 `cdn.iwujiang.cc` 的证书在 CDN 控制台按 `docs/CDN-ACCELERATION.md` 2.3 维护）。旧证书先保留至新证书确认生效后再删除（可选）。
   4. **验证 HTTPS 与业务链路**：
      - 执行下方 `openssl` 命令，确认 `subject` 为 `CN=oss.iwujiang.cc`、`notAfter` 为新到期日；
      - 无痕窗口访问 `https://oss.iwujiang.cc` 或新签发的签名 URL（不记录完整 URL），确认无证书告警/混合内容错误；
@@ -953,8 +973,8 @@ openssl s_client -connect oss.iwujiang.cc:443 -servername oss.iwujiang.cc </dev/
 
 | # | 持续运维提醒项 | 检查/操作 | 通过判定 | 结果 | 证据/记录 | 责任人 | 日期 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 10.1 | 证书续期提醒已设置 | 在日历/提醒事项设置 2027-02-20 开始申请、2027-03-15 前完成托管；核对当前 `notAfter` | 两次提醒存在并可追溯；当前证书到期日与记录一致（2027-03-22 23:59） | - [ ] 待确认 | （填写：提醒截图/notAfter） | （填写） | （填写） |
-| 10.2 | 新证书申请与托管完成（到期前） | 按 OSS-PREPARATION 5.5 申请 `oss.iwujiang.cc` 新证书并覆盖 OSS 证书托管；核对新证书状态、到期日与托管显示 | 新证书已签发并完成托管；控制台显示新到期日；旧证书在确认生效前保留 | - [ ] 待确认 | （填写：新到期日/操作日期） | （填写） | （填写） |
+| 10.1 | 双证书续期提醒已设置 | 在日历/提醒事项设置 `oss.iwujiang.cc`：2027-02-20 开始申请、2027-03-15 前完成托管；`cdn.iwujiang.cc`：2027-02-25 开始关注、2027-03-20 前完成 CDN 证书部署；核对当前 `notAfter` | 两次（两域共四次）提醒存在并可追溯；当前 `oss.iwujiang.cc` 到期 2027-03-22 23:59、`cdn.iwujiang.cc` 到期 2027-03-29 07:59:59 与记录一致 | - [ ] 待确认 | （填写：提醒截图/notAfter） | （填写） | （填写） |
+| 10.2 | 新证书申请与托管完成（到期前） | 按 OSS-PREPARATION 5.5 申请 `oss.iwujiang.cc` 新证书并覆盖 OSS 证书托管；按 `docs/CDN-ACCELERATION.md` 2.3 为 `cdn.iwujiang.cc` 申请新证书并在 CDN HTTPS 配置部署；核对状态/到期日 | 两域名新证书均已签发并部署；控制台显示新到期日；旧证书在确认生效前保留；续期不影响 `oss.iwujiang.cc` 直传与 CDN 预览/下载 | - [ ] 待确认 | （填写：新到期日/操作日期） | （填写） | （填写） |
 | 10.3 | 续期后验证与下一轮提醒 | `openssl` 核对线上证书；无痕访问 HTTPS；真实上传/预览/下载验证；更新提醒 | `notAfter` 为新日期；HTTPS 无告警；上传（直传自定义域名）/预览 Range/下载 302 正常；新提醒已按新到期日设置 | - [ ] 待确认 | （填写：验证摘要/提醒日期） | （填写） | （填写） |
 
 ### 10.2 Bucket 生命周期规则复核提醒
@@ -978,17 +998,18 @@ openssl s_client -connect oss.iwujiang.cc:443 -servername oss.iwujiang.cc </dev/
   - 轮换步骤：RAM 控制台禁用旧 AK（泄露时优先禁用）→ 生成新 AK 并保存到安全位置 → 更新本地 `.env` 与服务器 `/opt/arkiv/.env`（保持 `root:arkiv 640`，先备份 600）→ 重启 `arkiv` → 设置页 `测试 OSS 连接` + 真实上传/预览/下载验证 → 确认旧 AK 失效（`InvalidAccessKeyId`/签名错误类）→ 删除旧 AK 及回收站彻底删除（按需）→ 删除含明文密钥的 CSV/临时记录。禁用/删除旧 AK 后，已签发 STS 临时凭证在有效期内（≤1 小时）可能仍可用，到期失效。
   - 轮换或修改 `.env` 后需重新验证角色权限与真实业务（连接测试不验证角色 `oss:GetObject`），并按第 8 章抽查日志无密钥。
 - **角色与权限复核**：每次 RAM 策略/角色/域名/Bucket 调整后，核对 `arkiv-oss-upload-role` 仍具备最小权限：`oss:PutObject`、`oss:GetObject`（签名预览/下载必需）、`oss:AbortMultipartUpload`、`oss:ListParts`；本地 `dev/` 与生产 `arkiv/` 共用 Bucket/角色，Resource 保持 `acs:oss:*:*:arkiv-files-prod-7k2m/*`（如拆分独立生产角色/Bucket 才收紧到 `arkiv/*`；不要误收紧导致本地直传/预览失效）；不授予 `oss:DeleteObject`、`oss:ListObjects`、`oss:ListBuckets` 或 Bucket 管理权限；信任当前账号、最大会话 1 小时；不绑定 `arkiv-oss-app-policy`；上传 Session Policy 仅单对象 `PutObject`、签名 Session Policy 仅单对象 `GetObject`，不得放宽。变更后复验上传/预览/下载与无 403。
-- **预算与用量提醒**：在阿里云费用中心确认月度预算/余额提醒已设置并保存（阈值/通知人按团队要求）；每月查看 OSS 存储容量、请求次数（Put/Get/Delete/List 等）、流量与费用；关注碎片清理（生命周期 + 应用清理）与异常请求/费用；CDN 保持不配置、Bucket 保持私有/阻止公共访问/版本控制关闭、防盗链保持 10.1 确认状态；如费用/请求异常，先查访问日志/OSS 监控/RAM 权限，不要随意放开公共读或 CDN。
+- **预算与用量提醒**：在阿里云费用中心确认月度预算/余额提醒已设置并保存（阈值/通知人按团队要求）；每月查看 OSS 存储容量、请求次数（Put/Get/Delete/List 等）、流量与费用；关注碎片清理（生命周期 + 应用清理）与异常请求/费用；CDN 仅预览/下载读取（0 秒不缓存，产生 CDN 流量 + OSS 回源费用，如成本不可接受可清空 `OSS_CDN_DOMAIN` 回退见 §9.6）；Bucket 保持私有/阻止公共访问/版本控制关闭、防盗链保持 10.1 确认状态；如费用/请求异常，先查访问日志/OSS 与 CDN 用量/RAM 权限，不要随意放开公共读或开启 CDN 缓存。
 - **提醒汇总**：
 
 | 频率/时间 | 提醒事项 | 关联依据 |
 | --- | --- | --- |
 | 2027-02-20 | 开始申请 `oss.iwujiang.cc` 新免费证书 | OSS-PREPARATION 5.5、本章 10.1 |
 | 2027-03-15 前 | 完成新证书 OSS 托管覆盖并验证 | OSS-PREPARATION 5.5、本章 10.1 |
-| 2027-03-22 23:59 | 当前证书到期（到期前须完成续期） | OSS-PREPARATION 5.4/5.5、DEPLOYMENT 13.7 |
+| 2027-03-22 23:59 | `oss.iwujiang.cc` 当前证书到期（到期前须完成续期） | OSS-PREPARATION 5.4/5.5、DEPLOYMENT 13.7 |
+| 2027-02-25 / 2027-03-20 | 开始关注 / 完成部署 `cdn.iwujiang.cc` 新证书（`cert-3jzxf` 到期 2027-03-29 07:59:59） | CDN-ACCELERATION 2.3、DEPLOYMENT 13.7 |
 | 每月 | 检查 `/api/health`、`certbot renew --dry-run`、`oss.iwujiang.cc` 到期日、OSS 用量/费用与预算提醒、备份成功、日志敏感计数 | DEPLOYMENT 8.2/8.3、本章 10.3 |
-| 每季度 | 复核生命周期规则（文件执行策略关闭、碎片 7 天）、Bucket 私有/阻止公共访问/版本控制/CORS/防盗链/CDN、RAM 用户/角色权限（含 `oss:GetObject`）、AccessKey 轮换评估、备份恢复演练 | DEPLOYMENT 8.3、OSS-PREPARATION 7/8、本章 10.2/10.3 |
-| 每次变更后（`.env`/RAM/CORS/域名/Bucket/代码升级） | 设置页测试连接、真实上传/预览/下载/删除验证、健康检查与日志脱敏抽查 | DEPLOYMENT 4.2/8.3/13、第 8 章 |
+| 每季度 | 复核生命周期规则（文件执行策略关闭、碎片 7 天）、Bucket 私有/阻止公共访问/版本控制/CORS/防盗链、CDN 回源/Range/0 秒缓存/忽略参数/私有 Bucket 回源关闭/CORS 透传/证书、RAM 用户/角色权限（含 `oss:GetObject`）、AccessKey 轮换评估、备份恢复演练 | DEPLOYMENT 8.3、OSS-PREPARATION 7/8、本章 10.2/10.3 |
+| 每次变更后（`.env`/RAM/CORS/域名/Bucket/CDN/代码升级） | 设置页测试连接、真实上传/预览/下载/删除验证、CDN 签名 Host 与 `X-Cache: MISS` 核对、健康检查与日志脱敏抽查 | DEPLOYMENT 4.2/8.3/13、第 8 章 |
 
 ---
 

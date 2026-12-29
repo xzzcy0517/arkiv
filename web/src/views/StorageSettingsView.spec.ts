@@ -45,6 +45,8 @@ const FULL_SNAPSHOT: OssConfigSnapshot = {
   useInternalEndpoint: false,
   internalEndpointConfigured: true,
   customDomain: 'https://oss.iwujiang.cc',
+  cdnDomain: null,
+  signedUrlDomain: 'https://oss.iwujiang.cc',
   uploadPrefix: 'arkiv/',
   accessKeyConfigured: true,
   roleArn: 'acs:ram::1234567890123456:role/arkiv-oss-upload-role',
@@ -211,6 +213,9 @@ describe('系统存储设置页面展示', () => {
     );
     expect(text).toContain('自定义访问域名');
     expect(text).toContain('https://oss.iwujiang.cc');
+    expect(text).toContain('预览 / 下载签名域名');
+    expect(wrapper.find('.signed-url-source-tag').text()).toBe('OSS 直连');
+    expect(text).toContain('未配置 OSS_CDN_DOMAIN');
     expect(text).toContain('上传前缀');
     expect(text).toContain('arkiv/');
     expect(text).toContain('acs:ram::1234567890123456:role/arkiv-oss-upload-role');
@@ -272,6 +277,43 @@ describe('系统存储设置页面展示', () => {
     assertNoSecretRendered(wrapper);
   });
 
+  it('配置 OSS_CDN_DOMAIN 时展示 CDN 加速域名与生效签名域名，上传域名保持不变', async () => {
+    const snapshot: OssConfigSnapshot = {
+      ...FULL_SNAPSHOT,
+      cdnDomain: 'https://cdn.iwujiang.cc',
+      signedUrlDomain: 'https://cdn.iwujiang.cc',
+    };
+    mocks.getStorageSettings.mockResolvedValueOnce(
+      withLeakedSecretFields(
+        makeSettings({
+          mode: 'OSS',
+          ready: true,
+          oss: {
+            complete: true,
+            valid: true,
+            missingVariables: [],
+            issues: [],
+            snapshot,
+          },
+        }),
+      ),
+    );
+
+    const wrapper = mountView();
+    await flushPromises();
+
+    const text = wrapper.text();
+    expect(text).toContain('自定义访问域名');
+    expect(text).toContain('https://oss.iwujiang.cc');
+    expect(wrapper.find('.signed-url-source-tag').text()).toBe('CDN 加速');
+    expect(text).toContain('预览 / 下载签名域名');
+    expect(text).toContain('https://cdn.iwujiang.cc');
+    expect(text).toContain('已配置 OSS_CDN_DOMAIN');
+    expect(text).toContain('上传仍直传自定义访问域名');
+
+    assertNoSecretRendered(wrapper);
+  });
+
   it('本地模式下 OSS 配置缺项时展示缺失变量与未配置项，不显示 OSS 异常横幅', async () => {
     const missingVariables: OssRequiredVariable[] = [
       'OSS_REGION',
@@ -287,6 +329,8 @@ describe('系统存储设置页面展示', () => {
       useInternalEndpoint: false,
       internalEndpointConfigured: false,
       customDomain: null,
+      cdnDomain: null,
+      signedUrlDomain: null,
       uploadPrefix: 'dev/',
       accessKeyConfigured: false,
       roleArn: null,
@@ -346,6 +390,8 @@ describe('系统存储设置页面展示', () => {
       ...FULL_SNAPSHOT,
       region: null,
       customDomain: null,
+      cdnDomain: null,
+      signedUrlDomain: null,
       accessKeyConfigured: false,
     };
     mocks.getStorageSettings.mockResolvedValueOnce(

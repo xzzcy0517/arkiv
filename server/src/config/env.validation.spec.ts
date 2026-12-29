@@ -57,6 +57,7 @@ describe('validateEnvironment', () => {
     expect(env.OSS_INTERNAL_ENDPOINT).toBeUndefined();
     expect(env.OSS_USE_INTERNAL_ENDPOINT).toBe(false);
     expect(env.OSS_CUSTOM_DOMAIN).toBeUndefined();
+    expect(env.OSS_CDN_DOMAIN).toBeUndefined();
     expect(env.OSS_ACCESS_KEY_ID).toBeUndefined();
     expect(env.OSS_ACCESS_KEY_SECRET).toBeUndefined();
     expect(env.OSS_ROLE_ARN).toBeUndefined();
@@ -117,6 +118,7 @@ describe('validateEnvironment', () => {
       OSS_INTERNAL_ENDPOINT: undefined,
       OSS_USE_INTERNAL_ENDPOINT: false,
       OSS_CUSTOM_DOMAIN: undefined,
+      OSS_CDN_DOMAIN: undefined,
       OSS_ACCESS_KEY_ID: undefined,
       OSS_ACCESS_KEY_SECRET: undefined,
       OSS_ROLE_ARN: undefined,

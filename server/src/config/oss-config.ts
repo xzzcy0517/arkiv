@@ -33,7 +33,8 @@ export type OssVariableName =
   | 'OSS_USE_INTERNAL_ENDPOINT'
   | 'OSS_UPLOAD_PREFIX'
   | 'OSS_STS_DURATION_SECONDS'
-  | 'OSS_SIGNED_URL_TTL_SECONDS';
+  | 'OSS_SIGNED_URL_TTL_SECONDS'
+  | 'OSS_CDN_DOMAIN';
 
 export interface OssConfigIssue {
   variable: OssVariableName;
@@ -59,6 +60,7 @@ export interface OssConfig {
   internalEndpoint: string | undefined;
   useInternalEndpoint: boolean;
   customDomain: string | undefined;
+  cdnDomain: string | undefined;
   accessKeyId: string | undefined;
   accessKeySecret: string | undefined;
   roleArn: string | undefined;
@@ -286,6 +288,19 @@ export function parseOssConfig(raw: RawEnv, options: ParseOssConfigOptions = {})
     missing,
     issues,
   );
+  const rawCdnDomain = readRawText(raw, 'OSS_CDN_DOMAIN');
+  let cdnDomain: string | undefined;
+  if (rawCdnDomain !== undefined) {
+    const parsedCdnDomain = rawCdnDomain.endsWith('/') ? null : parseOriginUrl(rawCdnDomain, true);
+    if (parsedCdnDomain === null) {
+      issues.push({
+        variable: 'OSS_CDN_DOMAIN',
+        rule: '必须是合法的 HTTPS 地址且不带结尾 /（不包含路径、查询或认证信息）',
+      });
+    } else {
+      cdnDomain = parsedCdnDomain;
+    }
+  }
   const accessKeyId = readRequiredOssText(
     raw,
     'OSS_ACCESS_KEY_ID',
@@ -382,6 +397,7 @@ export function parseOssConfig(raw: RawEnv, options: ParseOssConfigOptions = {})
       internalEndpoint,
       useInternalEndpoint,
       customDomain,
+      cdnDomain,
       accessKeyId,
       accessKeySecret,
       roleArn,

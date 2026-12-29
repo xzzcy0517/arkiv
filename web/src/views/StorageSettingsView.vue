@@ -447,7 +447,36 @@ onMounted(() => {
               {{ settings.oss.snapshot.customDomain }}
             </span>
             <span v-else class="config-empty">未配置</span>
-            <div class="field-hint">浏览器直传、预览与下载签名 URL 使用的 HTTPS 域名。</div>
+            <div class="field-hint">
+              浏览器分片直传使用的 HTTPS 域名；未配置 CDN 时也用于预览与下载签名 URL。
+            </div>
+          </el-descriptions-item>
+
+          <el-descriptions-item label="预览 / 下载签名域名">
+            <div class="config-inline endpoint-line">
+              <el-tag
+                size="small"
+                :type="settings.oss.snapshot.cdnDomain ? 'success' : 'info'"
+                effect="plain"
+                class="signed-url-source-tag"
+              >
+                {{ settings.oss.snapshot.cdnDomain ? 'CDN 加速' : 'OSS 直连' }}
+              </el-tag>
+              <span v-if="settings.oss.snapshot.signedUrlDomain" class="config-value">
+                {{ settings.oss.snapshot.signedUrlDomain }}
+              </span>
+              <span v-else class="config-empty">未配置</span>
+            </div>
+            <div class="field-hint">
+              <template v-if="settings.oss.snapshot.cdnDomain">
+                已配置 OSS_CDN_DOMAIN，预览/下载签名 URL 与 302 跳转使用 CDN
+                域名；上传仍直传自定义访问域名。
+              </template>
+              <template v-else>
+                未配置 OSS_CDN_DOMAIN，签名 URL 回退自定义访问域名；配置 CDN
+                后仅影响预览/下载读取，不影响上传。
+              </template>
+            </div>
           </el-descriptions-item>
 
           <el-descriptions-item label="上传前缀">

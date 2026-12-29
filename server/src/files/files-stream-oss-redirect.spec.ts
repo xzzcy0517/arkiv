@@ -35,6 +35,7 @@ const TEMP_ACCESS_KEY_ID = 'STS.streamOssTempAccessKeyId';
 const TEMP_ACCESS_KEY_SECRET = 'stream-oss-temp-secret-marker';
 const TEMP_SECURITY_TOKEN = 'stream-oss-temp-token+/=marker';
 const CUSTOM_DOMAIN = 'https://oss.stream-oss-test.example.com';
+const CDN_DOMAIN = 'https://cdn.stream-oss-test.example.com';
 const UPLOAD_PREFIX = 'dev/';
 const STS_DURATION_SECONDS = 3600;
 const SIGNED_URL_TTL_SECONDS = 1800;
@@ -48,6 +49,7 @@ const OSS_ENV: Record<string, string> = {
   OSS_INTERNAL_ENDPOINT: 'https://oss-cn-shenzhen-internal.aliyuncs.com',
   OSS_USE_INTERNAL_ENDPOINT: 'false',
   OSS_CUSTOM_DOMAIN: CUSTOM_DOMAIN,
+  OSS_CDN_DOMAIN: CDN_DOMAIN,
   OSS_ACCESS_KEY_ID: PERMANENT_ACCESS_KEY_ID,
   OSS_ACCESS_KEY_SECRET: PERMANENT_ACCESS_KEY_SECRET,
   OSS_ROLE_ARN: ROLE_ARN,
@@ -344,7 +346,7 @@ describe('OSS /content 与 /download 的 302 兼容行为', () => {
     expect(location).toMatch(/^[\x20-\x7e]+$/);
     const url = new URL(location);
     expect(url.protocol).toBe('https:');
-    expect(url.origin).toBe(CUSTOM_DOMAIN);
+    expect(url.origin).toBe(CDN_DOMAIN);
     expect(url.pathname).toBe(`/${expected.objectKey}`);
     expect(url.searchParams.get('OSSAccessKeyId')).toBe(TEMP_ACCESS_KEY_ID);
     expect(url.searchParams.get('OSSAccessKeyId')?.startsWith('STS.')).toBe(true);
@@ -724,6 +726,7 @@ describe('OSS /content 与 /download 的 302 兼容行为', () => {
       expectResponseSanitized(res, [
         file.storageKey,
         CUSTOM_DOMAIN,
+        CDN_DOMAIN,
         TEMP_ACCESS_KEY_ID,
         TEMP_SECURITY_TOKEN,
         'OSSAccessKeyId=',
@@ -744,7 +747,7 @@ describe('OSS /content 与 /download 的 302 兼容行为', () => {
 
     expect(stsFake.calls).toHaveLength(0);
     expect(ossFake.calls).toHaveLength(svgFiles.length * 2);
-    const proxyLogs = expectLogsSanitized([...storageKeys, CUSTOM_DOMAIN]);
+    const proxyLogs = expectLogsSanitized([...storageKeys, CUSTOM_DOMAIN, CDN_DOMAIN]);
     expect(proxyLogs).toContain('"operation":"proxySvg"');
     expect(proxyLogs).toContain('"storageType":"OSS"');
     expect(proxyLogs).toContain('"outcome":"success"');
@@ -765,7 +768,7 @@ describe('OSS /content 与 /download 的 302 兼容行为', () => {
     expectStsCallForObject(0, standardSvg.storageKey);
     expect(ossFake.calls).toHaveLength(svgFiles.length * 2);
     // 下载签名成功日志允许记录随机 objectKey（需求 7.6），但不得出现签名 URL/凭证。
-    expectLogsSanitized([CUSTOM_DOMAIN, downloadLocation]);
+    expectLogsSanitized([CUSTOM_DOMAIN, CDN_DOMAIN, downloadLocation]);
   });
 
   it('STS 失败时 /content 与 /download 返回脱敏 OSS_STS_FAILED，不返回 Location 且日志不含签名 URL/凭证', async () => {

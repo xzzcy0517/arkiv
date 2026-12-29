@@ -179,6 +179,31 @@ describe('OssSignedUrlService（STS 临时凭证签名 URL）', () => {
     });
   });
 
+  it('配置 OSS_CDN_DOMAIN 时使用 CDN Host 签名，未配置时回退 OSS_CUSTOM_DOMAIN', async () => {
+    const objectKey = 'dev/files/session-cdn/8f3c2a9e-0b7d-4c5e-9a1f-1234567890ab.bin';
+    const cdnSigner = createSigner({ OSS_CDN_DOMAIN: 'https://cdn.iwujiang.cc' });
+    const cdnResult = await cdnSigner.createSignedUrl({ objectKey, purpose: 'download' });
+    const cdnUrl = new URL(cdnResult.url);
+    const expires = expectedExpires(600);
+    expect(cdnUrl.protocol).toBe('https:');
+    expect(cdnUrl.origin).toBe('https://cdn.iwujiang.cc');
+    expect(cdnUrl.host).toBe('cdn.iwujiang.cc');
+    expect(cdnUrl.pathname).toBe(`/${objectKey}`);
+    expect(cdnUrl.searchParams.get('response-content-disposition')).toBe('attachment');
+    expect(cdnUrl.searchParams.get('Signature')).toBe(
+      expectedSignature({ objectKey, expires, disposition: 'attachment' }),
+    );
+    expectNoCredentialsIn(cdnResult);
+
+    const fallbackSigner = createSigner();
+    const fallbackResult = await fallbackSigner.createSignedUrl({ objectKey, purpose: 'download' });
+    const fallbackUrl = new URL(fallbackResult.url);
+    expect(fallbackUrl.origin).toBe(CUSTOM_DOMAIN);
+    expect(fallbackUrl.searchParams.get('Signature')).toBe(
+      expectedSignature({ objectKey, expires, disposition: 'attachment' }),
+    );
+  });
+
   it('preview：内联响应、显式响应类型覆盖可选；不传类型时默认不覆盖 response-content-type', async () => {
     const signer = createSigner();
     const objectKey = 'dev/files/session-1/manual.pdf';
@@ -506,7 +531,7 @@ describe('OssSignedUrlService（STS 临时凭证签名 URL）', () => {
     const stsClient = createStsFake();
     const baseOptions = {
       bucket: BUCKET,
-      customDomain: CUSTOM_DOMAIN,
+      signedUrlDomain: CUSTOM_DOMAIN,
       defaultTtlSeconds: 600,
       stsDurationSeconds: 3600,
       stsClient,
@@ -516,11 +541,11 @@ describe('OssSignedUrlService（STS 临时凭证签名 URL）', () => {
       {},
       { ...baseOptions, stsClient: undefined },
       { ...baseOptions, bucket: undefined },
-      { ...baseOptions, customDomain: undefined },
-      { ...baseOptions, customDomain: 'http://oss.iwujiang.cc' },
-      { ...baseOptions, customDomain: 'https://oss.iwujiang.cc/files' },
-      { ...baseOptions, customDomain: 'https://oss.iwujiang.cc?x=1' },
-      { ...baseOptions, customDomain: 'https://user:pass@oss.iwujiang.cc' },
+      { ...baseOptions, signedUrlDomain: undefined },
+      { ...baseOptions, signedUrlDomain: 'http://oss.iwujiang.cc' },
+      { ...baseOptions, signedUrlDomain: 'https://oss.iwujiang.cc/files' },
+      { ...baseOptions, signedUrlDomain: 'https://oss.iwujiang.cc?x=1' },
+      { ...baseOptions, signedUrlDomain: 'https://user:pass@oss.iwujiang.cc' },
       { ...baseOptions, bucket: 'bad/bucket' },
     ];
     for (const options of configCases) {

@@ -46,6 +46,7 @@ const OSS_ENV: Record<string, string> = {
   OSS_INTERNAL_ENDPOINT: 'https://oss-cn-shenzhen-internal.aliyuncs.com',
   OSS_USE_INTERNAL_ENDPOINT: 'false',
   OSS_CUSTOM_DOMAIN: CUSTOM_DOMAIN,
+  OSS_CDN_DOMAIN: 'https://cdn.iwujiang.cc',
   OSS_ACCESS_KEY_ID: PERMANENT_ACCESS_KEY_ID,
   OSS_ACCESS_KEY_SECRET: PERMANENT_ACCESS_KEY_SECRET,
   OSS_ROLE_ARN: ROLE_ARN,

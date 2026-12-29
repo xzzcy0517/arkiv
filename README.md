@@ -2,7 +2,7 @@
 
 内部使用的**文档资源管理系统**（简体中文、PC 端浏览器）：超级管理员与子管理员登录后，可上传任意类型文件、集中管理、在线预览常见文件、下载源文件并删除文件；超级管理员可管理子管理员账号与系统存储设置（本地磁盘 / 阿里云 OSS 双存储）。
 
-> 当前仓库状态：MVP（阶段 0–7）与「本地 / OSS 双存储扩展」（需求文档 v0.6）均已实现；自动化测试使用 mock/stub 的 OSS/STS 客户端，不依赖真实密钥与网络。真实 OSS 联调（`dev/` 前缀）已验证上传/续传/完成/预览/下载/删除/清理与本地回归；**2026-12-24 已补充角色 `arkiv-oss-upload-role` 的 `oss:GetObject` 与 Bucket CORS 的本地 3000 来源**，真实 OSS 预览/下载与 Chrome/Edge 3000 同源直传均复验通过（见「常见问题」）。需求见 [需求文档.md](./需求文档.md)（v0.6 已确认版）；阶段任务与交付记录见 [TODO.md](./TODO.md) 与 `docs/handoffs/`；MVP 历史需求/任务/交接文档已归档至 [docs/archive/mvp-v0.4/](./docs/archive/mvp-v0.4/README.md)。生产部署与运维方案见 [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md)，阿里云 OSS 控制台前期准备见 [docs/OSS-PREPARATION.md](./docs/OSS-PREPARATION.md)。技术实现按生产可用标准建设：MySQL 8 + NestJS + Prisma + Vue 3 + Vite，大文件分片上传（本地流式 / OSS 浏览器直传）、断点续传、流式合并/下载/Range、Web Worker 哈希与 CRC64、过期清理定时任务等。
+> 当前仓库状态：MVP（阶段 0–7）与「本地 / OSS 双存储扩展」（需求文档 v0.6，已归档）均已实现；**2026-12-29 起新增 OSS CDN 加速扩展（需求文档 v0.7）**：预览/下载签名 URL 与 302 跳转使用 CDN 加速域名 `https://cdn.iwujiang.cc`（`OSS_CDN_DOMAIN`，未配置/留空回退 `https://oss.iwujiang.cc`），上传仍直传 `https://oss.iwujiang.cc`，CDN 控制台配置与验证见 [docs/CDN-ACCELERATION.md](./docs/CDN-ACCELERATION.md)（2026-12-30 已用本地 `.env` + `dev/` 对象实测真实签名 URL 经 CDN：预览 200/字节一致/Range 206/中文名/篡改 403/删除后 404/不缓存/CORS；浏览器整链路与生产部署仍待验收）。自动化测试使用 mock/stub 的 OSS/STS 客户端，不依赖真实密钥、网络或 CDN；真实 OSS 联调（`dev/` 前缀）已验证上传/续传/完成/预览/下载/删除/清理与本地回归；**2026-12-24 已补充角色 `arkiv-oss-upload-role` 的 `oss:GetObject` 与 Bucket CORS 的本地 3000 来源**，真实 OSS 预览/下载与 Chrome/Edge 3000 同源直传均复验通过（见「常见问题」）。需求见 [需求文档.md](./需求文档.md)（v0.7 已确认版）；阶段任务与交付记录见 [TODO.md](./TODO.md) 与 `docs/handoffs/`；v0.6 与 MVP 历史需求/任务/交接文档已归档至 [docs/archive/oss-v0.6/](./docs/archive/oss-v0.6/README.md)、[docs/archive/mvp-v0.4/](./docs/archive/mvp-v0.4/README.md)。生产部署与运维方案见 [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md)，阿里云 OSS 控制台前期准备见 [docs/OSS-PREPARATION.md](./docs/OSS-PREPARATION.md)，CDN 配置手册见 [docs/CDN-ACCELERATION.md](./docs/CDN-ACCELERATION.md)。技术实现按生产可用标准建设：MySQL 8 + NestJS + Prisma + Vue 3 + Vite，大文件分片上传（本地流式 / OSS 浏览器直传）、断点续传、流式合并/下载/Range、Web Worker 哈希与 CRC64、过期清理定时任务等。
 
 ## 功能概览
 
@@ -140,7 +140,7 @@ npm run start          # 启动 NestJS（默认端口 3000，同时托管前端�
 - Bucket CORS 来源精确列出生产与本地开发 Origin（当前已含 `https://arkiv.iwujiang.cc`、`http://localhost:5173`、`http://127.0.0.1:5173`、`http://localhost:3000`、`http://127.0.0.1:3000`，见下文「本地开发直传 OSS」），Methods 包含 GET/POST/PUT/DELETE/HEAD，允许 Headers 使用 `*`，暴露 `ETag`、`Content-Range`、`Accept-Ranges`、`Content-Length`、`Content-Disposition`、`x-oss-request-id`，勾选 `Vary: Origin`。
 - RAM 用户 `arkiv-oss-app`：仅具备调用 STS `AssumeRole` 与服务端 OSS 操作所需的最小权限（`arkiv-oss-app-policy` 已含 `PutObject`/`GetObject`/`DeleteObject`/`AbortMultipartUpload`/`ListParts`/`ListMultipartUploads` 与限定角色的 `sts:AssumeRole`）；AccessKey 仅保存在服务端 `.env`。
 - RAM 角色 `arkiv-oss-upload-role`：具备 `oss:PutObject`、`oss:GetObject`、`oss:AbortMultipartUpload`、`oss:ListParts`（**2026-12-24 已补充 `oss:GetObject` 并完成真实预览/下载复验**；本地 `dev/` 与生产 `arkiv/` 共用 Bucket/角色时资源保持 `acs:oss:*:*:arkiv-files-prod-7k2m/*`，如拆分独立角色/Bucket 再收紧）。浏览器直传的 Session Policy 仅授予当前对象键的 `oss:PutObject`，签名 URL 的 Session Policy 仅授予当前对象键的 `oss:GetObject`。角色策略 JSON 与验收记录见 `docs/OSS-PREPARATION.md` 8.3。
-- 生命周期规则：确认已保存「7 天清理未完成碎片、不删除正常文件」；不配置 CDN、不开启公共读前缀。
+- 生命周期规则：确认已保存「7 天清理未完成碎片、不删除正常文件」；不开启公共读前缀。CDN 仅用于 OSS 预览/下载读取（0 秒不缓存、私有 Bucket 回源关闭、CDN 鉴权关闭，见 [docs/CDN-ACCELERATION.md](./docs/CDN-ACCELERATION.md)），上传仍直传 `https://oss.iwujiang.cc`。
 
 ### 2. 配置 `.env`
 
@@ -153,6 +153,8 @@ OSS_ENDPOINT=https://oss-cn-shenzhen.aliyuncs.com
 OSS_INTERNAL_ENDPOINT=https://oss-cn-shenzhen-internal.aliyuncs.com
 OSS_USE_INTERNAL_ENDPOINT=false
 OSS_CUSTOM_DOMAIN=https://oss.iwujiang.cc
+# 可选：预览/下载签名 URL 的 CDN 加速域名；留空/未配置回退 OSS_CUSTOM_DOMAIN，上传不受影响
+OSS_CDN_DOMAIN=https://cdn.iwujiang.cc
 OSS_ACCESS_KEY_ID=<RAM 用户 AccessKey ID>
 OSS_ACCESS_KEY_SECRET=<RAM 用户 AccessKey Secret>
 OSS_ROLE_ARN=acs:ram::<账号ID>:role/arkiv-oss-upload-role
@@ -161,16 +163,16 @@ OSS_STS_DURATION_SECONDS=3600
 OSS_SIGNED_URL_TTL_SECONDS=3600
 ```
 
-- **Endpoint 选择**：服务端调用 OSS API 在 `OSS_USE_INTERNAL_ENDPOINT=false` 时使用公网 `OSS_ENDPOINT`（本地开发），为 `true` 时使用 `OSS_INTERNAL_ENDPOINT`（仅生产同地域 ECS，必须配置合法内网 Endpoint）；**浏览器直传、签名 URL、预览/下载始终使用 `OSS_CUSTOM_DOMAIN`**，不使用 Bucket 默认 `*.aliyuncs.com` 域名。
+- **Endpoint 选择**：服务端调用 OSS API 在 `OSS_USE_INTERNAL_ENDPOINT=false` 时使用公网 `OSS_ENDPOINT`（本地开发），为 `true` 时使用 `OSS_INTERNAL_ENDPOINT`（仅生产同地域 ECS，必须配置合法内网 Endpoint）；**浏览器直传始终使用 `OSS_CUSTOM_DOMAIN`**；**预览/下载签名 URL 与 302 跳转使用生效签名域名 `OSS_CDN_DOMAIN ?? OSS_CUSTOM_DOMAIN`**（当前为 `https://cdn.iwujiang.cc`，未配置/留空回退 `https://oss.iwujiang.cc`），均不使用 Bucket 默认 `*.aliyuncs.com` 域名。`OSS_CDN_DOMAIN` 必须为 HTTPS origin（不带结尾 `/`、路径、查询或认证信息），未配置不影响 OSS 模式就绪，配置非法会作为 OSS 配置问题使 OSS 模式不就绪（应用仍启动、可修复或切回 LOCAL）。
 - **前缀隔离**：本地开发使用 `dev/`，生产环境（`NODE_ENV=production`）必须使用 `arkiv/`（未设置时生产默认 `arkiv/`；设为其他值会被校验拒绝）。前缀会规范化为去掉开头 `/`、补结尾 `/`，拒绝 `..`、控制字符、空字符及 `* ? \ #`。
-- **必填与校验**：仅 OSS 模式需要必填项齐全且格式合法；LOCAL 模式下 OSS 变量可留空，填写则校验格式。校验错误只输出变量名与规则，不回显配置值/密钥；修改 `.env` 需重启后端生效。
+- **必填与校验**：仅 OSS 模式需要必填项齐全且格式合法；LOCAL 模式下 OSS 变量可留空，填写则校验格式。`OSS_CDN_DOMAIN` 为可选变量，留空/未配置回退 `OSS_CUSTOM_DOMAIN`，格式非法时记录 `OSS_CDN_DOMAIN` issue 并使 OSS 配置不就绪。校验错误只输出变量名与规则，不回显配置值/密钥；修改 `.env` 需重启后端生效。
 - **OSS 配置缺失/非法时**：应用仍可启动（输出醒目脱敏错误日志）；健康检查返回 503 且 `storage.ready=false`；新的 OSS 上传初始化返回 503 `STORAGE_NOT_CONFIGURED`，不自动降级本地；超级管理员可在设置页看到缺失变量/格式问题并修复或切回本地。
 - **有效期**：STS 凭证默认 3600 秒（范围 900–3600，不超过角色最大会话 1 小时）；签名 URL 默认 3600 秒（范围 60–86400），实际过期时间不超过临时凭证到期时间；长上传前端自动续期临时凭证，不延长上传会话过期时间。
 
 ### 3. 启用 / 切换存储模式
 
 1. 超级管理员登录后打开顶部导航「系统设置 → 存储设置」（`/settings/storage`）。
-2. 在 OSS 配置就绪区域核对非敏感快照与缺失变量/格式问题（AccessKey 仅显示已配置/未配置）。
+2. 在 OSS 配置就绪区域核对非敏感快照与缺失变量/格式问题（AccessKey 仅显示已配置/未配置）；「自定义访问域名」显示上传域名，「预览 / 下载签名域名」显示当前生效签名域名与「CDN 加速」/「OSS 直连」标签。
 3. 点击「测试 OSS 连接」：服务端执行配置校验、短期 STS `AssumeRole` 与配置前缀下探针对象写入/读取/删除（`__arkiv_connection_test__/<uuid>`），不触碰用户文件且不残留探针；失败时展示脱敏原因（可含错误码/OSS 错误码/RequestId）。
 4. 选择「阿里云 OSS」并点击保存，在二次确认中确认；切 OSS 前会再次执行上述配置与连通性校验，失败保持原设置。切回「本地磁盘」始终允许且无需 OSS 校验。
 5. 切换只影响之后新建的上传会话：已有文件仍可访问/预览/下载/删除，进行中的上传任务继续使用原会话与原存储类型；不会自动迁移或重新上传。取消旧存储类型的未完成上传后重新上传，才会按当前模式创建新会话。
@@ -183,7 +185,7 @@ OSS_SIGNED_URL_TTL_SECONDS=3600
 - 本地页面为 HTTP 而 OSS 自定义域名为 HTTPS，上传目标为 HTTPS，不存在混合内容问题；要求浏览器可访问 `https://oss.iwujiang.cc` 且证书有效。
 - **本地生产构建**：`npm run build && npm run start` 同源运行在默认 <http://localhost:3000>。Bucket CORS 已包含 `http://localhost:3000`、`http://127.0.0.1:3000`，2026-12-24 实测 Chrome/Edge 在 `localhost:3000` / `127.0.0.1:3000` 同源直传、暂停续传、预览、下载均通过（OPTIONS 预检 200）；也可使用 `PORT=5173 npm run start` 访问 <http://127.0.0.1:5173>（5173 来源已在 CORS 中）。如修改端口/主机或使用其他 Origin（如未配置的 5174），须按 `docs/OSS-PREPARATION.md` 6.3 补充 CORS 后重试。
 - 生产环境页面 Origin `https://arkiv.iwujiang.cc` 已在 CORS 中；本地开发/联调统一使用 `dev/` 前缀，验收后清理测试对象，不触碰生产 `arkiv/` 前缀下的对象。
-- 上传实现必须始终使用自定义域名 `OSS_CUSTOM_DOMAIN`（如 `https://oss.iwujiang.cc`）；浏览器对 OSS 的 `UploadPart` 请求应直达自定义域名，不经过 ECS `/api`。
+- 上传实现必须始终使用自定义域名 `OSS_CUSTOM_DOMAIN`（如 `https://oss.iwujiang.cc`）；浏览器对 OSS 的 `UploadPart` 请求应直达自定义域名，不经过 ECS `/api`，也不得经过 CDN。预览/下载签名 URL、302 跳转使用 `OSS_CDN_DOMAIN ?? OSS_CUSTOM_DOMAIN`。
 
 ## 生产部署
 
@@ -192,10 +194,10 @@ OSS_SIGNED_URL_TTL_SECONDS=3600
 部署要点摘要：
 
 - 应用由 `npm run build` 生成 `server/dist` 与 `web/dist`，通过 `node server/dist/main.js` 运行，由 systemd 托管；NestJS 同源托管前端与 `/api`。
-- Nginx 负责 TLS 终止与反向代理到 `127.0.0.1:3000`（关闭代理缓冲、放宽超时以支持本地分片上传/流式下载），Certbot 签发并自动续期证书。**OSS 文件体流量（直传、预览签名 URL、下载 302）直达 OSS 自定义域名，不需要为 OSS 增加 Nginx 代理/缓冲配置**。
+- Nginx 负责 TLS 终止与反向代理到 `127.0.0.1:3000`（关闭代理缓冲、放宽超时以支持本地分片上传/流式下载），Certbot 签发并自动续期证书。**OSS 文件体流量（浏览器分片直传直达 `oss.iwujiang.cc`；预览/下载经 CDN `cdn.iwujiang.cc` 回源 OSS）不经过 ECS / Nginx，不需要为 OSS 增加 Nginx 代理/缓冲配置**。
 - 生产 `.env` 必须设置 `NODE_ENV=production`、`COOKIE_SECURE=true`、绝对路径 `DATA_DIR` 与独立强密码数据库账号；不要直接在生产使用本地开发脚本 `scripts/init-mysql.sql`。
-- 启用 OSS 时生产 `.env` 还需：真实 `OSS_ACCESS_KEY_ID`/`OSS_ACCESS_KEY_SECRET`/`OSS_ROLE_ARN`、`OSS_REGION`、`OSS_BUCKET`、`OSS_ENDPOINT`、`OSS_CUSTOM_DOMAIN`、`OSS_UPLOAD_PREFIX=arkiv/`、`OSS_USE_INTERNAL_ENDPOINT=true` 与合法的 `OSS_INTERNAL_ENDPOINT`；生产 `.env` 权限统一为 `root:arkiv 640`（systemd 服务以用户/组 `arkiv` 运行，group 只读；root 编辑；其他用户不可读；本地单用户开发 `.env` 可用 600），更新后重启服务并在「系统设置」测试连接。
-- 上线前确认：RAM 角色具备上传/预览/下载所需最小权限（`oss:PutObject`、`oss:GetObject`、`oss:AbortMultipartUpload`、`oss:ListParts`；`oss:GetObject` 已于 2026-12-24 补充并复验）；Bucket 保持私有、CORS 仅允许生产与所需本地来源（当前含 `http://localhost:3000`、`http://127.0.0.1:3000`）、生命周期规则已保存（7 天清理未完成碎片、不删除正常文件）；曾暴露的 AccessKey 已按 `docs/OSS-PREPARATION.md` 8.5 轮换且含明文密钥的 CSV 已删除；`oss.iwujiang.cc` 证书在到期（2027-03-22）前按手册续期；保持不配置 CDN。
+- 启用 OSS 时生产 `.env` 还需：真实 `OSS_ACCESS_KEY_ID`/`OSS_ACCESS_KEY_SECRET`/`OSS_ROLE_ARN`、`OSS_REGION`、`OSS_BUCKET`、`OSS_ENDPOINT`、`OSS_CUSTOM_DOMAIN`、`OSS_CDN_DOMAIN`（启用 CDN 时如 `https://cdn.iwujiang.cc`）、`OSS_UPLOAD_PREFIX=arkiv/`、`OSS_USE_INTERNAL_ENDPOINT=true` 与合法的 `OSS_INTERNAL_ENDPOINT`；生产 `.env` 权限统一为 `root:arkiv 640`（systemd 服务以用户/组 `arkiv` 运行，group 只读；root 编辑；其他用户不可读；本地单用户开发 `.env` 可用 600），更新后重启服务并在「系统设置」测试连接。
+- 上线前确认：RAM 角色具备上传/预览/下载所需最小权限（`oss:PutObject`、`oss:GetObject`、`oss:AbortMultipartUpload`、`oss:ListParts`；`oss:GetObject` 已于 2026-12-24 补充并复验）；Bucket 保持私有、CORS 仅允许生产与所需本地来源（当前含 `http://localhost:3000`、`http://127.0.0.1:3000`）、生命周期规则已保存（7 天清理未完成碎片、不删除正常文件）；曾暴露的 AccessKey 已按 `docs/OSS-PREPARATION.md` 8.5 轮换且含明文密钥的 CSV 已删除；`oss.iwujiang.cc` 证书在到期（2027-03-22）前按手册续期；CDN 已开通时确认 `cdn.iwujiang.cc` 证书（`cert-3jzxf`，到期 2027-03-29）与费用预算提醒，CDN 配置遵循 `docs/CDN-ACCELERATION.md`（0 秒不缓存、完整保留 query、Range 回源、私有 Bucket 回源关闭、CDN 鉴权关闭，不动 `oss.iwujiang.cc`/Bucket CORS）。
 - 使用专用系统用户 `arkiv` 运行，MySQL 仅监听 `127.0.0.1`，云安全组/UFW 仅放行 22/80/443，禁止公网访问 3000/3306。
 - 首次可访问后立即完成 `/setup` 超级管理员初始化；配置每日冷备份、异机/云快照与证书续期检查。备份范围包含 MySQL、`DATA_DIR` 与 OSS Bucket 中的对象数据（使用 OSS 时请按 OSS 侧策略保护对象数据；恢复时需保持数据库记录与对象一致）。
 
@@ -226,8 +228,9 @@ OSS_SIGNED_URL_TTL_SECONDS=3600
 | `OSS_BUCKET` | OSS 模式必填 | 目标 Bucket 名称（3–63 位小写字母、数字或短横线，不能以短横线开头/结尾） |
 | `OSS_ENDPOINT` | OSS 模式必填 | 服务端公网 Endpoint（如 `https://oss-cn-shenzhen.aliyuncs.com`）；仅协议、主机与可选端口，不含路径/查询/认证信息 |
 | `OSS_INTERNAL_ENDPOINT` | 可选（启用内网时必填） | 同地域 ECS 内网 Endpoint（如 `https://oss-cn-shenzhen-internal.aliyuncs.com`）；仅服务端使用，浏览器不可用 |
-| `OSS_USE_INTERNAL_ENDPOINT` | `false` | 服务端调用 OSS API 是否使用内网 Endpoint；本地开发 `false`，生产 `true`；为 `true` 时必须配置合法 `OSS_INTERNAL_ENDPOINT`；浏览器/签名始终使用 `OSS_CUSTOM_DOMAIN` |
-| `OSS_CUSTOM_DOMAIN` | OSS 模式必填 | 浏览器直传、签名 URL、预览/下载使用的自定义域名（必须 HTTPS 且不带结尾 `/`，如 `https://oss.iwujiang.cc`） |
+| `OSS_USE_INTERNAL_ENDPOINT` | `false` | 服务端调用 OSS API 是否使用内网 Endpoint；本地开发 `false`，生产 `true`；为 `true` 时必须配置合法 `OSS_INTERNAL_ENDPOINT`；浏览器直传使用 `OSS_CUSTOM_DOMAIN`，签名使用 `OSS_CDN_DOMAIN ?? OSS_CUSTOM_DOMAIN` |
+| `OSS_CUSTOM_DOMAIN` | OSS 模式必填 | 浏览器分片直传与签名回退使用的自定义域名（必须 HTTPS 且不带结尾 `/`，如 `https://oss.iwujiang.cc`）；不得改为 CDN 域名 |
+| `OSS_CDN_DOMAIN` | 可选 | 预览/下载签名 URL 与 302 跳转使用的 CDN 加速域名（HTTPS origin，不带结尾 `/`、路径、查询或认证信息，如 `https://cdn.iwujiang.cc`）；未配置/留空回退 `OSS_CUSTOM_DOMAIN`；配置非法视为 OSS 配置问题 |
 | `OSS_ACCESS_KEY_ID` | OSS 模式必填 | RAM 用户 AccessKey ID；仅服务端读取，真实值只写 `.env`，不得提交仓库、打印或下发前端 |
 | `OSS_ACCESS_KEY_SECRET` | OSS 模式必填 | RAM 用户 AccessKey Secret；最高敏感级，仅服务端读取，真实值只写 `.env` |
 | `OSS_ROLE_ARN` | OSS 模式必填 | 浏览器直传与签名 URL 使用的 RAM 角色 ARN，如 `acs:ram::<账号ID>:role/arkiv-oss-upload-role` |
@@ -297,13 +300,15 @@ data/
 
 ```text
 arkiv/
-├── 需求文档.md          # 当前需求（v0.6，本地/OSS 双存储扩展已确认版，需求唯一事实来源）
+├── 需求文档.md          # 当前需求（v0.7，OSS CDN 加速扩展已确认版，需求唯一事实来源）
 ├── TODO.md              # 当前阶段任务拆解、验收标准与交付记录
 ├── AGENTS.md            # Agent 协作说明
 ├── README.md            # 本文件
 ├── docs/DEPLOYMENT.md   # 生产部署与运维文档（环境盘点/部署/HTTPS/备份/排障）
 ├── docs/OSS-PREPARATION.md # 阿里云 OSS 前期准备与录屏操作手册（OSS 控制台准备依据）
-├── docs/handoffs/       # 各任务开发交接记录（OSS 双存储阶段）
+├── docs/CDN-ACCELERATION.md # 阿里云 CDN 加速配置手册与验证记录
+├── docs/handoffs/       # 各任务开发交接记录（当前 v0.7 CDN 阶段）
+├── docs/archive/oss-v0.6/  # v0.6 归档（需求 v0.6、TODO 阶段 0–10、handoffs 0.1–10.2）
 ├── docs/archive/mvp-v0.4/  # MVP 归档（需求 v0.4、TODO 阶段 0–7、HANDOFF、归档说明）
 ├── scripts/             # init-mysql.sql、check-mysql.sh
 ├── package.json         # 根包，npm workspaces（server、web）
@@ -351,6 +356,9 @@ arkiv/
 - **本地/开发环境 OSS 直传报 CORS 或预检失败**：页面实际 Origin（协议+主机+端口）必须精确出现在 Bucket CORS 来源中。当前已配置 `https://arkiv.iwujiang.cc`、`http://localhost:5173`、`http://127.0.0.1:5173`、`http://localhost:3000`、`http://127.0.0.1:3000`（2026-12-24 已补充 3000 源并实测生产/5173/3000 预检均 200；未配置的来源如 5174 返回 403）。若使用其他端口/主机，请按 `docs/OSS-PREPARATION.md` 6.3 将实际 Origin 加入现有规则，等待最长约 15 分钟生效并复验预检（不要用 `*`），清缓存/无痕窗口重试。确认前端访问的是自定义域名 `https://oss.iwujiang.cc`，而非 `*.aliyuncs.com` 默认域名。
 - **真实 OSS 预览/下载返回 403 `AccessDenied`**：先确认文件确实存在且当前已登录；若 `/signed-url` 返回 200 但 OSS 返回 403，检查 RAM 角色 `arkiv-oss-upload-role` 的 `oss:GetObject` 是否被误删（上传 Session Policy 只授予 `oss:PutObject`，签名 URL Session Policy 只授予 `oss:GetObject`，实际访问仍受角色自身权限约束）。**2026-12-24 角色策略 `arkiv-oss-upload-policy` 已补齐 `oss:PutObject`/`oss:GetObject`/`oss:AbortMultipartUpload`/`oss:ListParts`（Resource `acs:oss:*:*:arkiv-files-prod-7k2m/*`），真实预览/下载已复验通过**；如后续调整策略导致 403，请在 Action 中保留 `"oss:GetObject"`（本地/生产共用 Bucket 时资源保持 `acs:oss:*:*:arkiv-files-prod-7k2m/*`，不要收紧到仅 `arkiv/*` 而影响本地 `dev/`；如拆分独立角色/Bucket 再收紧；不要修改/绑定 `arkiv-oss-app-policy`），保存后重新获取签名 URL 验证预览/下载。具体 JSON/验收记录见 `docs/OSS-PREPARATION.md` 8.3。签名 URL 过期也会返回 403（`Request has expired`），此时刷新/重新点击即可获取新链接。
 - **签名 URL 是否泄露永久 AccessKey？** 不会。永久 AccessKey 只保存在服务端 `.env`，仅用于服务端调用 STS `AssumeRole` 与服务端 OSS 元数据操作；返回给浏览器的临时凭证和签名 URL 均使用 STS 临时凭证（签名 URL 带 `OSSAccessKeyId`、`Expires`、`Signature` 与 `security-token`），有效期受 `OSS_SIGNED_URL_TTL_SECONDS` 与临时凭证到期时间共同限制，响应 `Cache-Control: no-store` 且不写入日志。长上传遇到临时凭证过期时前端自动续期（不延长上传会话有效期）。
+- **为什么预览/下载走 `cdn.iwujiang.cc`，上传仍走 `oss.iwujiang.cc`？** 应用用两个配置分离职责：`OSS_CUSTOM_DOMAIN`（`https://oss.iwujiang.cc`）供浏览器 STS 分片直传与未配置 CDN 时回退，`OSS_CDN_DOMAIN`（`https://cdn.iwujiang.cc`）只用于预览/下载签名 URL 与 `/content`、`/download` 的 302 跳转。CDN 必须 0 秒不缓存、完整透传 query、Range 回源、禁止私有 Bucket 回源与 CDN 鉴权；上传 `/api/uploads/init` 与 `/credentials` 的 `customDomain` 始终为 `OSS_CUSTOM_DOMAIN`。未配置或留空 `OSS_CDN_DOMAIN` 时自动回退直连 OSS；配置变更需重启后端生效。详见 [docs/CDN-ACCELERATION.md](./docs/CDN-ACCELERATION.md) 与 [需求文档.md](./需求文档.md) v0.7。
+- **配置 `OSS_CDN_DOMAIN` 后预览/下载仍返回 `oss.iwujiang.cc` 或设置页显示异常？** 检查后端 `.env` 是否已配置 `OSS_CDN_DOMAIN=https://cdn.iwujiang.cc` 并已重启；确认无 `OSS_CDN_DOMAIN` 格式 issue（必须是 HTTPS 且不带结尾 `/`）；查看「系统设置 → 存储设置」的「预览 / 下载签名域名」标签应为「CDN 加速」。如需回滚，删除/清空 `OSS_CDN_DOMAIN` 并重启即可恢复直连，无需改数据。
+- **经 CDN 访问签名 URL 返回 403/旧内容/文件名丢失？** 依次核对 CDN 控制台：缓存过期时间 `/*` 为 0 秒、忽略参数=否且保留回源参数=是、未开启重写回源参数/路径、Range 回源开启、私有 Bucket 回源未授权关闭、CDN URL 鉴权关闭、压缩/页面优化关闭；用同一签名 URL 直连 `oss.iwujiang.cc` 对照签名本身是否有效。详见 `docs/CDN-ACCELERATION.md` 第 6 章。
 - **真实 OSS 的 `response-content-type` 与下载行为**：真实 OSS 对 GET 拒绝 `response-content-type` 覆盖参数（返回 400 `InvalidRequest`），因此应用的签名 URL 不携带该参数，对象 `Content-Type` 由上传时服务端按扩展名设置的 MIME 决定；下载通过 `response-content-disposition=attachment` + RFC 5987 原始中文文件名强制附件（不可内联预览的类型同样强制 attachment），SVG 预览始终走服务端代理并附加 `CSP sandbox`/`nosniff`，不暴露无沙箱直链。签名 URL 过期后重新点击下载即可获取新地址。该限制与需求 4.7 文字描述存在偏差，待用户确认是否接受（当前实现按此运行，2026-12-24 真实 OSS 预览/下载已复验通过）。
 - **切换存储模式后已有文件/上传任务怎么办**：切换仅对之后新建的上传会话生效；已有文件保持原存储类型并继续可预览/下载/删除，进行中的任务继续使用原会话与原存储类型。不提供自动迁移或重新上传；若希望同一文件改用新存储类型，请先取消其未完成上传会话再重新上传。取消/过期 OSS 会话会清理分片任务。
 - **OSS 文件删除后对象还在 / 清理任务是否处理**：删除接口立即返回 204、列表与接口立即不可访问；OSS 对象通过持久化删除待办异步 `DeleteObject`，临时失败由随后的定时清理任务按退避重试，成功后移除待办；重启服务后待办继续处理。过期/取消的 OSS 会话由清理任务重试 `AbortMultipartUpload`，并可按配置前缀清理超阈值的孤儿分片任务；生命周期「7 天清理未完成碎片」作为兜底。
@@ -359,16 +367,18 @@ arkiv/
 
 ## 文档索引
 
-- [需求文档.md](./需求文档.md)：当前最新需求（v0.6 已确认版，本地 / OSS 双存储扩展）：存储设置与切换、OSS 分片直传与断点续传、混合文件库列表/预览/下载/删除、数据模型/接口/安全/验收标准与已确认事项。
+- [需求文档.md](./需求文档.md)：当前最新需求（v0.7 已确认版，OSS CDN 加速扩展）：`OSS_CDN_DOMAIN` 配置与签名域名拆分、上传域名不变、未配置回退、设置页展示、CDN 侧不缓存/安全约束与验收标准。
 - [TODO.md](./TODO.md)：当前阶段任务拆解、每项验收标准与交付记录。
+- [docs/archive/oss-v0.6/README.md](./docs/archive/oss-v0.6/README.md)：v0.6 归档说明（需求 v0.6、阶段 0–10 TODO、0.1–10.2 交接文档）。
 - [docs/archive/mvp-v0.4/README.md](./docs/archive/mvp-v0.4/README.md)：MVP 阶段归档说明（原 v0.4 需求、阶段 0–7 TODO 与开发交接 HANDOFF）。
 - [AGENTS.md](./AGENTS.md)：项目约束、协作规范与工作流程。
 - [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md)：生产部署与运维文档（当前服务器环境盘点、缺口、部署步骤、Nginx/HTTPS、首次初始化、备份恢复、升级回滚、日常维护与排障）。
 - [docs/OSS-PREPARATION.md](./docs/OSS-PREPARATION.md)：阿里云 OSS 前期准备与录屏操作手册（OSS 开通、Bucket、自定义域名与 HTTPS、免费证书 90 天续期、CORS 与本地 localhost 直传、生命周期、RAM/STS 最小权限与 AccessKey 轮换、公开链接/防盗链、验收、录屏分镜与排错）。
+- [docs/CDN-ACCELERATION.md](./docs/CDN-ACCELERATION.md)：阿里云 CDN 加速配置手册（`cdn.iwujiang.cc` 域名/证书/回源/Range/不缓存/CORS、安全红线、应用 `OSS_CDN_DOMAIN` 配套改动、验证与排错）。
 
 ## Git 仓库说明
 
 - **仓库名称**：arkiv；**默认分支**：`main`；**远端地址**：`git@github.com:xzzcy0517/arkiv.git`
 - **提交规范**：简短约定式前缀（`feat:` / `fix:` / `docs:` / `test:` / `chore:`）。
 - **不应提交的内容**：`.env`、`data/`（上传文件与分片）、`node_modules/`、构建产物（`dist/`）、日志与测试临时数据（已在 `.gitignore` 中忽略）。
-- **需求边界**：当前范围以 `需求文档.md` v0.6 第 1.3、10 章为准（OSS 双存储扩展阶段不做已有文件迁移、多 Bucket、CDN、分享链接、秒传/去重、操作日志等）；本地 ↔ OSS 切换不会自动迁移或重新上传已有文件。MVP 已排除项见归档文档；部署/域名/HTTPS/备份/OSS 控制台准备分别见 [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md) 与 [docs/OSS-PREPARATION.md](./docs/OSS-PREPARATION.md)。
+- **需求边界**：当前范围以 `需求文档.md` v0.7 第 1.3、10 章为准（CDN 仅用于 OSS 预览/下载读取，不做经 CDN 上传、CDN 缓存/鉴权/私有 Bucket 回源、多 CDN、已有文件迁移、分享链接、秒传/去重、操作日志等；v0.6 阶段范围见归档）；本地 ↔ OSS 切换不会自动迁移或重新上传已有文件。MVP 已排除项见归档文档；部署/域名/HTTPS/备份/OSS 控制台准备分别见 [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md) 与 [docs/OSS-PREPARATION.md](./docs/OSS-PREPARATION.md)。

@@ -2,17 +2,17 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 文档版本 | v2.3（操作手册，进行中；2026-12-29 补充外部只读验证结果与缓存规则核对） |
+| 文档版本 | v2.4（操作手册；2026-12-30 应用侧已支持 `OSS_CDN_DOMAIN` 并同步文档，真实签名链路与生产部署待验收） |
 | 编写日期 | 2026-12-29 |
 | 适用项目 | arkiv（文档资源管理系统，本地 / OSS 双存储） |
 | 目标 Bucket | `arkiv-files-prod-7k2m`（华南 1 / 深圳，`oss-cn-shenzhen`） |
 | 现有上传 / 回源域名 | `https://oss.iwujiang.cc`（**保持不变**） |
 | 建议 CDN 加速域名 | `https://cdn.iwujiang.cc`（**新增**，仅用于预览 / 下载读取） |
-| 当前状态 | CDN 服务已开通；`cdn.iwujiang.cc` 状态「正常运行」；HTTPS `cert-3jzxf` 已开启（TLSv1.2/1.3 可用、HTTPS 证书匹配）、HTTP/2 与 HTTP→HTTPS 301 已生效；回源配置 HTTPS/443 已配置成功、私有 Bucket 回源未授权关闭；Range 回源已选择开启（512 KB）；性能优化关闭压缩/优化、忽略参数正确；访问控制未设置；**缓存过期时间规则已添加：地址 `/*`、类型目录、0秒、各项缓存策略关闭、权重 99、规则条件不使用，当前状态「配置中」需等配置成功**，其余缓存 tab 保持空/未设置；**外部只读验证已通过：DNS/CNAME 正确、证书正确、HTTP 301、HTTPS 未签名 403、CORS 预检与响应头正确、`X-Cache: MISS` 且 cachetime 0**；带签名 URL 的 200/Range/中文名/字节一致性及删除立即失效仍需用登录后的签名 URL 验证；应用代码/环境变量尚未改动 |
-| 本次更新 | 2026-12-29：新增 3.8「外部只读验证结果（2026-12-29）」记录实测 DNS、证书、TLS1.2/1.3、HTTP 301、未签名 403、CORS 生产/本地/未配置来源、CDN 响应头与 X-Cache；更新 2.5.3 缓存规则截图核对（`/*` 目录 0秒 权重99 状态配置中，等待配置成功）；保留 2.4.2 Range 回源、2.5.2 忽略参数、2.3.4/2.4.1/2.7.1 核对 |
-| 关联文档 | [docs/OSS-PREPARATION.md](./OSS-PREPARATION.md)、[docs/DEPLOYMENT.md](./DEPLOYMENT.md)、[docs/GO-LIVE-CHECKLIST.md](./GO-LIVE-CHECKLIST.md) |
+| 当前状态 | CDN 服务已开通；**2026-12-30 应用侧已实现 `OSS_CDN_DOMAIN` 配置、签名 URL/302 使用 CDN 域名、上传域名保持不变、设置页展示与测试，文档已同步（需求 v0.7；v0.6 已归档）**；生产 `/opt/arkiv/.env` 尚未新增 `OSS_CDN_DOMAIN` 且未部署；`cdn.iwujiang.cc` 状态「正常运行」；HTTPS `cert-3jzxf` 已开启（TLSv1.2/1.3 可用、HTTPS 证书匹配）、HTTP/2 与 HTTP→HTTPS 301 已生效；回源配置 HTTPS/443 已配置成功、私有 Bucket 回源未授权关闭；Range 回源已选择开启（512 KB）；性能优化关闭压缩/优化、忽略参数正确；访问控制未设置；**缓存过期时间规则已添加：地址 `/*`、类型目录、0秒、各项缓存策略关闭、权重 99、规则条件不使用，当前状态「配置中」需等配置成功**，其余缓存 tab 保持空/未设置；**外部只读验证已通过：DNS/CNAME 正确、证书正确、HTTP 301、HTTPS 未签名 403、CORS 预检与响应头正确、`X-Cache: MISS` 且 cachetime 0**；**2026-12-30 已用本地 `.env` + 现有 `dev/` 对象（只读）与临时 `dev/__cdn_verify__/` 测试对象（已删除）完成真实签名 URL 经 CDN 验证**：预览 200、字节一致、Range 206、中文文件名 attachment、篡改/未签名 403、删除后 404、`X-Cache: MISS`/`x-swift-cachetime: 0`、CORS 响应头正常；生产 `/opt/arkiv/.env` 尚未新增 `OSS_CDN_DOMAIN` 且未部署，浏览器端整链路、缓存规则状态「配置成功」与控制台证书/预算提醒仍待用户验收 |
+| 本次更新 | 2026-12-30：同步需求 v0.7 与 v0.6 归档；应用侧 `OSS_CDN_DOMAIN`/`ossSignedUrlDomain`/设置页/测试已完成（4.3、第 4 章状态、3.7/3.9 表）；使用本地 `.env` + `dev/` 对象完成真实签名 URL 经 CDN 的 200/Range 206/中文名/字节一致/篡改 403/删除失效/不缓存/CORS 验证（临时测试对象已清理）；保留浏览器整链路、缓存规则最终状态与生产 `.env` 部署为待办。2026-12-29：新增 3.8「外部只读验证结果（2026-12-29）」记录实测 DNS、证书、TLS1.2/1.3、HTTP 301、未签名 403、CORS 生产/本地/未配置来源、CDN 响应头与 X-Cache；更新 2.5.3 缓存规则截图核对（`/*` 目录 0秒 权重99 状态配置中，等待配置成功）；保留 2.4.2 Range 回源、2.5.2 忽略参数、2.3.4/2.4.1/2.7.1 核对 |
+| 关联文档 | [需求文档.md](../需求文档.md)（v0.7）、[docs/OSS-PREPARATION.md](./OSS-PREPARATION.md)、[docs/DEPLOYMENT.md](./DEPLOYMENT.md)、[docs/GO-LIVE-CHECKLIST.md](./GO-LIVE-CHECKLIST.md) |
 
-> **范围说明**：需求文档 v0.6 当前明确「CDN 保持不配置」。本手册是用户新提出的「OSS 配置 CDN 加速」扩展方案，超出 v0.6 范围；是否正式纳入需求、更新需求版本号与 AGENTS/README 等文档，待本方案实施并确认后单独处理。本手册只描述操作步骤与验收方法，不代表相关步骤已经完成。
+> **范围说明**：CDN 加速扩展已纳入需求文档 v0.7（2026-12-29 已确认），v0.6 需求/TODO/handoffs 已归档至 `docs/archive/oss-v0.6/`。应用侧 `OSS_CDN_DOMAIN` 代码、测试、设置页展示与文档同步已于 2026-12-30 完成；本手册保留控制台操作步骤与验收方法，真实签名 URL 链路验收、缓存规则最终状态与生产部署仍以实际执行结果为准，未验证项不得写成已完成。
 
 ---
 
@@ -835,12 +835,14 @@ curl -sS -D - -o /dev/null --max-time 20 -H 'Origin: https://arkiv.iwujiang.cc' 
 | `oss.iwujiang.cc` 未改动 | `dig` | 仍指向 `arkiv-files-prod-7k2m.cn-shenzhen.taihangrda.cn.` | ✅ 未改动 | 2026-12-29 |
 | HTTP→HTTPS 跳转 | `curl -I http://cdn.iwujiang.cc/` | 301 到 `https://cdn.iwujiang.cc/` | ✅ 301 Location 正确 | 2026-12-29 |
 | 匿名无签名访问 | `curl -sS -D - -o /dev/null https://cdn.iwujiang.cc/` | 403，绝不 200 | ✅ 403，`x-cache: MISS`，`x-swift-cachetime: 0` | 2026-12-29 |
-| 有效签名 URL（预览） | 第 3.3 节 | 200 / 正确头 | 待用户登录后验证 | 待填 |
-| Range 请求 | 第 3.3 节 | 206 + Content-Range | 待用户登录后验证 | 待填 |
-| 下载中文文件名 | 第 3.4 节 | attachment + RFC 5987 原名 | 待用户登录后验证 | 待填 |
-| 篡改/无签名 | 第 3.5 节 | 403 | 未签名 403 已验；篡改签名待验 | 待填 |
+| 有效签名 URL（预览，经 CDN） | 第 3.3 节 | 200 / 正确头 | ✅ 2026-12-30 实测（本地 `.env` 配置 `OSS_CDN_DOMAIN` + 现有 `dev/` PNG 对象只读）：CDN 签名 URL 200，`Content-Type: image/png`、大小 1483534、`Accept-Ranges: bytes`、CORS 头正常 | 2026-12-30 |
+| Range 请求 | 第 3.3 节 | 206 + Content-Range | ✅ 2026-12-30 实测：`Range: bytes=0-1023` 返回 206，`Content-Range: bytes 0-1023/1483534`，`X-Cache: MISS`、`x-swift-cachetime: 0` | 2026-12-30 |
+| 下载中文文件名 | 第 3.4 节 | attachment + RFC 5987 原名 | ✅ 2026-12-30 实测：`response-content-disposition=attachment` + RFC 5987 原名（`Agent原理课_专题封面_方形.png`） | 2026-12-30 |
+| 篡改/无签名 | 第 3.5 节 | 403 | ✅ 2026-12-30 实测：未签名与篡改 `Signature` 均 403（`X-Cache: MISS`、`cachetime 0`） | 2026-12-30 |
+| 删除后立即失效 | 第 3.5 节 | 403/404 | ✅ 2026-12-30 实测：写入临时 `dev/__cdn_verify__/` 小对象→CDN 签名 URL 200→`DeleteObject`→同一 URL 404（不缓存）；临时对象已删除 | 2026-12-30 |
 | CORS 预检 / 响应头 | 第 3.6 节 | 单一 ACAO + Expose 6 项 + Vary | ✅ 生产来源/localhost:3000 预检 200 且对应 ACAO；Expose 6 项齐全；5174 来源 403；GET 403 响应也带 CORS 头 | 2026-12-29 |
-| 字节一致性 | sha256 对比 | 两文件一致 | 待用户登录后验证 | 待填 |
+| 字节一致性 | sha256 对比 | 两文件一致 | ✅ 2026-12-30 实测：同一签名 URL 经 CDN 与直连 `oss.iwujiang.cc` 均 200，字节与 SHA-256 完全一致 | 2026-12-30 |
+| 应用侧 `OSS_CDN_DOMAIN` | 配置、签名 URL/302 Host、上传 customDomain 不变、设置页展示、自动化测试 | 2026-12-30 完成 | ✅ 代码/测试/文档已完成（`需求文档.md` v0.7、TODO 阶段 1）；生产 `.env` 与部署待用户执行 | 2026-12-30 |
 
 ### 3.8 外部只读验证结果（2026-12-29 自动执行）
 
@@ -860,17 +862,36 @@ curl -sS -D - -o /dev/null --max-time 20 -H 'Origin: https://arkiv.iwujiang.cc' 
 | CORS GET 403 响应头 | 带 `Origin: https://arkiv.iwujiang.cc` 的未签名 GET 返回 403，仍带单一 ACAO、Expose 6 项、`vary: Origin`，无重复 ACAO | ✅ |
 | 缓存状态 | 未签名请求响应头 `x-cache: MISS TCP_MISS`、`x-swift-cachetime: 0`；说明当前未命中缓存；缓存规则状态仍显示「配置中」，待变为配置成功后需用真实签名 URL 连续请求复核始终 MISS | ⏳ 待最终确认 |
 
-**仍需你在登录后/完成应用改动前验证的项目：**
+**仍需验证的项目（截至 2026-12-30，3.9 已完成签名 URL 层验证后）：**
 
-1. 用现有 `/api/files/:id/signed-url` 返回的签名 URL 把 Host 换成 `cdn.iwujiang.cc`，验证预览 200、Range 206、中文文件名、字节一致、篡改签名 403、删除后立即 403/404；
-2. 确认缓存规则状态已从「配置中」变为「配置成功」，连续请求不出现 HIT/正数 cachetime；
-3. 应用侧新增 `OSS_CDN_DOMAIN=https://cdn.iwujiang.cc` 的代码改动与部署（见第 4 章），否则应用仍会返回 `oss.iwujiang.cc` 的签名 URL。
+1. 浏览器端整链路：在本地或生产 `.env` 配置 `OSS_CDN_DOMAIN=https://cdn.iwujiang.cc` 并重启后，登录 arkiv 验证预览（PDF 翻页/缩放/视频拖动/图片/音频）、下载、设置页「预览 / 下载签名域名」显示「CDN 加速」、上传 `UploadPart` 仍直达 `https://oss.iwujiang.cc`（不经过 CDN）、SVG 仍服务端代理无直链；
+2. 确认缓存规则状态已从「配置中」变为「配置成功」（控制台），并用真实签名 URL 复测连续请求不出现 HIT/正数 cachetime；
+3. 回退演练：清空 `OSS_CDN_DOMAIN` 重启后签名 Host 回退 `https://oss.iwujiang.cc`，恢复配置后重新走 CDN；
+4. 生产部署：按 4.3/4.4 在 `/opt/arkiv/.env` 新增 `OSS_CDN_DOMAIN`（保持 `root:arkiv 640`）并重启；确认 `https://arkiv.iwujiang.cc/api/health` 为 `status=ok`、`storage.mode=OSS`、`storage.ready=true`；本次未执行任何生产部署或控制台修改。
+
+### 3.9 真实签名 URL 经 CDN 验证结果（2026-12-30）
+
+使用本地 `.env` 真实 OSS/STS 配置（`OSS_UPLOAD_PREFIX=dev/`）与真实签名 URL 对 `cdn.iwujiang.cc` 做只读验证（未触碰生产 `arkiv/` 前缀对象；未在文档/终端输出保留完整签名 URL）：
+
+| 验证项 | 实测结果 | 结论 |
+| --- | --- | --- |
+| 生效签名域名 | 配置 `OSS_CDN_DOMAIN=https://cdn.iwujiang.cc`：`ossSignedUrlDomain=https://cdn.iwujiang.cc`、`ossCustomDomain=https://oss.iwujiang.cc`；未配置时回退 `https://oss.iwujiang.cc` | ✅ |
+| 预览 GET（现有 `dev/` PNG 对象） | CDN 签名 URL 返回 200；`Content-Type: image/png`；大小 1,483,534；`Accept-Ranges: bytes`；与直连 `oss.iwujiang.cc` 字节/SHA-256 完全一致；响应 `access-control-allow-origin: https://arkiv.iwujiang.cc`、Expose Headers 6 项、`Vary: Origin` | ✅ |
+| Range | `Range: bytes=0-1023` 返回 206，`Content-Range: bytes 0-1023/1483534`，长度 1024 | ✅ |
+| 下载 disposition | `purpose=download` 签名 URL 返回 `Content-Disposition: attachment; ... filename*=UTF-8''...`（RFC 5987 中文原名） | ✅ |
+| 篡改 / 未签名 | 篡改 `Signature` 返回 403；去掉 query 未签名访问返回 403 | ✅ |
+| 删除立即失效 | 临时对象 `dev/__cdn_verify__/<uuid>.txt`：PutObject → CDN 签名 URL 200（两次请求均 `X-Cache: MISS`、`x-swift-cachetime: 0`）→ DeleteObject → 同一 URL 404 `NoSuchKey`；临时对象已删除清理 | ✅ |
+| 不缓存 | 上述请求响应均 `x-cache: MISS`、`x-swift-cachetime: 0`，删除后无旧内容命中 | ✅ |
+| 上传域名不变 | 自动化集成测试断言配置 CDN 时 `uploads/init` 与 `/credentials` 的 `customDomain` 仍为 `OSS_CUSTOM_DOMAIN`；真实浏览器上传待部署后验收 | ✅ 自动化 / 待浏览器复验 |
+| 生产 `.env` 与部署 | **尚未执行**：生产 `/opt/arkiv/.env` 未新增 `OSS_CDN_DOMAIN`，未部署/重启；浏览器端整链路（预览/下载/上传/设置页）、缓存规则状态变为配置成功、控制台证书/费用提醒、回退重启演练待用户授权/执行 | ⏳ 待用户验收 |
+
+> 说明：验证脚本仅从本地读取 `.env` 并调用 STS/OSS 获取临时凭证签名，未写入仓库；测试对象位于 `dev/__cdn_verify__/` 并已删除；未修改任何控制台配置或服务器状态。
 
 ---
 
 ## 4. 应用侧配套改动（CDN 真正用于业务前必须完成）
 
-> **当前应用代码尚未支持 `OSS_CDN_DOMAIN`。** 在完成本节改动并部署前，arkiv 的预览/下载仍会使用 `https://oss.iwujiang.cc`；第 3 章手动验证通过后，请再实施本节。
+> **状态（2026-12-30）：应用侧已按本节完成 `OSS_CDN_DOMAIN` 支持（配置校验、`ossSignedUrlDomain`、签名 URL/302 Host、上传域名不变、设置快照/页面展示、`.env.example`、前后端测试与文档同步）。** 生产 `/opt/arkiv/.env` 新增 `OSS_CDN_DOMAIN` 与部署重启仍待用户执行（见 4.4）；在部署前生产预览/下载仍使用 `https://oss.iwujiang.cc`。
 
 ### 4.1 为什么需要改应用
 
@@ -928,18 +949,18 @@ OSS_CDN_DOMAIN=https://cdn.iwujiang.cc
    - 日志/异常仍不记录签名 URL。
 7. `server/src/uploads/uploads.service.ts`
    - **保持不变**：`UploadInitOssInfo.customDomain` 与 `/credentials` 响应继续使用 `config.ossCustomDomain`，确保浏览器直传永远打到 `oss.iwujiang.cc`。
-8. `server/src/settings/oss-config-status.service.ts`（可选但推荐）
-   - 非敏感快照 `OssConfigSnapshot` 增加 `cdnDomain: string | null`（可选，不返回任何密钥），在设置页展示当前签名域名；若实施该项，同步修改 `web/src/types.ts`、`web/src/views/StorageSettingsView.vue` 及相关测试。
+8. `server/src/settings/oss-config-status.service.ts`（已实施）
+   - 非敏感快照 `OssConfigSnapshot` 增加 `cdnDomain: string | null` 与 `signedUrlDomain: string | null`（不返回任何密钥），设置页展示上传域名与「预览 / 下载签名域名」及「CDN 加速」/「OSS 直连」标签；已同步修改 `web/src/types.ts`、`web/src/views/StorageSettingsView.vue` 及相关测试。
 9. 测试更新
    - `server/src/config/oss-config.spec.ts`、`env.validation.spec.ts`：`OSS_CDN_DOMAIN` 合法/非法/留空回退；
    - `server/src/storage/oss/oss-signed-url.spec.ts`、`server/src/files/oss-file-signed-url.service.spec.ts`、`files-signed-url.spec.ts`、`files-stream-oss-redirect.spec.ts`：未配置时签名 Host 仍为 `OSS_CUSTOM_DOMAIN`；配置后为 CDN 域名；上传响应 `customDomain` 始终为 `OSS_CUSTOM_DOMAIN`；
    - `server/src/settings` 相关快照/接口测试（如修改快照字段）；
    - 前端预览/下载相关测试一般无需改逻辑（仍消费服务端返回的 URL）；若设置页展示 `cdnDomain`，同步更新 `web/src/views/StorageSettingsView.spec.ts`。
-10. 文档同步（实施后）
-    - `.env.example` 增加 `OSS_CDN_DOMAIN` 占位与注释；
-    - `README.md`、`docs/DEPLOYMENT.md`（5.7、13 章及环境变量表）、`docs/OSS-PREPARATION.md`（5.6 与状态说明）更新「CDN 已配置」的实际情况；
-    - `AGENTS.md` / `需求文档.md`：CDN 从「不做项」调整为已确认扩展（需先与用户确认版本号/范围并同步修订记录）；
-    - `TODO.md`/`docs/handoffs/` 若按阶段管理，补交付/验收记录。
+10. 文档同步（2026-12-30 已完成）
+    - `.env.example` 已增加 `OSS_CDN_DOMAIN` 占位与注释；
+    - `README.md`、`docs/DEPLOYMENT.md`（4.2/5.7/13 章及环境变量表）、`docs/OSS-PREPARATION.md`（5.6 与状态说明）、`docs/GO-LIVE-CHECKLIST.md` 已更新「CDN 已配置」的实际情况；
+    - `AGENTS.md` / `需求文档.md`：已调整为新需求 v0.7（OSS CDN 加速扩展），v0.6 已归档至 `docs/archive/oss-v0.6/`；
+    - `TODO.md` / `docs/handoffs/`：已补充 v0.7 任务拆解、交付记录与交接文档；真实 CDN 签名验收与生产部署仍待执行。
 
 ### 4.4 实施与部署顺序
 
@@ -1038,18 +1059,18 @@ OSS_CDN_DOMAIN=https://cdn.iwujiang.cc
 
 ---
 
-## 7. 操作完成后的文档同步提醒
+## 7. 操作完成后的文档同步记录
 
-本次 CDN 配置成功后，以下现有文档中的「CDN 不配置」表述会过时，应另行更新（本次仅新增本手册，未改其他文档，避免提前宣称已完成）：
+**2026-12-30 已同步以下文档**（原「CDN 不配置」表述已更新为「CDN 已开通，仅用于预览/下载读取」；真实 CDN 签名验收、缓存规则最终状态与生产部署仍未完成，文档中保持待办）：
 
-- `需求文档.md`：将 CDN 加速从「不做项」调整为已确认扩展，补充双域名职责、无缓存约束、版本号与修订记录（需用户确认）；
-- `AGENTS.md`：第 2 节仓库状态、第 3 节关键技术约定（`OSS_CUSTOM_DOMAIN` vs `OSS_CDN_DOMAIN`、CDN 仅用于读取且不缓存）、第 4 节范围、核对清单；
-- `.env.example`：新增 `OSS_CDN_DOMAIN` 占位与注释；
-- `README.md`：OSS 配置说明与文档索引；
-- `docs/DEPLOYMENT.md`：5.7 OSS 流量/Nginx/CDN、4.2 `.env`、第 13 章上线检查与运维（两个证书、CDN 回源/缓存/费用提醒）；
-- `docs/OSS-PREPARATION.md`：5.6 CDN 说明与状态、可能新增 CDN 控制台操作章节链接；
-- `docs/GO-LIVE-CHECKLIST.md`：上线前控制台项与上线后验证项（CDN 域名、证书、回源、不缓存、CORS、费用）；
-- `TODO.md` / `docs/handoffs/`：按项目管理约定补充实施/验收记录（由主任务/用户维护勾选）。
+- `需求文档.md`：已更新为 v0.7（OSS CDN 加速扩展）；v0.6 需求/TODO/handoffs 已归档至 `docs/archive/oss-v0.6/`；
+- `AGENTS.md`：仓库状态、双域名约束、环境变量、归档入口与核对清单已同步；
+- `.env.example`：已新增 `OSS_CDN_DOMAIN` 占位与注释；
+- `README.md`：OSS/CDN 配置说明、文档索引、常见问题与需求边界已同步；
+- `docs/DEPLOYMENT.md`：4.2 `.env`、5.7 OSS 流量/Nginx/CDN、第 13 章上线检查与运维（两个证书、CDN 回源/缓存/费用提醒）及附录变量表已同步；
+- `docs/OSS-PREPARATION.md`：5.6 CDN 说明与状态已更新，`oss.iwujiang.cc` 仍不绑定 CDN；
+- `docs/GO-LIVE-CHECKLIST.md`：已增补 CDN 控制台/预览/下载/回退/双证书/费用检查项，v0.6 交接链接改指归档目录；
+- `TODO.md` / `docs/handoffs/`：已补充 v0.7 任务拆解、交付记录与交接文档（未验证项保持未勾选）。
 
 ---
 

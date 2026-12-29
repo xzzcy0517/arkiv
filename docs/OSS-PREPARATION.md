@@ -2,16 +2,16 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 文档版本 | v3.8 |
+| 文档版本 | v3.9 |
 | 编写日期 | 2026-12-24 |
-| 本次更新 | 2026-12-24（验收状态同步）：角色策略 `arkiv-oss-upload-policy` 已补充最小 `oss:GetObject`，真实 OSS 预览/下载复验通过；Bucket CORS 来源已加入 `http://localhost:3000`、`http://127.0.0.1:3000` 并预检通过；同步 9.5/9.6 验收记录与剩余上线前控制台核对项（生命周期保存、AccessKey 轮换/CSV 清理、证书与预算提醒、`response-content-type` 偏差确认、Safari/Firefox 复验）；控制台准备操作仍以本文为准，部署与运维细则见 `docs/DEPLOYMENT.md` 第 13 章 |
+| 本次更新 | 2026-12-30（CDN 状态同步）：CDN 加速已于 2026-12-29 以**独立加速域名 `cdn.iwujiang.cc`** 开通，仅用于 OSS 预览/下载读取；`oss.iwujiang.cc` 仍为浏览器 STS 直传与回退域名，**不绑定 CDN**，其 CNAME/证书/CORS 保持不动；CDN 控制台配置、安全红线与验收见 `docs/CDN-ACCELERATION.md`，应用侧通过可选 `OSS_CDN_DOMAIN` 启用。2026-12-24（验收状态同步）：角色策略 `arkiv-oss-upload-policy` 已补充最小 `oss:GetObject`，真实 OSS 预览/下载复验通过；Bucket CORS 来源已加入 `http://localhost:3000`、`http://127.0.0.1:3000` 并预检通过；同步 9.5/9.6 验收记录与剩余上线前控制台核对项（生命周期保存、AccessKey 轮换/CSV 清理、证书与预算提醒、`response-content-type` 偏差确认、Safari/Firefox 复验）；控制台准备操作仍以本文为准，部署与运维细则见 `docs/DEPLOYMENT.md` 第 13 章 |
 | 上一版更新 | 2026-12-24（实现后同步）：补充 RAM 角色 `arkiv-oss-upload-role` 需最小 `oss:GetObject`（预览/下载签名 URL 使用 STS 临时凭证）；同步生产对象前缀 `arkiv/` 与上线前控制台核对项；根据角色「新增授权」完成页截图确认 `arkiv-oss-upload-policy` 已绑定到角色 `arkiv-oss-upload-role`（1/1 成功、0 失败） |
 | 适用项目 | arkiv（文档资源管理系统） |
 | 目标 | 在阿里云控制台完成 OSS 开通与前置配置，供「本地上传 / OSS 上传双存储」功能使用与运维核对 |
 | 当前项目地址 | <https://arkiv.iwujiang.cc>（阿里云华南 1 深圳 ECS，公网 IP `120.76.43.51`） |
 | 建议 Bucket 地域 | 华南 1（深圳）`oss-cn-shenzhen` |
 | 自定义域名 | `oss.iwujiang.cc`（**已生效**；已绑定到 `arkiv-files-prod-7k2m`，CNAME → `arkiv-files-prod-7k2m.cn-shenzhen.taihangrda.cn`） |
-| 当前状态 | OSS 控制台前期准备已完成（Bucket/域名/HTTPS/CORS/RAM 用户与角色策略）；本地 / OSS 双存储已实现并完成 `dev/` 前缀真实联调（上传/续传/完成/删除/清理/本地回归）。**2026-12-24 验收更新（已补充/已验证）**：① 角色 `arkiv-oss-upload-role` 的策略 `arkiv-oss-upload-policy` 已补充最小 `oss:GetObject`（Action 现含 `PutObject`/`GetObject`/`AbortMultipartUpload`/`ListParts`，Resource 保持 `acs:oss:*:*:arkiv-files-prod-7k2m/*`），真实 OSS 预览（PDF Range/翻页缩放、JPG/PNG、视频 seek、音频、SVG 服务端代理 CSP sandbox 无直链、Office/ZIP 信息卡、签名过期重试、对象缺失提示）与下载（302 自定义域名、中文重命名、Range 206、字节一致、不经 ECS、匿名 401）复验通过；② Bucket CORS 已加入 `http://localhost:3000`、`http://127.0.0.1:3000`（现有来源 5 个），Chrome/Edge 3000 同源直传/暂停续传/预览/下载、本地 dev 5173、3000/5173/生产来源预检均通过（未配置的 5174 返回 403）；③ 真实 `/credentials` 续期返回 200 no-store 新凭证且 `uploadId`/`objectKey`/`bucket` 不变，取消返回 204；④ `dev/` 测试对象/分片/临时库已清理。**上线前仍需用户在阿里云控制台确认**：生命周期规则「文件执行策略不启用、碎片 7 天」已保存；按 8.5 轮换曾暴露的 AccessKey 并删除含明文密钥 CSV；设置证书到期提醒（2027-03-22 前按 5.5 续期）与费用预算提醒；确认 `response-content-type` 偏差（见 8.3 及 `docs/GO-LIVE-CHECKLIST.md` §5.1）；安排 Safari/Firefox 复验；生产使用 `arkiv/` 前缀，CDN 不配置（见 5.6）。**不要修改/绑定 `arkiv-oss-app-policy`**（RAM 用户策略已正确包含 GetObject/Delete/ListMultipartUploads/sts:AssumeRole）。 |
+| 当前状态 | OSS 控制台前期准备已完成（Bucket/域名/HTTPS/CORS/RAM 用户与角色策略）；本地 / OSS 双存储已实现并完成 `dev/` 前缀真实联调（上传/续传/完成/删除/清理/本地回归）。**2026-12-24 验收更新（已补充/已验证）**：① 角色 `arkiv-oss-upload-role` 的策略 `arkiv-oss-upload-policy` 已补充最小 `oss:GetObject`（Action 现含 `PutObject`/`GetObject`/`AbortMultipartUpload`/`ListParts`，Resource 保持 `acs:oss:*:*:arkiv-files-prod-7k2m/*`），真实 OSS 预览（PDF Range/翻页缩放、JPG/PNG、视频 seek、音频、SVG 服务端代理 CSP sandbox 无直链、Office/ZIP 信息卡、签名过期重试、对象缺失提示）与下载（302 自定义域名、中文重命名、Range 206、字节一致、不经 ECS、匿名 401）复验通过；② Bucket CORS 已加入 `http://localhost:3000`、`http://127.0.0.1:3000`（现有来源 5 个），Chrome/Edge 3000 同源直传/暂停续传/预览/下载、本地 dev 5173、3000/5173/生产来源预检均通过（未配置的 5174 返回 403）；③ 真实 `/credentials` 续期返回 200 no-store 新凭证且 `uploadId`/`objectKey`/`bucket` 不变，取消返回 204；④ `dev/` 测试对象/分片/临时库已清理。**上线前仍需用户在阿里云控制台确认**：生命周期规则「文件执行策略不启用、碎片 7 天」已保存；按 8.5 轮换曾暴露的 AccessKey 并删除含明文密钥 CSV；设置证书到期提醒（2027-03-22 前按 5.5 续期）与费用预算提醒；确认 `response-content-type` 偏差（见 8.3 及 `docs/GO-LIVE-CHECKLIST.md` §5.1）；安排 Safari/Firefox 复验；生产使用 `arkiv/` 前缀；CDN 加速已于 2026-12-29 以独立加速域名 `cdn.iwujiang.cc` 开通（仅预览/下载读取，上传仍走 `oss.iwujiang.cc`，见 5.6 与 `docs/CDN-ACCELERATION.md`），`oss.iwujiang.cc` 本身不绑定 CDN。**不要修改/绑定 `arkiv-oss-app-policy`**（RAM 用户策略已正确包含 GetObject/Delete/ListMultipartUploads/sts:AssumeRole）。 |
 | 适用范围 | 教程录屏演示、后续 OSS 双存储开发前的账号与资源准备 |
 
 > 说明：本文依据阿里云 2026-12 现行文档整理。控制台菜单名称可能随阿里云界面更新略有调整，遇到差异时以控制台实际显示为准。文中涉及 AccessKey Secret、账号 ID 等敏感信息的位置，录屏时建议打码或暂停录制；如果不想打码，仅可暴露 RAM 用户 AccessKey，并务必在录完/发布前按 8.5 节删除旧密钥、重新生成新密钥（绝不能暴露主账号 AccessKey）。
@@ -97,7 +97,7 @@
 | 定时备份 | 未开通 | 保持未开通（非必需） |
 | HDFS 服务 | 未开通 | 保持未开通 |
 | 标签 | 未设置 | 跳过即可 |
-| 自定义域名 | `oss.iwujiang.cc` | **已生效（2026-12-23 域名管理页确认）**：OSS 域名绑定「已绑定」、域名状态「已生效」、CNAME 为 `arkiv-files-prod-7k2m.cn-shenzhen.taihangrda.cn`、CDN 未配置 |
+| 自定义域名 | `oss.iwujiang.cc` | **已生效（2026-12-23 域名管理页确认）**：OSS 域名绑定「已绑定」、域名状态「已生效」、CNAME 为 `arkiv-files-prod-7k2m.cn-shenzhen.taihangrda.cn`、CDN 未绑定（独立加速域名 `cdn.iwujiang.cc` 于 2026-12-29 另配，见 5.6） |
 | SSL 证书 | 个人测试证书（免费版，90 天） | **已签发并完成 OSS 证书托管（2026-12-23）**：`cert-aia78`、证书 ID `29318831-cn-hangzhou`、DigiCert Inc、匹配域名 `oss.iwujiang.cc,www.oss.iwujiang.cc`、签发 2026-12-23 00:00、**到期 2027-03-22 23:59**；线上 HTTPS 实测有效 |
 | CORS | **已配置并实测通过（2026-12-23；2026-12-24 补充 3000 源并复测）** | 规则：来源 `https://arkiv.iwujiang.cc`、`http://localhost:5173`、`http://127.0.0.1:5173`、`http://localhost:3000`、`http://127.0.0.1:3000`；Methods GET/POST/PUT/DELETE/HEAD；Allow Headers `*`；Expose Headers 6 项每行一个；缓存 600 秒。实测：生产、5173 与 3000 来源 OPTIONS 均返回 200，`Access-Control-Allow-Origin` 对应来源，`Allow-Methods`/`Allow-Headers`/`Expose-Headers`/`Vary: Origin` 均正确；未配置的 5174 返回 403 |
 | 生命周期 | **规则弹窗已填写（2026-12-23 截图），待修改两处并保存** | 规则名 `arkiv-incomplete-multipart-cleanup`；生效范围整个 Bucket；对象标签/文件大小关闭；排除部分对象/允许前缀重叠关闭；待改：文件执行策略「不启用」、碎片规则 30→7 天，点确定（截至 2026-12-24 仍未确认保存，上线前须在控制台确认） |
@@ -227,7 +227,7 @@
    - CNAME 记录值：`arkiv-files-prod-7k2m.cn-shenzhen.taihangrda.cn`
    - OSS 域名绑定：**已绑定**
    - 域名状态：**已生效**（绿色对勾）
-   - 阿里云 CDN 加速：**未配置**（本教程按「自定义域名直连 OSS」模式，证书在 OSS 的「证书托管」里配置，不在 CDN 配置）
+   - 阿里云 CDN 加速：**保持未绑定**（本教程按「`oss.iwujiang.cc` 自定义域名直连 OSS」模式，证书在 OSS 的「证书托管」里配置；独立的预览/下载加速域名 `cdn.iwujiang.cc` 已另行配置，见 5.6 与 `docs/CDN-ACCELERATION.md`）
    - 操作列：**证书托管** / 域名绑定配置 / 解绑
 
 ### 4.2 配置 CNAME 解析（已完成）
@@ -290,7 +290,7 @@ dig +short oss.iwujiang.cc A
 - [x] `dig` 能解析到 OSS IP（实测 `112.74.1.115`）；
 - [x] OSS 域名管理列表中 `oss.iwujiang.cc`：OSS 域名绑定「已绑定」；
 - [x] 域名状态显示 **「已生效」**（红色“域名还未生效”提示已消失）；
-- [x] 阿里云 CDN 加速显示「未配置」（符合本教程直连 OSS 的方案，证书在 OSS 证书托管里配置）；
+- [x] 阿里云 CDN 加速显示「未配置」（符合本教程直连 OSS 的方案，证书在 OSS 证书托管里配置；独立加速域名 `cdn.iwujiang.cc` 另配见 5.6）；
 - [x] 操作列出现 **「证书托管」** 按钮（下一步就用它）。
 
 **验收点**：第 3 步（域名绑定 + CNAME 解析 + 域名生效）全部完成。此时通过 HTTP 访问私有 Bucket 返回 403 属于正常现象；**下一步进入第 5 章：申请个人测试证书（免费版）并做 OSS 证书托管**。在域名管理列表中直接点击 `oss.iwujiang.cc` 操作列的「证书托管」即可开始配置证书。
@@ -301,7 +301,7 @@ dig +short oss.iwujiang.cc A
 
 自定义域名默认只有 HTTP；必须给 `oss.iwujiang.cc` 配置 SSL 证书，浏览器才能通过 `https://oss.iwujiang.cc` 直传和预览。
 
-> **当前进度（2026-12-23）**：本章已完成。证书已签发并完成 OSS 证书托管，证书详情见 5.2；线上 `openssl` 与 HTTPS 实测通过，见 5.3。**接下来进入第 6 章配置 CORS**；CDN 暂不配置（见 5.6）。
+> **当前进度（2026-12-23）**：本章已完成。证书已签发并完成 OSS 证书托管，证书详情见 5.2；线上 `openssl` 与 HTTPS 实测通过，见 5.3。**接下来进入第 6 章配置 CORS**；`oss.iwujiang.cc` 不绑定 CDN，独立的 `cdn.iwujiang.cc` 加速域名已于 2026-12-29 另配（见 5.6 与 `docs/CDN-ACCELERATION.md`）。
 
 ### 5.1 申请免费 SSL 证书（推荐用于本次演示）
 
@@ -459,7 +459,7 @@ dig +short oss.iwujiang.cc A
 | 颁发厂商 | DigiCert Inc |
 | 签发时间 | 2026-12-23 00:00 |
 | 到期时间 | **2027-03-22 23:59** |
-| OSS 域名管理状态 | 域名 `oss.iwujiang.cc`：域名状态「已生效」；HTTPS 证书已配置（可查看证书详情）；阿里云 CDN 加速「未配置」 |
+| OSS 域名管理状态 | 域名 `oss.iwujiang.cc`：域名状态「已生效」；HTTPS 证书已配置（可查看证书详情）；阿里云 CDN 加速「未配置」（`oss.iwujiang.cc` 保持不绑定；独立 `cdn.iwujiang.cc` 另配见 5.6） |
 
 > 证书已签发，之前手动添加的 `_dnsauth.oss` TXT 验证记录现在可以删除（也可保留，不影响使用）。建议立即设置证书到期提醒：**2027-02-20 开始申请新证书，2027-03-15 前完成 OSS 证书托管**（续期步骤见 5.5）。
 
@@ -495,7 +495,7 @@ Server: AliyunOSS
 > 说明：
 > - `curl -I https://oss.iwujiang.cc/` 返回 `403 AccessDenied` 属于预期结果：TLS 握手和证书已正常生效，只是 Bucket 根路径不允许匿名访问。
 > - OSS 直连自定义域名默认**不会自动把 HTTP 301 跳转到 HTTPS**。本项目所有上传/下载/预览 URL 都会直接使用 `https://`；如希望强制拒绝 HTTP，可在 Bucket 策略中增加仅允许 `acs:SecureTransport=true` 的规则（可选加固，见附录 A，演示阶段可不做）。
-> - 不要开启阿里云 CDN 加速：开启后 HTTPS 证书要在 CDN 控制台配置，OSS 的证书托管不会生效；本教程先用「自定义域名直连 OSS」最简单。
+> - 不要给 `oss.iwujiang.cc` 开启阿里云 CDN 加速：开启后 HTTPS 证书要在 CDN 控制台配置，OSS 的证书托管不会生效；本教程先用「自定义域名直连 OSS」最简单。如需页面预览/下载读取加速，使用独立加速域名 `cdn.iwujiang.cc`（见 5.6 与 `docs/CDN-ACCELERATION.md`），不要改动 `oss.iwujiang.cc`。
 > - **不要走“上传第三方证书”路线**：把 Let's Encrypt 等第三方证书上传到数字证书管理服务后再部署到 OSS，首次部署会消耗付费的部署次数（以控制台账单提示为准），且仍需手动续期。本次演示直接申请阿里云个人测试证书（免费版）即可。
 
 ### 5.4 证书续期总览（生产注意）
@@ -587,14 +587,14 @@ openssl s_client -connect oss.iwujiang.cc:443 \
 | 已上传证书，浏览器仍显示旧到期日 | 证书托管尚未生效、浏览器缓存、或选错证书 | 等 5–10 分钟，用 openssl 查线上证书日期；用无痕窗口；确认证书托管里选的是新证书 |
 | 证书过期后 HTTPS 打不开 | 未及时续期 | 立即按本节申请新证书并上传覆盖，恢复后检查证书托管状态 |
 
-### 5.6 阿里云 CDN 加速现在要配置吗？
+### 5.6 阿里云 CDN 加速（2026-12-29 更新：已用独立域名开通）
 
-**结论：现在不需要，保持「未配置」。**
+**结论：`oss.iwujiang.cc` 仍不要绑定 CDN；预览/下载读取加速使用独立加速域名 `cdn.iwujiang.cc`（已开通）。**
 
-- 当前方案是浏览器通过 `https://oss.iwujiang.cc` **自定义域名直连 OSS**，上传、下载、预览都不经过 ECS 公网带宽，已经满足本次「演示上传到 OSS / 分片直传」的目标。
-- 现在开启 CDN 会改变现有链路：域名列表里的「阿里云 CDN 加速」会从「未配置」变成已配置，CNAME 改为指向 CDN 而不是直接回源 OSS；HTTPS 证书需要在 **CDN 控制台**重新配置/托管，OSS 证书托管不再用于该链路；还会引入缓存规则、Range 回源、私有 Bucket 回源鉴权、签名 URL 缓存、HTTPS 请求/流量计费等问题。
-- CDN 也**不会让上传变快**：上传仍应让浏览器直传 OSS；CDN 主要优化的是公网下载/分发加速。
-- 因此本阶段**不要点击配置 CDN，也不要修改现有 CNAME**。等「本地/OSS 双存储 + 分片直传」功能完成并上线后，如果确实需要下载加速，再单独做 CDN 阶段（建议使用单独的下载加速域名，避免上传请求被 CDN 缓存/改写，并单独配置证书、回源和缓存规则）。
+- `oss.iwujiang.cc` 承担浏览器 STS 分片直传（`UploadPart`），必须保持自定义域名直连 OSS、证书托管与 Bucket CORS 不变；一旦把 `oss.iwujiang.cc` 改为 CDN 加速域名，上传请求会经过 CDN，可能破坏断点续传、CORS 预检、STS 请求头与上传稳定性。
+- 2026-12-29 用户已开通阿里云 CDN，并新增独立加速域名 `cdn.iwujiang.cc`，**仅用于 OSS 文件的预览/下载读取**；应用侧通过可选环境变量 `OSS_CDN_DOMAIN=https://cdn.iwujiang.cc` 切换签名 URL 与 302 跳转的 Host，未配置/留空自动回退 `OSS_CUSTOM_DOMAIN`（`https://oss.iwujiang.cc`）。
+- CDN 侧配置必须遵守 `docs/CDN-ACCELERATION.md` 的安全红线：源站 HTTPS/443、Range 回源开启、完整保留 query、缓存规则 `/*` 0 秒不缓存、关闭「私有 Bucket 回源」、关闭 CDN URL 鉴权/远程鉴权/防盗链、关闭压缩与页面优化、CORS 透传 OSS Bucket CORS（不重复添加、不写死 `*`）；**不得修改 `oss.iwujiang.cc` 的 CNAME/证书托管/Bucket CORS/证书**，不得关闭 Bucket 私有与阻止公共访问。
+- CDN 控制台操作步骤、外部只读验证结果、真实签名 URL 验收清单与排错见 `docs/CDN-ACCELERATION.md`；应用侧 `OSS_CDN_DOMAIN` 与设置页展示实现见 `需求文档.md` v0.7 与 `docs/DEPLOYMENT.md` 4.2/5.7/13 章。
 
 ---
 
@@ -1177,7 +1177,8 @@ Access-Control-Max-Age: 600
 | `OSS_BUCKET` | `arkiv-files-prod-7k2m` | 目标 Bucket（已按截图确认） |
 | `OSS_ENDPOINT` | `https://oss-cn-shenzhen.aliyuncs.com` | 服务端访问外网 Endpoint |
 | `OSS_INTERNAL_ENDPOINT` | `https://oss-cn-shenzhen-internal.aliyuncs.com` | ECS 同地域内网访问，免流量费、低延迟（仅服务端可用） |
-| `OSS_CUSTOM_DOMAIN` | `https://oss.iwujiang.cc` | 浏览器直传、下载、预览使用的自定义域名 |
+| `OSS_CUSTOM_DOMAIN` | `https://oss.iwujiang.cc` | 浏览器分片直传与未配置 CDN 时的签名回退域名（不得改为 CDN 域名） |
+| `OSS_CDN_DOMAIN` | `https://cdn.iwujiang.cc`（可选） | 预览/下载签名 URL 与 302 跳转使用的 CDN 加速域名；留空/未配置回退 `OSS_CUSTOM_DOMAIN`；仅影响预览/下载读取，不影响上传 |
 | `OSS_ACCESS_KEY_ID` | RAM 用户 `arkiv-oss-app` 的 AccessKey ID（**已写入本地根目录 `.env`**） | 服务端调用 STS AssumeRole 与 OSS 元数据/清理操作（不直接用于签名 URL） |
 | `OSS_ACCESS_KEY_SECRET` | 对应 AccessKey Secret（**已写入本地根目录 `.env`，权限 600，gitignored**） | 仅服务端保存，禁止下发前端/提交 Git |
 | `OSS_ROLE_ARN` | `acs:ram::<账号ID>:role/arkiv-oss-upload-role`（**本地 `.env` 已预填，角色创建后核对**） | 服务端调用 STS AssumeRole；角色需最小 `oss:GetObject`（签名 URL；2026-12-24 已补充并复验） |
@@ -1522,7 +1523,7 @@ OSS 自定义域名直连不会自动把 HTTP 跳转到 HTTPS。演示阶段所�
 - [x] 第 2 步：Bucket 已创建（2026-12-23 创建成功页确认：`arkiv-files-prod-7k2m`、华南 1 深圳、标准存储、本地冗余、私有、阻止公共访问已开启、版本控制未开通、服务端加密无）
 - [x] 第 3 步（绑定）：`oss.iwujiang.cc` 已绑定成功（2026-12-23，绑定到 `arkiv-files-prod-7k2m`）
 - [x] 第 3 步（CNAME 解析）：已添加 CNAME：`oss.iwujiang.cc` → `arkiv-files-prod-7k2m.cn-shenzhen.taihangrda.cn.`；`dig` 已验证（A 记录 `112.74.1.115`）
-- [x] 第 3 步（生效）：OSS 域名管理页显示 `oss.iwujiang.cc` 已绑定、域名状态「已生效」、CDN 未配置（2026-12-23 截图确认）
+- [x] 第 3 步（生效）：OSS 域名管理页显示 `oss.iwujiang.cc` 已绑定、域名状态「已生效」、CDN 未绑定（2026-12-23 截图确认；独立加速域名 `cdn.iwujiang.cc` 配置见 5.6）
 - [x] 第 4 步（购买）：个人测试证书（免费版，1 张 / 90 天 / 基础版 / 专家服务不需要 / ¥0.00）已购买（证书列表：总数量 1、待申请 1）
 - [x] 第 4 步（授权）：访问控制快速授权已完成（创建服务角色 ✓、为角色绑定权限策略 ✓，手机验证通过，2026-12-23 截图确认）
 - [x] 第 4 步（申请表）：重新填写并提交审核成功（域名 `oss.iwujiang.cc` / 手动 DNS 验证 / 选中已有联系人 / `RSA_2048` / CSR 系统生成；2026-12-23 已进入第 2 步域名验证）
@@ -1573,14 +1574,14 @@ OSS 自定义域名直连不会自动把 HTTP 跳转到 HTTPS。演示阶段所�
 
 - [x] 用 `curl -X OPTIONS` 验证 CORS 预检：生产来源 `https://arkiv.iwujiang.cc` 和本地来源 `http://localhost:5173`、`http://localhost:3000`、`http://127.0.0.1:3000` 均返回 200 且带正确 `Access-Control-Allow-Origin` / `Expose-Headers` / `Vary: Origin`（2026-12-23 实测，2026-12-24 补充 3000 源后复测；未配置的 5174 返回 403）
 - [ ] 在 OSS 控制台上传一个测试文件，用 `oss.iwujiang.cc` 签名 URL 验证 HTTPS 打开正常；去掉签名返回 403（验证私有 Bucket）——HTTPS 证书已实测通过，应用层真实 OSS 签名 URL 预览/下载也已于 2026-12-24 复验通过；控制台手工测试文件步骤按需选做
-- [x] 确认「阿里云 CDN 加速：未配置」（本阶段不需要配置，见 5.6）
+- [x] 确认 `oss.iwujiang.cc` 未绑定 CDN（独立加速域名 `cdn.iwujiang.cc` 于 2026-12-29 另配，见 5.6 与 `docs/CDN-ACCELERATION.md`）
 - [ ] 费用：确认新用户免费试用额度/计费方式，已设置月度预算提醒；清理测试对象
 - [ ] 确认 `oss.iwujiang.cc` 当前域名状态「已生效」、HTTPS 证书正常；手动 DNS 验证用的 TXT 记录可删除（不影响访问）
 
 ### 17.3 可选 / 后续再做（不阻塞编码）
 
 - [ ] 公开链接分享与防盗链：当前默认保持 Bucket 私有；是否需要 `public/*` 公开前缀/防盗链属于后续产品决策（见第 14 节），**编码前不必配置**
-- [ ] CDN 加速：后续需要公网下载加速时再单独配置（见 5.6）
+- [x] CDN 加速：已于 2026-12-29 使用独立加速域名 `cdn.iwujiang.cc` 开通（仅预览/下载读取；应用侧 `OSS_CDN_DOMAIN`，详见 5.6 与 `docs/CDN-ACCELERATION.md`；真实签名链路待人工验收）
 - [ ] 强制 HTTPS Bucket Policy（附录 A）：可选加固，非必需
 - [ ] 本地与服务器 `.env` 的具体写入：编码阶段按第 10 节字段落盘，不要提前把密钥写进仓库
 

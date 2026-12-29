@@ -92,8 +92,8 @@ export interface OssSignedUrlSigner {
 
 export interface OssSignedUrlServiceOptions {
   bucket?: string;
-  /** HTTPS 自定义域名（不带结尾 /）；签名 URL 的 Host 必须为该域名。 */
-  customDomain?: string;
+  /** HTTPS 签名域名（不带结尾 /）；来自 OSS_CDN_DOMAIN，未配置时由配置层回退 OSS_CUSTOM_DOMAIN。 */
+  signedUrlDomain?: string;
   /** 默认有效期（秒），通常来自 OSS_SIGNED_URL_TTL_SECONDS。 */
   defaultTtlSeconds?: number;
   /** 签名用 STS 临时凭证有效期（通常来自 OSS_STS_DURATION_SECONDS，范围 900–3600）。 */
@@ -107,7 +107,7 @@ export interface OssSignedUrlServiceOptions {
 
 interface ResolvedSignedUrlConfig {
   bucket: string;
-  customDomainOrigin: string;
+  signedUrlOrigin: string;
   stsClient: StsClient;
 }
 
@@ -199,7 +199,8 @@ function resolveTemporaryCredentials(
 
 /**
  * 服务端 OSS 签名 URL 适配层。
- * - 始终使用 HTTPS 自定义域名（不使用服务端内外网 Endpoint 或 Bucket 默认域名）；
+ * - 始终使用 HTTPS 签名域名（优先 OSS_CDN_DOMAIN，未配置时回退 OSS_CUSTOM_DOMAIN；
+ *   不使用服务端内外网 Endpoint 或 Bucket 默认域名）；
  * - 通过注入的 STS 客户端按单个 objectKey 获取仅 `oss:GetObject` 的短期临时凭证，
  *   使用临时 AccessKeyId（STS. 开头）、临时 Secret 与 security-token 生成 OSS V1 查询串签名；
  * - `security-token`、`response-content-disposition` 与显式传入的 `response-content-type`
@@ -208,7 +209,7 @@ function resolveTemporaryCredentials(
  */
 export class OssSignedUrlService implements OssSignedUrlSigner {
   private readonly bucket?: string;
-  private readonly customDomain?: string;
+  private readonly signedUrlDomain?: string;
   private readonly defaultTtlSeconds: number;
   private readonly stsDurationSeconds: number;
   private readonly stsClient?: StsClient;
@@ -217,7 +218,7 @@ export class OssSignedUrlService implements OssSignedUrlSigner {
 
   constructor(options: OssSignedUrlServiceOptions = {}) {
     this.bucket = options.bucket?.trim() || undefined;
-    this.customDomain = options.customDomain?.trim() || undefined;
+    this.signedUrlDomain = options.signedUrlDomain?.trim() || undefined;
     this.stsClient = options.stsClient;
     const defaultTtl = options.defaultTtlSeconds ?? DEFAULT_OSS_SIGNED_URL_TTL_SECONDS;
     if (
@@ -247,7 +248,7 @@ export class OssSignedUrlService implements OssSignedUrlSigner {
   }
 
   private resolveConfig(): ResolvedSignedUrlConfig {
-    if (!this.bucket || !this.customDomain || !this.stsClient) {
+    if (!this.bucket || !this.signedUrlDomain || !this.stsClient) {
       throw storageNotConfigured();
     }
     if (this.bucket.includes('/') || /\s/.test(this.bucket)) {
@@ -255,7 +256,7 @@ export class OssSignedUrlService implements OssSignedUrlSigner {
     }
     let domainUrl: URL;
     try {
-      domainUrl = new URL(this.customDomain);
+      domainUrl = new URL(this.signedUrlDomain);
     } catch {
       throw storageNotConfigured();
     }
@@ -272,7 +273,7 @@ export class OssSignedUrlService implements OssSignedUrlSigner {
     }
     return {
       bucket: this.bucket,
-      customDomainOrigin: domainUrl.origin,
+      signedUrlOrigin: domainUrl.origin,
       stsClient: this.stsClient,
     };
   }
@@ -424,7 +425,7 @@ export class OssSignedUrlService implements OssSignedUrlSigner {
             `${encodeOssQueryComponent(entry.name)}=${encodeOssQueryComponent(entry.value)}`,
         )
         .join('&');
-      const url = `${config.customDomainOrigin}/${encodeOssObjectKeyPath(objectKey)}?${query}`;
+      const url = `${config.signedUrlOrigin}/${encodeOssObjectKeyPath(objectKey)}?${query}`;
       return {
         url,
         expiresAt: new Date(expires * 1000).toISOString(),
@@ -443,7 +444,7 @@ export class OssSignedUrlService implements OssSignedUrlSigner {
 export function createOssSignedUrlSignerFromConfig(
   config: Pick<
     AppConfigService,
-    'ossBucket' | 'ossCustomDomain' | 'ossSignedUrlTtlSeconds' | 'ossStsDurationSeconds'
+    'ossBucket' | 'ossSignedUrlDomain' | 'ossSignedUrlTtlSeconds' | 'ossStsDurationSeconds'
   >,
   stsClient: StsClient,
   options: {
@@ -453,7 +454,7 @@ export function createOssSignedUrlSignerFromConfig(
 ): OssSignedUrlService {
   return new OssSignedUrlService({
     bucket: config.ossBucket,
-    customDomain: config.ossCustomDomain,
+    signedUrlDomain: config.ossSignedUrlDomain,
     defaultTtlSeconds: config.ossSignedUrlTtlSeconds,
     stsDurationSeconds: config.ossStsDurationSeconds,
     stsClient,

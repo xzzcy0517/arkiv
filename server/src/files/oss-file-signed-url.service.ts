@@ -131,9 +131,9 @@ function resolveOriginalName(raw: unknown): string {
   return raw;
 }
 
-/** 校验并返回签名 URL 必须使用的 HTTPS 自定义域名 origin（与 0.5 签名器规则一致）。 */
-function resolveCustomDomainOrigin(customDomain: unknown): string {
-  const raw = typeof customDomain === 'string' ? customDomain.trim() : '';
+/** 校验并返回签名 URL 必须使用的 HTTPS 域名 origin（CDN 优先，未配置时回退自定义域名）。 */
+function resolveSignedUrlDomainOrigin(signedUrlDomain: unknown): string {
+  const raw = typeof signedUrlDomain === 'string' ? signedUrlDomain.trim() : '';
   if (raw.length === 0) {
     throw storageNotConfigured();
   }
@@ -176,8 +176,8 @@ function resolveSignerResult(raw: unknown): FileSignedUrlResult {
   return { url, expiresAt };
 }
 
-/** 防御性校验签名器返回的地址必须为 HTTPS 且 Host/Origin 与 OSS_CUSTOM_DOMAIN 一致。 */
-function assertUrlMatchesCustomDomain(url: string, expectedOrigin: string): void {
+/** 防御性校验签名器返回的地址必须为 HTTPS 且 Host/Origin 与生效的签名域名一致。 */
+function assertUrlMatchesSignedUrlDomain(url: string, expectedOrigin: string): void {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -214,7 +214,8 @@ function readFailureMeta(error: AppException): { ossCode?: string; ossRequestId?
  * 文件级 OSS 签名 URL 业务服务（阶段 7.1）：
  * - 复用 0.5 的 OssSignedUrlSigner（STS 临时凭证签名，不接触永久 AccessKey/Secret）；
  * - 仅允许 OSS 文件，按文件记录 storageKey（对象键）生成预览/下载短期签名地址；
- * - Host 必须为 HTTPS OSS_CUSTOM_DOMAIN；有效期默认取 OSS_SIGNED_URL_TTL_SECONDS，
+ * - Host 必须为 HTTPS 签名域名（OSS_CDN_DOMAIN，未配置时回退 OSS_CUSTOM_DOMAIN）；
+ *   有效期默认取 OSS_SIGNED_URL_TTL_SECONDS，
  *   若 STS 临时凭证剩余有效期更短，由签名器截断并返回实际 expiresAt；
  * - preview 使用 inline，download 使用 attachment + RFC 5987 编码的原始文件名（保留中文与重命名名称）；
  * - 不携带 response-content-type（真实 OSS 对 GET 拒绝该参数），Content-Type 由上传时对象 MIME 决定；
@@ -304,7 +305,7 @@ export class OssFileSignedUrlService {
       const objectKey = resolveObjectKey(file.storageKey);
       context.objectKey = objectKey;
       const originalName = resolveOriginalName(file.originalName);
-      const customDomainOrigin = resolveCustomDomainOrigin(this.config?.ossCustomDomain);
+      const signedUrlDomainOrigin = resolveSignedUrlDomainOrigin(this.config?.ossSignedUrlDomain);
 
       const ttlSeconds = this.config?.ossSignedUrlTtlSeconds;
       // 不传 contentType：真实 OSS 对 GET 拒绝 response-content-type（400 InvalidRequest，
@@ -318,7 +319,7 @@ export class OssFileSignedUrlService {
       };
 
       const result = resolveSignerResult(await this.signer.createSignedUrl(signerInput));
-      assertUrlMatchesCustomDomain(result.url, customDomainOrigin);
+      assertUrlMatchesSignedUrlDomain(result.url, signedUrlDomainOrigin);
       this.logSuccess(context, result.expiresAt, Date.now() - startedAt);
       return result;
     } catch (error) {

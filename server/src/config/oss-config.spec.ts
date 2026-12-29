@@ -70,6 +70,7 @@ describe('OSS 配置解析与校验', () => {
     expect(env.OSS_INTERNAL_ENDPOINT).toBe('https://oss-cn-shenzhen-internal.aliyuncs.com');
     expect(env.OSS_USE_INTERNAL_ENDPOINT).toBe(false);
     expect(env.OSS_CUSTOM_DOMAIN).toBe('https://oss.iwujiang.cc');
+    expect(env.OSS_CDN_DOMAIN).toBeUndefined();
     expect(env.OSS_ACCESS_KEY_ID).toBe(ACCESS_KEY_ID);
     expect(env.OSS_ACCESS_KEY_SECRET).toBe(ACCESS_KEY_SECRET);
     expect(env.OSS_ROLE_ARN).toBe(ROLE_ARN);
@@ -119,6 +120,48 @@ describe('OSS 配置解析与校验', () => {
       'OSS_ROLE_ARN',
     ]);
     expect(isOssConfigReady(validation, 'OSS')).toBe(false);
+  });
+
+  it('OSS_CDN_DOMAIN 可选：合法 HTTPS origin 生效，未配置回退 OSS_CUSTOM_DOMAIN，非法则 OSS 不就绪', () => {
+    const configured = createAppConfig(
+      baseEnv({ ...VALID_OSS_ENV, OSS_CDN_DOMAIN: 'https://cdn.iwujiang.cc' }),
+    );
+    expect(configured.ossCustomDomain).toBe('https://oss.iwujiang.cc');
+    expect(configured.ossCdnDomain).toBe('https://cdn.iwujiang.cc');
+    expect(configured.ossSignedUrlDomain).toBe('https://cdn.iwujiang.cc');
+    expect(configured.ossConfigValidation.complete).toBe(true);
+    expect(configured.isOssConfigReady('OSS')).toBe(true);
+
+    const fallback = createAppConfig(baseEnv({ ...VALID_OSS_ENV }));
+    expect(fallback.ossCdnDomain).toBeUndefined();
+    expect(fallback.ossSignedUrlDomain).toBe('https://oss.iwujiang.cc');
+
+    const blank = validateEnvironment(baseEnv({ ...VALID_OSS_ENV, OSS_CDN_DOMAIN: '   ' }));
+    expect(blank.OSS_CDN_DOMAIN).toBeUndefined();
+
+    const invalidCdnDomains = [
+      'http://cdn.iwujiang.cc',
+      'https://cdn.iwujiang.cc/',
+      'https://cdn.iwujiang.cc/files',
+      'https://cdn.iwujiang.cc?x=1',
+      'https://user:pass@cdn.iwujiang.cc',
+      'not-a-url',
+    ];
+    for (const cdnDomain of invalidCdnDomains) {
+      const validation = validateOssConfig(
+        baseEnv({ ...VALID_OSS_ENV, OSS_CDN_DOMAIN: cdnDomain }),
+      );
+      expect(validation.valid).toBe(false);
+      expect(validation.complete).toBe(false);
+      expect(validation.missingVariables).toEqual([]);
+      expect(validation.issues).toEqual([
+        {
+          variable: 'OSS_CDN_DOMAIN',
+          rule: '必须是合法的 HTTPS 地址且不带结尾 /（不包含路径、查询或认证信息）',
+        },
+      ]);
+      expect(JSON.stringify(validation)).not.toContain(cdnDomain);
+    }
   });
 
   it('非法 URL 被拒绝且错误信息不回显配置值', () => {
@@ -351,6 +394,7 @@ describe('AppConfigService OSS getter', () => {
     expect(external.ossUseInternalEndpoint).toBe(false);
     expect(external.ossServerEndpoint).toBe('https://oss-cn-shenzhen.aliyuncs.com');
     expect(external.ossCustomDomain).toBe('https://oss.iwujiang.cc');
+    expect(external.ossSignedUrlDomain).toBe('https://oss.iwujiang.cc');
 
     const internal = createAppConfig(
       baseEnv({
@@ -361,6 +405,7 @@ describe('AppConfigService OSS getter', () => {
     expect(internal.ossUseInternalEndpoint).toBe(true);
     expect(internal.ossServerEndpoint).toBe('https://oss-cn-shenzhen-internal.aliyuncs.com');
     expect(internal.ossCustomDomain).toBe('https://oss.iwujiang.cc');
+    expect(internal.ossSignedUrlDomain).toBe('https://oss.iwujiang.cc');
     expect(internal.isOssConfigReady('OSS')).toBe(true);
     expect(internal.isOssConfigReady('LOCAL')).toBe(true);
   });
@@ -405,6 +450,7 @@ describe('AppConfigService OSS getter', () => {
     expect(minimal.ossRegion).toBeUndefined();
     expect(minimal.ossServerEndpoint).toBeUndefined();
     expect(minimal.ossCustomDomain).toBeUndefined();
+    expect(minimal.ossSignedUrlDomain).toBeUndefined();
     expect(minimal.ossUploadPrefix).toBe('dev/');
     expect(minimal.ossStsDurationSeconds).toBe(3600);
     expect(minimal.ossSignedUrlTtlSeconds).toBe(3600);

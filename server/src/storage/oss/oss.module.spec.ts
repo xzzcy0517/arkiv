@@ -37,6 +37,8 @@ function createConfigStub(overrides: Record<string, unknown> = {}): AppConfigSer
     ossRoleArn: 'acs:ram::1234567890123456:role/arkiv-oss-upload-role',
     ossStsDurationSeconds: 3600,
     ossCustomDomain: 'https://oss.iwujiang.cc',
+    ossCdnDomain: undefined,
+    ossSignedUrlDomain: 'https://oss.iwujiang.cc',
     ossSignedUrlTtlSeconds: 600,
     ...overrides,
   } as unknown as AppConfigService;
@@ -92,6 +94,45 @@ describe('OssModule 注入令牌与工厂', () => {
     const head = await configuredClient.headObject({ objectKey: 'dev/a.pdf' });
     expect(head).toMatchObject({ contentLength: 0, requestId: 'req-module-1' });
     expect(hosts).toEqual(['arkiv-files-prod-7k2m.oss-cn-shenzhen-internal.aliyuncs.com']);
+    await moduleRef.close();
+  });
+
+  it('OSS_SIGNED_URL_SIGNER 使用签名域名（配置 OSS_CDN_DOMAIN 时为 CDN），上传域名仍为 OSS_CUSTOM_DOMAIN', async () => {
+    const fakeSts = new StsFakeClient({
+      accessKeyId: 'STS.moduleCdnTempKey',
+      accessKeySecret: 'module-cdn-temp-secret',
+      securityToken: 'module-cdn-temp-token',
+      expiration: () => new Date(Date.now() + 3_600_000).toISOString(),
+    });
+    const configModule: DynamicModule = {
+      global: true,
+      module: class MockConfigModule {},
+      providers: [
+        {
+          provide: AppConfigService,
+          useValue: createConfigStub({
+            ossCdnDomain: 'https://cdn.iwujiang.cc',
+            ossSignedUrlDomain: 'https://cdn.iwujiang.cc',
+          }),
+        },
+      ],
+      exports: [AppConfigService],
+    };
+    const moduleRef = await Test.createTestingModule({
+      imports: [configModule, OssModule],
+      providers: [SignedUrlConsumer],
+    })
+      .overrideProvider(STS_CLIENT)
+      .useValue(fakeSts)
+      .compile();
+    const signer = moduleRef.get<SignedUrlConsumer>(SignedUrlConsumer).signer;
+    const signed = await signer.createSignedUrl({
+      objectKey: 'dev/files/cdn.pdf',
+      purpose: 'preview',
+    });
+    const url = new URL(signed.url);
+    expect(url.origin).toBe('https://cdn.iwujiang.cc');
+    expect(url.host).toBe('cdn.iwujiang.cc');
     await moduleRef.close();
   });
 

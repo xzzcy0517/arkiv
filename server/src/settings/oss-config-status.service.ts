@@ -36,14 +36,18 @@ export interface OssConfigSnapshot {
   bucket: string | null;
   /** 服务端 API Endpoint 使用类型：EXTERNAL 外网 / INTERNAL 内网。 */
   serverEndpointType: OssServerEndpointType;
-  /** 当前生效的服务端 Endpoint；未配置或非法时为 null（浏览器/签名始终使用 customDomain）。 */
+  /** 当前生效的服务端 Endpoint；未配置或非法时为 null（浏览器直传使用 customDomain，签名使用 signedUrlDomain）。 */
   serverEndpoint: string | null;
   /** OSS_USE_INTERNAL_ENDPOINT 开关值（默认 false）。 */
   useInternalEndpoint: boolean;
   /** OSS_INTERNAL_ENDPOINT 是否已配置且格式合法（仅布尔标记，不返回地址值）。 */
   internalEndpointConfigured: boolean;
-  /** OSS_CUSTOM_DOMAIN；缺失或非法时为 null。 */
+  /** OSS_CUSTOM_DOMAIN（浏览器直传与签名回退域名）；缺失或非法时为 null。 */
   customDomain: string | null;
+  /** OSS_CDN_DOMAIN（预览/下载签名加速域名）；未配置或非法时为 null。 */
+  cdnDomain: string | null;
+  /** 实际生效的签名 URL 域名：OSS_CDN_DOMAIN 优先，否则回退 OSS_CUSTOM_DOMAIN；均不可用时为 null。 */
+  signedUrlDomain: string | null;
   /** 规范化后的上传前缀（始终以 / 结尾；非法时回退默认前缀）。 */
   uploadPrefix: string;
   /** OSS_ACCESS_KEY_ID 与 OSS_ACCESS_KEY_SECRET 是否均已配置且格式合法（绝不返回值）。 */
@@ -77,6 +81,8 @@ export interface OssConfigSnapshotInput {
   useInternalEndpoint: boolean;
   internalEndpoint: string | undefined;
   customDomain: string | undefined;
+  cdnDomain: string | undefined;
+  signedUrlDomain: string | undefined;
   uploadPrefix: string;
   accessKeyConfigured: boolean;
   roleArn: string | undefined;
@@ -92,6 +98,8 @@ export function buildOssConfigSnapshot(input: OssConfigSnapshotInput): OssConfig
     useInternalEndpoint: input.useInternalEndpoint,
     internalEndpointConfigured: input.internalEndpoint !== undefined,
     customDomain: input.customDomain ?? null,
+    cdnDomain: input.cdnDomain ?? null,
+    signedUrlDomain: input.signedUrlDomain ?? null,
     uploadPrefix: input.uploadPrefix,
     accessKeyConfigured: input.accessKeyConfigured,
     roleArn: input.roleArn ?? null,
@@ -140,6 +148,8 @@ export class OssConfigStatusService {
       useInternalEndpoint: this.config.ossUseInternalEndpoint,
       internalEndpoint: this.config.ossInternalEndpoint,
       customDomain: this.config.ossCustomDomain,
+      cdnDomain: this.config.ossCdnDomain,
+      signedUrlDomain: this.config.ossSignedUrlDomain,
       uploadPrefix: this.config.ossUploadPrefix,
       accessKeyConfigured:
         this.config.ossAccessKeyId !== undefined && this.config.ossAccessKeySecret !== undefined,

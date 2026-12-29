@@ -29,6 +29,7 @@ const VALID_OSS_ENV: Record<string, string> = {
 const SNAPSHOT_KEYS = [
   'accessKeyConfigured',
   'bucket',
+  'cdnDomain',
   'customDomain',
   'internalEndpointConfigured',
   'region',
@@ -36,6 +37,7 @@ const SNAPSHOT_KEYS = [
   'roleArnConfigured',
   'serverEndpoint',
   'serverEndpointType',
+  'signedUrlDomain',
   'uploadPrefix',
   'useInternalEndpoint',
 ];
@@ -106,6 +108,8 @@ describe('OssConfigStatusService', () => {
           useInternalEndpoint: false,
           internalEndpointConfigured: true,
           customDomain: 'https://oss.iwujiang.cc',
+          cdnDomain: null,
+          signedUrlDomain: 'https://oss.iwujiang.cc',
           uploadPrefix: 'dev/',
           accessKeyConfigured: true,
           roleArn: ROLE_ARN,
@@ -146,6 +150,8 @@ describe('OssConfigStatusService', () => {
           useInternalEndpoint: false,
           internalEndpointConfigured: false,
           customDomain: null,
+          cdnDomain: null,
+          signedUrlDomain: null,
           uploadPrefix: 'dev/',
           accessKeyConfigured: false,
           roleArn: null,
@@ -187,6 +193,8 @@ describe('OssConfigStatusService', () => {
       bucket: null,
       serverEndpoint: 'https://oss-cn-shenzhen.aliyuncs.com',
       customDomain: 'https://oss.iwujiang.cc',
+      cdnDomain: null,
+      signedUrlDomain: 'https://oss.iwujiang.cc',
       uploadPrefix: 'dev/',
       accessKeyConfigured: false,
       roleArn: null,
@@ -222,6 +230,7 @@ describe('OssConfigStatusService', () => {
       OSS_ENDPOINT: invalidEndpoint,
       OSS_INTERNAL_ENDPOINT: `invalid-internal-${ACCESS_KEY_SECRET}`,
       OSS_CUSTOM_DOMAIN: 'http://oss.iwujiang.cc',
+      OSS_CDN_DOMAIN: 'http://cdn.iwujiang.cc',
       OSS_ROLE_ARN: 'not-an-arn',
       OSS_UPLOAD_PREFIX: '../evil',
       OSS_STS_DURATION_SECONDS: '899',
@@ -243,6 +252,7 @@ describe('OssConfigStatusService', () => {
       'OSS_BUCKET',
       'OSS_ENDPOINT',
       'OSS_CUSTOM_DOMAIN',
+      'OSS_CDN_DOMAIN',
       'OSS_ROLE_ARN',
       'OSS_INTERNAL_ENDPOINT',
       'OSS_UPLOAD_PREFIX',
@@ -260,6 +270,8 @@ describe('OssConfigStatusService', () => {
       useInternalEndpoint: false,
       internalEndpointConfigured: false,
       customDomain: null,
+      cdnDomain: null,
+      signedUrlDomain: null,
       uploadPrefix: 'dev/',
       accessKeyConfigured: true,
       roleArn: null,
@@ -351,12 +363,49 @@ describe('OssConfigStatusService', () => {
       useInternalEndpoint: true,
       internalEndpointConfigured: true,
       customDomain: 'https://oss.iwujiang.cc',
+      cdnDomain: null,
+      signedUrlDomain: 'https://oss.iwujiang.cc',
       uploadPrefix: 'dev/',
       accessKeyConfigured: true,
       roleArn: ROLE_ARN,
       roleArnConfigured: true,
     });
     assertNoTestSecrets(status);
+  });
+
+  it('配置 OSS_CDN_DOMAIN 时快照返回 CDN 域名与生效签名域名，未配置时回退自定义域名', async () => {
+    const cdnService = new OssConfigStatusService(
+      createConfig({ OSS_CDN_DOMAIN: 'https://cdn.iwujiang.cc' }),
+      createSettingsStub('OSS').settings,
+    );
+    const cdnStatus = await cdnService.getStatus();
+    expect(cdnStatus.ready).toBe(true);
+    expect(cdnStatus.oss.snapshot).toMatchObject({
+      customDomain: 'https://oss.iwujiang.cc',
+      cdnDomain: 'https://cdn.iwujiang.cc',
+      signedUrlDomain: 'https://cdn.iwujiang.cc',
+    });
+    assertNoTestSecrets(cdnStatus);
+
+    const invalidService = new OssConfigStatusService(
+      createConfig({ OSS_CDN_DOMAIN: 'http://cdn.iwujiang.cc' }),
+      createSettingsStub('OSS').settings,
+    );
+    const invalidStatus = await invalidService.getStatus();
+    expect(invalidStatus.ready).toBe(false);
+    expect(invalidStatus.oss.valid).toBe(false);
+    expect(invalidStatus.oss.issues).toEqual([
+      {
+        variable: 'OSS_CDN_DOMAIN',
+        rule: '必须是合法的 HTTPS 地址且不带结尾 /（不包含路径、查询或认证信息）',
+      },
+    ]);
+    expect(invalidStatus.oss.snapshot).toMatchObject({
+      customDomain: 'https://oss.iwujiang.cc',
+      cdnDomain: null,
+      signedUrlDomain: 'https://oss.iwujiang.cc',
+    });
+    expect(JSON.stringify(invalidStatus)).not.toContain('http://cdn.iwujiang.cc');
   });
 
   it('上传前缀在快照中使用规范化结果', () => {

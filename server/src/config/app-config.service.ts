@@ -109,15 +109,25 @@ export class AppConfigService {
 
   /**
    * 服务端调用 OSS API 使用的 Endpoint：按 OSS_USE_INTERNAL_ENDPOINT 选择内网或公网。
-   * 浏览器直传与签名 URL 同样不得使用该地址，必须使用 ossCustomDomain。
+   * 浏览器直传与签名 URL 同样不得使用该地址，必须使用 ossCustomDomain / ossSignedUrlDomain。
    */
   get ossServerEndpoint(): string | undefined {
     return this.ossUseInternalEndpoint ? this.ossInternalEndpoint : this.ossEndpoint;
   }
 
-  /** 浏览器直传、签名 URL、预览/下载始终使用的 HTTPS 自定义域名（不带结尾 /）。 */
+  /** 浏览器分片直传与 CDN 未启用时签名 URL 使用的 HTTPS 自定义域名（不带结尾 /）。 */
   get ossCustomDomain(): string | undefined {
     return this.get('OSS_CUSTOM_DOMAIN');
+  }
+
+  /** 预览/下载签名 URL 使用的 CDN 加速域名（可选，不带结尾 /）。 */
+  get ossCdnDomain(): string | undefined {
+    return this.get('OSS_CDN_DOMAIN');
+  }
+
+  /** 预览/下载签名 URL 实际使用的 HTTPS 域名：配置 CDN 时用 CDN，否则回退自定义域名。 */
+  get ossSignedUrlDomain(): string | undefined {
+    return this.ossCdnDomain ?? this.ossCustomDomain;
   }
 
   get ossAccessKeyId(): string | undefined {

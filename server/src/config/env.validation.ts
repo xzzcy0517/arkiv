@@ -38,6 +38,7 @@ export interface ValidatedEnv {
   OSS_INTERNAL_ENDPOINT: string | undefined;
   OSS_USE_INTERNAL_ENDPOINT: boolean;
   OSS_CUSTOM_DOMAIN: string | undefined;
+  OSS_CDN_DOMAIN: string | undefined;
   OSS_ACCESS_KEY_ID: string | undefined;
   OSS_ACCESS_KEY_SECRET: string | undefined;
   OSS_ROLE_ARN: string | undefined;
@@ -304,6 +305,7 @@ export function validateEnvironment(raw: RawEnv): ValidatedEnv {
     OSS_INTERNAL_ENDPOINT: ossConfig.internalEndpoint,
     OSS_USE_INTERNAL_ENDPOINT: ossConfig.useInternalEndpoint,
     OSS_CUSTOM_DOMAIN: ossConfig.customDomain,
+    OSS_CDN_DOMAIN: ossConfig.cdnDomain,
     OSS_ACCESS_KEY_ID: ossConfig.accessKeyId,
     OSS_ACCESS_KEY_SECRET: ossConfig.accessKeySecret,
     OSS_ROLE_ARN: ossConfig.roleArn,

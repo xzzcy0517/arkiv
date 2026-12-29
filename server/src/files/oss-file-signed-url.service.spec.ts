@@ -75,8 +75,13 @@ function createConfig(overrides: Record<string, string | undefined> = {}): AppCo
 }
 
 function createStubConfig(overrides: Record<string, unknown>): AppConfigService {
+  const ossCustomDomain =
+    'ossCustomDomain' in overrides ? overrides.ossCustomDomain : CUSTOM_DOMAIN;
   return {
-    ossCustomDomain: CUSTOM_DOMAIN,
+    ossCustomDomain,
+    ossCdnDomain: undefined,
+    ossSignedUrlDomain:
+      'ossSignedUrlDomain' in overrides ? overrides.ossSignedUrlDomain : ossCustomDomain,
     ossSignedUrlTtlSeconds: 600,
     ...overrides,
   } as unknown as AppConfigService;
@@ -587,6 +592,50 @@ describe('OssFileSignedUrlService（文件级 OSS 签名 URL 服务）', () => {
       expect(fake.calls).toHaveLength(0);
       expectErrorSanitized(error);
     }
+  });
+
+  it('配置 OSS_CDN_DOMAIN 时签名 URL 使用 CDN 域名，签名参数与对象键保持不变', async () => {
+    const config = createConfig({ OSS_CDN_DOMAIN: 'https://cdn.iwujiang.cc' });
+    const stsFake = createStsFake();
+    const { service, entries } = setup({ config, stsFake });
+    const file = createFile({
+      originalName: '演示 视频.mp4',
+      mimeType: 'video/mp4',
+      extension: 'mp4',
+    });
+
+    const result = await service.createSignedUrlForFile(file, 'preview', {
+      requestId: 'req-cdn-preview-1',
+    });
+
+    const url = new URL(result.url);
+    const expires = expectedExpires(600);
+    const disposition = buildContentDisposition('inline', file.originalName);
+    expect(url.protocol).toBe('https:');
+    expect(url.origin).toBe('https://cdn.iwujiang.cc');
+    expect(url.host).toBe('cdn.iwujiang.cc');
+    expect(url.pathname).toBe(`/${OBJECT_KEY}`);
+    expect(url.searchParams.get('response-content-disposition')).toBe(disposition);
+    expect(url.searchParams.get('Expires')).toBe(String(expires));
+    expect(url.searchParams.get('Signature')).toBe(
+      expectedSignature({ objectKey: OBJECT_KEY, expires, disposition }),
+    );
+    expect(stsFake.calls).toHaveLength(1);
+    expect(stsFake.calls[0]?.input.policy).toBe(buildOssSignedUrlSessionPolicy(BUCKET, OBJECT_KEY));
+    expectResultSanitized(result);
+    expect(entries.some((entry) => entry.level === 'debug')).toBe(true);
+    expectLogSanitized(entries, [result.url, '演示 视频.mp4', 'cdn.iwujiang.cc']);
+  });
+
+  it('签名器返回的 Host 与生效签名域名不一致时拒绝（避免配置/签名器错配）', async () => {
+    const fakeSigner = createFakeSigner({ baseUrl: CUSTOM_DOMAIN });
+    const { service } = setup({
+      config: createConfig({ OSS_CDN_DOMAIN: 'https://cdn.iwujiang.cc' }),
+      signer: fakeSigner,
+    });
+    const error = await captureError(() => service.createSignedUrlForFile(createFile(), 'preview'));
+    expect(error).toMatchObject({ code: ErrorCode.OSS_SIGN_FAILED });
+    expectErrorSanitized(error);
   });
 
   it('STS AssumeRole 失败传播 OSS_STS_FAILED 并脱敏，日志不泄露签名 URL 与凭证', async () => {

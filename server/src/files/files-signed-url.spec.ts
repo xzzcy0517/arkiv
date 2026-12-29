@@ -34,6 +34,7 @@ const TEMP_ACCESS_KEY_ID = 'STS.signedUrlTempAccessKeyId';
 const TEMP_ACCESS_KEY_SECRET = 'signed-url-temp-secret-marker';
 const TEMP_SECURITY_TOKEN = 'signed-url-temp-token+/=marker';
 const CUSTOM_DOMAIN = 'https://oss.signed-url-test.example.com';
+const CDN_DOMAIN = 'https://cdn.signed-url-test.example.com';
 const UPLOAD_PREFIX = 'dev/';
 const STS_DURATION_SECONDS = 3600;
 const SIGNED_URL_TTL_SECONDS = 1800;
@@ -49,6 +50,7 @@ const OSS_ENV: Record<string, string> = {
   OSS_INTERNAL_ENDPOINT: 'https://oss-cn-shenzhen-internal.aliyuncs.com',
   OSS_USE_INTERNAL_ENDPOINT: 'false',
   OSS_CUSTOM_DOMAIN: CUSTOM_DOMAIN,
+  OSS_CDN_DOMAIN: CDN_DOMAIN,
   OSS_ACCESS_KEY_ID: PERMANENT_ACCESS_KEY_ID,
   OSS_ACCESS_KEY_SECRET: PERMANENT_ACCESS_KEY_SECRET,
   OSS_ROLE_ARN: ROLE_ARN,
@@ -312,7 +314,7 @@ describe('GET /api/files/:id/signed-url', () => {
   ): URL {
     const url = new URL(body.url);
     expect(url.protocol).toBe('https:');
-    expect(url.origin).toBe(CUSTOM_DOMAIN);
+    expect(url.origin).toBe(CDN_DOMAIN);
     expect(url.pathname).toBe(`/${expected.objectKey}`);
     expect(url.searchParams.get('OSSAccessKeyId')).toBe(TEMP_ACCESS_KEY_ID);
     expect(url.searchParams.get('OSSAccessKeyId')?.startsWith('STS.')).toBe(true);
